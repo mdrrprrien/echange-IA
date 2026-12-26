@@ -1248,3 +1248,264 @@ dialog .actions {
     width: 100%;
   }
 }
+
+/* Le projet reste accessible depuis chaque vue, y compris sur mobile. */
+.projectBar,
+.sheetButtons,
+.fileRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.projectBar {
+  margin: 0 0 24px;
+  padding-bottom: 14px;
+  border-bottom: 1px solid var(--faint);
+}
+.projectBar .pick {
+  flex: 1;
+  max-width: 380px;
+  margin-right: auto;
+}
+.projectBar select {
+  text-overflow: ellipsis;
+}
+.projectBar button {
+  white-space: nowrap;
+}
+#newProject {
+  background: var(--ink);
+  color: white;
+  gap: 6px;
+}
+#newProject:hover {
+  background: #39393a;
+}
+#newProject span {
+  font-size: 20px;
+  line-height: 16px;
+}
+#infoProject svg {
+  width: 17px;
+}
+#alertLine {
+  margin: -8px 0 16px;
+  overflow: auto;
+  max-height: 110px;
+  flex-shrink: 0;
+}
+#alertAction {
+  background: #ffe5d6;
+  color: #802900;
+  width: 100%;
+  text-align: left;
+  justify-content: flex-start;
+  overflow-wrap: anywhere;
+}
+#stationTitle,
+#projectTitle,
+#noteTitle {
+  overflow-wrap: anywhere;
+}
+#stationTitle {
+  display: block;
+  font-size: 21px;
+}
+#detailsProject {
+  padding: 8px 0 0;
+  background: none;
+}
+#detailsProject:hover {
+  text-decoration: underline;
+}
+#tracking,
+#summary,
+#availability {
+  padding-block: 18px;
+}
+.sheet {
+  width: 660px;
+  max-width: min(660px, 94vw);
+  max-height: 91dvh;
+  overscroll-behavior: contain;
+}
+.sheet h2 {
+  font-size: 26px;
+}
+.sheet h3 {
+  margin: 24px 0 6px;
+  padding-top: 16px;
+  border-top: 1px solid var(--faint);
+  font: 650 19px var(--head);
+  letter-spacing: -0.03em;
+}
+.sheet p {
+  font-size: 15px;
+  margin-bottom: 12px;
+}
+.sheet small {
+  white-space: normal;
+  font-size: 13px;
+  font-weight: 400;
+  color: var(--dim);
+  display: block;
+  line-height: 1.45;
+  overflow-wrap: anywhere;
+}
+.sheet input,
+.sheet textarea {
+  font: 400 15px var(--sans);
+  margin-top: 5px;
+}
+.sheet label,
+.sheet legend,
+.sheet summary {
+  display: block;
+  font-weight: 650;
+  font-size: 15px;
+}
+.sheet label {
+  margin: 12px 0 5px;
+}
+.sheet .pair {
+  display: grid;
+  grid-template-columns: repeat(2, minmax(0, 1fr));
+  gap: 10px;
+}
+.sheet fieldset {
+  border: 0;
+  padding: 0;
+  margin: 20px 0 12px;
+}
+.sheet legend {
+  margin-bottom: 9px;
+}
+.sheet fieldset label {
+  position: relative;
+  margin: 0;
+  padding: 12px 10px 12px 37px;
+  border: 1px solid #d5d6d1;
+  border-radius: 9px;
+  background: white;
+  cursor: pointer;
+}
+.sheet fieldset label:has(:checked) {
+  background: #fff2eb;
+  border-color: #e95620;
+  box-shadow: 0 0 0 1px #e95620;
+}
+.sheet fieldset small {
+  margin-top: 4px;
+}
+.sheet input[type="radio"] {
+  position: absolute;
+  left: 12px;
+  top: 15px;
+  accent-color: #c44214;
+  width: 16px;
+  height: 16px;
+  margin: 0;
+}
+.sheet details {
+  border-block: 1px solid var(--faint);
+  padding: 14px 0;
+  margin-top: 18px;
+}
+.sheet summary {
+  display: list-item;
+  cursor: pointer;
+}
+.sheet summary small {
+  display: inline;
+  margin-left: 6px;
+}
+.sheetButtons {
+  justify-content: flex-end;
+  margin-top: 18px;
+  flex-wrap: wrap;
+}
+.sheet .danger {
+  margin-top: 10px;
+  overflow-wrap: anywhere;
+}
+#mission,
+#activity,
+#markdown {
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+#mission,
+#markdown {
+  background: white;
+  border: 1px solid var(--faint);
+  border-radius: 8px;
+  padding: 15px;
+  max-height: 40dvh;
+  overflow: auto;
+}
+#markdown {
+  font: 14px/1.6 var(--mono);
+  color: var(--ink);
+  margin: 18px 0;
+  max-height: 60dvh;
+}
+.fileRow {
+  justify-content: space-between;
+  width: 100%;
+  text-align: left;
+  overflow-wrap: anywhere;
+  padding: 12px;
+  border-bottom: 1px solid var(--faint);
+}
+.fileRow svg {
+  flex: none;
+}
+.secondary {
+  border: 1px solid #d5d6d1;
+  background: white;
+}
+@media (max-width: 590px) {
+  .projectBar {
+    gap: 4px;
+    margin-bottom: 14px;
+    padding-bottom: 12px;
+  }
+  .projectBar button {
+    font-size: 12px;
+    padding: 10px 7px;
+  }
+  .projectBar select {
+    padding: 10px 24px 10px 8px;
+    font-size: 13px;
+  }
+  .projectBar .pick svg {
+    right: 5px;
+  }
+  #infoProject svg {
+    display: none;
+  }
+  .sheet {
+    padding: 18px;
+  }
+  .sheet h2 {
+    font-size: 22px;
+  }
+  .sheet .pair {
+    grid-template-columns: 1fr;
+    gap: 5px;
+  }
+  .sheet input,
+  .sheet textarea {
+    font-size: 16px;
+  }
+  .sheet fieldset label {
+    padding-block: 9px;
+  }
+  .sheet fieldset small {
+    margin-top: 1px;
+  }
+  #alertLine {
+    margin-top: 0;
+  }
+}

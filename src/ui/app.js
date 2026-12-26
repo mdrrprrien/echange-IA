@@ -58,7 +58,272 @@ for (const el of document.querySelectorAll(".signal")) {
   el.append(svg);
 }
 
+const names = { A: "Cerveau", B: "Muse" };
+const labels = {
+  plan: "Plan de projet",
+  step: "Étape guidée",
+  review: "Validation finale",
+  auto: "Autonomie complète",
+};
+const states = {
+  ready: "Prêt à démarrer",
+  running: "En cours",
+  review: "Validation requise",
+  done: "Terminé",
+  paused: "En pause",
+};
+const selected = Number(new URLSearchParams(location.search).get("project"));
+const projectId = Number.isSafeInteger(selected) && selected > 0 ? selected : 1;
+let project = null,
+  projectKey = "",
+  noteUrl;
+function scoped(path) {
+  const url = new URL("/admin/" + path, location.origin);
+  if (!["login", "logout"].includes(path)) url.searchParams.set("project", projectId);
+  return url;
+}
+function go(id, access = false) {
+  location.assign("/?project=" + id + (access ? "#key" : ""));
+}
+$("projects").onchange = () => go($("projects").value);
+for (const button of document.querySelectorAll("[data-close]"))
+  button.onclick = () => $(button.dataset.close).close();
+function updateProjects(result) {
+  const list = result.projects;
+  project = result.project;
+  const key = JSON.stringify(list);
+  if (key !== projectKey) {
+    projectKey = key;
+    $("projects").replaceChildren(
+      ...list.map(
+        (p) =>
+          new Option(
+            p.title +
+              (p.alert
+                ? " · Relance"
+                : p.state === "review"
+                  ? " · À valider"
+                  : p.pending
+                    ? " · " + p.pending + " question(s)"
+                    : ""),
+            p.id,
+            false,
+            p.id === project.id,
+          ),
+      ),
+    );
+  }
+  $("clientRoot").textContent = project.folder + "/";
+  $("stationTitle").textContent = project.title;
+  $("modeTitle").textContent = project.objective ? labels[project.mode] : "Projet à définir";
+  $("progress").textContent = project.objective
+    ? states[project.state] +
+      (project.last ? " · Dernière activité de Cerveau le " + date(project.last) : "")
+    : "Décrivez votre objectif avant de démarrer.";
+  const warning =
+    list.find((p) => p.id === project.id && (p.alert || p.state === "review")) ||
+    list.find((p) => p.alert || p.state === "review");
+  $("alertLine").hidden = !warning && !!project.objective;
+  $("alertAction").textContent = warning
+    ? (warning.id !== project.id ? warning.title + " · " : "") +
+      (warning.alert
+        ? warning.reminded
+          ? "Muse vous invite à relancer Cerveau avec son prompt habituel."
+          : "Cerveau est silencieux depuis plus de 10 min. Relancez-le avec son prompt habituel."
+        : "Cerveau attend votre validation avant la version finale.")
+    : "Définir l’objectif et le mode de cette conversation →";
+  $("alertAction").onclick = () =>
+    warning ? (warning.id !== project.id ? go(warning.id) : openInfo()) : edit(true);
+  if ($("projectSheet").open) showInfo();
+}
+const form = $("brief"),
+  fields = form.elements;
+function b2Hint() {
+  $("prefix").textContent = (fields.folder.value.trim() || "dossier") + "/";
+  const suffix = fields.alias.value.toUpperCase().trim() || "PRINTEMPS";
+  $("secretNames").textContent = "B2_ID_" + suffix + " et B2_KEY_" + suffix;
+}
+fields.folder.oninput = fields.alias.oninput = b2Hint;
+function edit(existing) {
+  $("projectSheet").close();
+  form.reset();
+  form.dataset.edit = existing ? "true" : "false";
+  $("briefError").textContent = "";
+  $("editorTitle").textContent = existing ? "Objectif du projet" : "Nouvelle conversation";
+  $("saveProject").textContent = existing ? "Enregistrer" : "Créer la conversation";
+  for (const k of ["title", "objective", "folder", "mode", "bucket", "alias"])
+    fields[k].value = existing ? (project[k] ?? "") : "";
+  fields.folder.readOnly = existing && !!project.objective;
+  fields.bucket.readOnly = existing && !!project.bucket;
+  $("b2").open = !!fields.bucket.value;
+  b2Hint();
+  $("editor").showModal();
+  $("editor").scrollTop = 0;
+}
+$("newProject").onclick = () => edit(false);
+$("editProject").onclick = () => edit(true);
+form.onsubmit = async (e) => {
+  e.preventDefault();
+  const existing = form.dataset.edit === "true";
+  const data = Object.fromEntries(new FormData(form));
+  data.alias = data.alias.toUpperCase();
+  $("saveProject").disabled = true;
+  $("briefError").textContent = "";
+  try {
+    const result = await request(existing ? "project" : "projects", "POST", data);
+    go(result.id, true);
+  } catch (e) {
+    $("briefError").textContent = e.message;
+  } finally {
+    $("saveProject").disabled = false;
+  }
+};
+function showInfo() {
+  const p = project;
+  $("projectTitle").textContent = p.title;
+  $("projectState").textContent =
+    labels[p.mode] + " · " + states[p.state] + (p.approved ? " · Version autorisée" : "");
+  $("mission").textContent = p.objective || "Aucun objectif défini.";
+  $("activity").textContent =
+    "Cerveau · " +
+    (p.last ? date(p.last) : "Aucune activité enregistrée") +
+    "\nMuse · " +
+    (p.muse ? "dernière veille le " + date(p.muse) : "En attente de la première veille");
+  $("rootPath").textContent = p.bucket
+    ? "Backblaze B2 · " + p.bucket + "/" + p.folder + "/"
+    : p.folder + "/ · Stockage local. Vous pouvez associer un bucket B2 en modifiant le projet.";
+  $("editProject").hidden = p.state === "running";
+  $("editProject").textContent = p.state === "review" ? "Demander une révision" : "Modifier";
+  const button = $("transition");
+  button.hidden = !p.objective;
+  button.textContent =
+    p.state === "review"
+      ? "Autoriser la version finale"
+      : ["done", "paused"].includes(p.state)
+        ? "Réactiver"
+        : "Mettre en pause";
+  button.dataset.state =
+    p.state === "review" ? "approve" : ["done", "paused"].includes(p.state) ? "ready" : "paused";
+  $("browse").hidden = !p.bucket;
+  const key = JSON.stringify(p.notes);
+  if ($("notebook").dataset.key !== key) {
+    $("notebook").dataset.key = key;
+    $("notebook").replaceChildren(
+      ...p.notes.map((note) => {
+        const b = node("button", null, "fileRow");
+        b.append(node("span", note.name), node("small", date(note.edited)), icon("eye"));
+        b.onclick = () => openNote(note.name);
+        return b;
+      }),
+    );
+    if (!p.notes.length) $("notebook").append(node("small", "Aucune note enregistrée."));
+  }
+}
+function openInfo() {
+  $("projectError").textContent = "";
+  $("remote").replaceChildren();
+  showInfo();
+  $("projectSheet").showModal();
+  $("projectSheet").scrollTop = 0;
+}
+$("infoProject").onclick = $("detailsProject").onclick = openInfo;
+$("transition").onclick = async () => {
+  const b = $("transition"),
+    state = b.dataset.state;
+  if (state === "approve" && !confirm("Autoriser Cerveau à réaliser la version finale de ce projet ?"))
+    return;
+  b.disabled = true;
+  try {
+    project = await request("state", "POST", { state });
+    showInfo();
+    await sync();
+    if (state === "approve")
+      $("projectError").textContent =
+        "Validation enregistrée. Si Cerveau est arrêté, relancez-le avec le même prompt.";
+  } catch (e) {
+    $("projectError").textContent = e.message;
+  } finally {
+    b.disabled = false;
+  }
+};
+async function openNote(name) {
+  const version = epoch;
+  try {
+    const note = await request("notes?name=" + encodeURIComponent(name));
+    if (version !== epoch || !$("projectSheet").open) return;
+    $("noteTitle").textContent = note.name;
+    $("markdown").textContent = note.text;
+    noteUrl = URL.createObjectURL(new Blob([note.text], { type: "text/markdown" }));
+    $("downloadNote").href = noteUrl;
+    $("downloadNote").download = note.name;
+    $("reader").showModal();
+  } catch (e) {
+    $("projectError").textContent = e.message;
+  }
+}
+$("reader").onclose = () => {
+  URL.revokeObjectURL(noteUrl);
+  $("downloadNote").removeAttribute("href");
+  $("markdown").textContent = "";
+};
+async function browse(cursor) {
+  const version = epoch;
+  $("browse").disabled = true;
+  const remote = $("remote");
+  if (!cursor) remote.replaceChildren();
+  $("projectError").textContent = "";
+  try {
+    const data = await request("storage" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
+    if (version !== epoch) return;
+    remote.querySelector("button")?.remove();
+    for (const f of data.items) {
+      const a = node("a", null, "fileRow");
+      a.href = scoped("storage?path=" + encodeURIComponent(f.path));
+      a.download = f.path.split("/").at(-1);
+      a.append(node("span", f.path), node("small", Math.ceil(f.size / 1024) + " Kio"), icon("download"));
+      remote.append(a);
+    }
+    if (data.next) {
+      const more = node("button", "Afficher la suite");
+      more.onclick = () => browse(data.next);
+      remote.append(more);
+    } else if (!remote.children.length) remote.append(node("p", "Le dossier est vide."));
+  } catch (e) {
+    $("projectError").textContent = e.message;
+  } finally {
+    $("browse").disabled = false;
+  }
+}
+$("browse").onclick = () => browse();
+
 function disconnected() {
+  for (const d of document.querySelectorAll("dialog[open]")) d.close();
+  form.reset();
+  for (const field of ["title", "objective", "folder", "alias", "bucket"]) fields[field].value = "";
+  b2Hint();
+  $("briefError").textContent = "";
+  project = null;
+  projectKey = "";
+  $("notebook").removeAttribute("data-key");
+  for (const id of [
+    "mission",
+    "noteTitle",
+    "projectState",
+    "projectError",
+    "modeTitle",
+    "notebook",
+    "projectTitle",
+    "projects",
+    "activity",
+    "remote",
+    "stationTitle",
+    "progress",
+    "rootPath",
+    "alertAction",
+    "clientRoot",
+    "markdown",
+  ])
+    $(id).replaceChildren();
   ++epoch;
   clearTimeout(timer);
   $("promptDialog").close();
@@ -91,7 +356,7 @@ function disconnected() {
 }
 
 async function request(path, method = "GET", data) {
-  const res = await fetch("/admin/" + path, {
+  const res = await fetch(scoped(path), {
     method,
     headers: { "X-Salon": "dashboard", "Content-Type": "application/json" },
     body: data ? JSON.stringify(data) : undefined,
@@ -102,6 +367,7 @@ async function request(path, method = "GET", data) {
     disconnected();
     throw new Error("Connexion requise");
   }
+  if (res.status === 404 && path.startsWith("events") && projectId !== 1) location.replace("/");
   if (!res.ok) throw new Error(result.error || "Erreur de connexion");
   return result;
 }
@@ -132,14 +398,14 @@ function entry(item) {
   const meta = node("div", null, "meta");
   const time = new Date(item.time).toLocaleTimeString("fr-FR");
   meta.append(
-    node("strong", "IA " + item.agent),
+    node("strong", names[item.agent]),
     node("time", time),
     node("span", "#" + item.id, "number"),
   );
   content.append(meta);
   if (item.name) {
     const link = node("a", null);
-    link.href = "/admin/files/" + item.id;
+    link.href = scoped("files/" + item.id);
     link.download = item.name;
     link.append(
       icon("paper"),
@@ -201,9 +467,9 @@ function render(bottom = false) {
 }
 
 function previewPrompt(id) {
-  $("promptTitle").textContent = "Prompt de l’IA " + id;
+  $("promptTitle").textContent = "Prompt de " + names[id];
   $("copyFeedback").textContent = "";
-  $("promptText").value = agentPrompt(id, location.origin);
+  $("promptText").value = agentPrompt(id, location.origin, project);
   $("copyPrompt").onclick = () => copyInstructions(id);
   $("promptDialog").showModal();
   $("promptText").scrollTop = 0;
@@ -214,9 +480,9 @@ async function copyInstructions(id) {
   const dialog = $("promptDialog");
   const inDialog = dialog.open;
   try {
-    await navigator.clipboard.writeText(agentPrompt(id, location.origin));
+    await navigator.clipboard.writeText(agentPrompt(id, location.origin, project));
     if (version !== epoch) return;
-    const message = "Prompt de l’IA " + id + " copié.";
+    const message = "Prompt de " + names[id] + " copié.";
     if (inDialog) $("copyFeedback").textContent = message;
     else notify({ message });
   } catch {
@@ -231,10 +497,10 @@ async function copyInstructions(id) {
 for (const id of ["A", "B"]) {
   const group = node("div", null, "promptGroup");
   const copy = node("button", null, "copyAgent");
-  copy.append(avatar(id), node("span", "Copier le prompt IA " + id), icon("duplicate"));
+  copy.append(avatar(id), node("span", "Copier le prompt de " + names[id]), icon("duplicate"));
   copy.onclick = () => copyInstructions(id);
   const preview = node("button", null, "showPrompt");
-  preview.title = "Voir le prompt de l’IA " + id;
+  preview.title = "Voir le prompt de " + names[id];
   preview.setAttribute("aria-label", preview.title);
   preview.append(icon("eye"));
   preview.onclick = () => previewPrompt(id);
@@ -253,7 +519,7 @@ function cards() {
       const row = node("div", null, "identity");
       row.append(
         avatar(id),
-        node("strong", "IA " + id),
+        node("strong", names[id]),
         node("span", created ? "Token actif" : "Sans token"),
       );
       return row;
@@ -275,7 +541,7 @@ function cards() {
       }
       const detail = node("div", null);
       detail.append(
-        node("strong", "IA " + id),
+        node("strong", names[id]),
         node("p", created ? "Créé le " + date(created) : "Aucun token actif"),
       );
       head.replaceChildren(avatar(id), detail);
@@ -289,7 +555,7 @@ function cards() {
 async function change(id, method, created) {
   if (
     created &&
-    !confirm("Le token actuel de l’IA " + id + " cessera immédiatement de fonctionner. Continuer ?")
+    !confirm("Le token actuel de " + names[id] + " cessera immédiatement de fonctionner. Continuer ?")
   )
     return;
   const version = epoch;
@@ -298,7 +564,7 @@ async function change(id, method, created) {
     const { token } = await request("tokens/" + id, method);
     if (version !== epoch) return;
     if (token) {
-      $("tokenTitle").textContent = "Token de l’IA " + id;
+      $("tokenTitle").textContent = "Token de " + names[id];
       $("token").value = token;
       $("copy").textContent = "Copier le token";
       $("secret").showModal();
@@ -326,6 +592,7 @@ async function sync() {
     const first = $("dash").hidden;
     const result = await request("events" + (items.length ? "?after=" + items.at(-1).id : ""));
     if (version !== epoch) return;
+    updateProjects(result);
     updateSummary(result.inbox);
     const dirty = JSON.stringify(result.agents) !== JSON.stringify(agents);
     agents = result.agents;
@@ -336,8 +603,16 @@ async function sync() {
     $("auth").hidden = true;
     $("dash").hidden = false;
     status(true);
-    if (first) show("chat");
-    else if ((dirty || result.items.length) && !$("history").hidden) {
+    if (first) {
+      show(location.hash === "#key" ? "key" : "chat");
+      if (
+        !project.objective &&
+        !items.length &&
+        agents.every((a) => !a.created) &&
+        result.projects.length === 1
+      )
+        edit(true);
+    } else if ((dirty || result.items.length) && !$("history").hidden) {
       const box = $("scroll");
       render(box.scrollHeight - box.clientHeight - box.scrollTop < 65);
     }
@@ -441,7 +716,7 @@ function updateSummary(data) {
   $("count").hidden = !data.pending;
   document.title = (data.pending ? "(" + data.pending + ") " : "") + "Échange IA";
   $("pendingText").textContent = data.next
-    ? "IA " + data.next.agent + " · " + data.next.text
+    ? names[data.next.agent] + " · " + data.next.text
     : "Aucune question à traiter.";
   $("openInbox").textContent = data.pending ? "Répondre" : "Voir les questions";
   $("openInbox").append(icon("arrow"));
@@ -481,7 +756,7 @@ function questionRow(q) {
   const meta = node("div", null, "meta");
   meta.append(
     avatar(q.agent),
-    node("strong", "IA " + q.agent),
+    node("strong", names[q.agent]),
     node("time", date(q.time)),
     node("span", "#" + q.id, "number"),
   );
@@ -506,7 +781,7 @@ function questionRow(q) {
       caption.append(radio, node("span", opt.label));
       if (opt.fileId) caption.lastChild.append(node("small", " #" + opt.fileId));
       if (opt.fileId) {
-        const src = "/admin/images/" + opt.fileId;
+        const src = scoped("images/" + opt.fileId);
         const img = node("img", null);
         img.alt = "Proposition " + (i + 1);
         img.loading = "lazy";
@@ -550,7 +825,7 @@ function questionRow(q) {
     field.required = q.kind === "text";
     field.placeholder = field.required ? "Votre réponse…" : "Commentaire facultatif…";
     field.setAttribute("aria-label", field.placeholder);
-    const submit = node("button", "Envoyer à IA " + q.agent, "primary");
+    const submit = node("button", "Envoyer à " + names[q.agent], "primary");
     submit.append(icon("arrow"));
     form.append(field, submit);
     form.onsubmit = async (e) => {
@@ -562,7 +837,7 @@ function questionRow(q) {
         if (q.options.length) data.selected = Number(new FormData(form).get("selected"));
         await request("questions/" + q.id + "/answer", "POST", data);
         if (version !== epoch) return;
-        notify(new Error("Réponse envoyée à IA " + q.agent + "."));
+        notify(new Error("Réponse envoyée à " + names[q.agent] + "."));
         loadedRevision = -1;
         drafts.delete(q.id);
         article.remove();

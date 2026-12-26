@@ -2,18 +2,19 @@ import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
-import { Miniflare, convertV4MiniflareOptions } from "miniflare";
+import { Miniflare, Response, convertV4MiniflareOptions } from "miniflare";
 
 const origin = "https://salon.test";
 const username = "admin";
 const password = randomBytes(24).toString("hex");
-const options = (bindings) =>
+const options = (bindings, outboundService) =>
   convertV4MiniflareOptions({
     modules: true,
     scriptPath: ".cloudflare/output/v1/workers/default/bundle/index.js",
     compatibilityDate: "2026-12-17", // version de workerd fournie par Miniflare
     durableObjects: { SALON: { className: "Salon", useSQLite: true } },
     bindings,
+    outboundService,
   });
 const mf = new Miniflare(options({ ADMIN_USERNAME: username, ADMIN_PASSWORD: password }));
 after(() => mf.dispose());
@@ -289,6 +290,170 @@ test("La boîte limite chaque IA indépendamment et supporte la révocation", as
   await issue(cookie, "A");
   await status(ask(a), 401);
   await status(call("/api/questions", { token: a }), 401);
+});
+
+test("Chaque conversation isole les accès, les fichiers, les notes et les réponses", async () => {
+  const cookie = await login();
+  const admin = (path, data, project = 1) =>
+    call("/admin/" + path + "?project=" + project, {
+      cookie,
+      ...(data ? { method: "POST", data } : {}),
+    });
+  const post = (path, token, data) => call("/api/" + path, { method: "POST", token, data });
+  const get = (path, token) => call("/api/" + path, { token });
+  const defaults = { title: "Clip", folder: "clip", objective: "Livrer une vidéo", mode: "review" };
+  for (const bad of [{ objective: " " }, { mode: "libre" }, { folder: "../tmp" }, { folder: "a/b" }])
+    await status(admin("projects", { ...defaults, ...bad }), 400);
+  await status(admin("projects", { ...defaults, bucket: "campagne", alias: "TEST" }), 409);
+  const { id } = await (await status(admin("projects", defaults), 201)).json();
+  await status(admin("projects", defaults), 409);
+  await status(admin("project", { ...defaults, folder: "autre" }, id), 409);
+  const token = async (role, room) =>
+    (await (await status(admin("tokens/" + role, {}, room), 201)).json()).token;
+  const a = await token("A", id),
+    b = await token("B", id),
+    other = await token("A", 1);
+  assert.equal((await (await get("me", a)).json()).project, id);
+  assert.equal((await (await get("project", b)).json()).objective, defaults.objective);
+  await status(get("events?project=1", a), 403);
+  await status(get("storage", a), 409);
+  assert.deepEqual((await (await get("events", a)).json()).items, []);
+  const event = await (await status(post("messages", a, { text: "Produis un clip" }), 201)).json();
+  assert.deepEqual(
+    (await (await get("watch", b)).json()).items.map((row) => row.id),
+    [event.id],
+  );
+  await status(get("watch", a), 403);
+  await status(post("seen", a, { event: event.id }), 403);
+  await status(post("seen", b, { event: event.id }), 200);
+  assert.equal((await (await get("watch", b)).json()).items.length, 0);
+  const file = await (
+    await status(
+      call("/api/files", {
+        method: "POST",
+        token: b,
+        headers: { "X-File-Name": "clip.txt" },
+        body: "binaire",
+      }),
+      201,
+    )
+  ).json();
+  await status(get("files/" + file.id, other), 404);
+  await status(admin("files/" + file.id), 404);
+  await status(admin("images/" + file.id), 404);
+  await status(get("files/" + file.id, a), 200);
+  const q = await (await status(post("questions", a, { text: "Format ?" }), 201)).json();
+  await status(get("questions/" + q.id, other), 404);
+  await status(admin("questions/" + q.id + "/answer", { text: "Oui" }), 404);
+  assert.equal((await (await admin("events", null, id)).json()).inbox.pending, 1);
+  await status(admin("questions/" + q.id + "/answer", { text: "16:9" }, id), 200);
+  const note = { name: "REPRISE.md", text: "# Étape suivante" };
+  await status(post("notes", b, note), 403);
+  await status(post("notes", a, { ...note, name: "../secret.md" }), 400);
+  await status(post("notes", a, note), 200);
+  await status(get("notes", b), 403);
+  await status(get("notes?name=REPRISE.md", other), 404);
+  assert.equal((await (await get("notes?name=REPRISE.md", a)).json()).text, note.text);
+  await status(post("state", b, { state: "done" }), 403);
+  await status(post("state", a, { state: "done" }), 409);
+  await status(post("state", a, { state: "review" }), 200);
+  await status(post("state", a, { state: "running" }), 409);
+  await status(post("state", a, { state: "approve" }), 409);
+  await status(admin("state", { state: "approve" }, id), 200);
+  await status(post("state", a, { state: "running" }), 200);
+  await status(post("state", a, { state: "done" }), 200);
+  await status(admin("state", { state: "ready" }, id), 200);
+  await status(admin("state", { state: "paused" }, id), 200);
+  await status(post("state", a, { state: "running" }), 409);
+  await token("A", id);
+  await status(get("me", a), 401);
+  await status(get("me", other), 200);
+  await status(get("me", b), 200);
+});
+
+test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier configuré", async () => {
+  const bindings = {
+    ADMIN_USERNAME: username,
+    ADMIN_PASSWORD: password,
+    B2_ID_DOC: "fake-id",
+    B2_KEY_DOC: "fake-key",
+  };
+  let saved;
+  const mock = async (request) => {
+    const url = new URL(request.url);
+    const reply = (data) =>
+      new Response(JSON.stringify(data), { headers: { "Content-Type": "application/json" } });
+    if (url.pathname.endsWith("/b2_authorize_account"))
+      return reply({
+        accountId: "testaccount",
+        authorizationToken: "temporary",
+        apiInfo: {
+          storageApi: {
+            downloadUrl: "https://f001.backblazeb2.com",
+            apiUrl: "https://api001.backblazeb2.com",
+            allowed: {
+              namePrefix: "archives/",
+              buckets: [{ name: "archive-test", id: "only" }],
+              capabilities: ["listBuckets", "readFiles", "listFiles", "writeFiles"],
+            },
+          },
+        },
+      });
+    if (url.pathname.endsWith("/b2_list_buckets"))
+      return reply({ buckets: [{ bucketId: "only", bucketType: "allPrivate" }] });
+    if (url.pathname.endsWith("/b2_get_upload_url"))
+      return reply({
+        uploadUrl: "https://pod-1.backblaze.com/upload",
+        authorizationToken: "upload-token",
+      });
+    if (url.pathname === "/upload") {
+      saved = {
+        name: request.headers.get("X-Bz-File-Name"),
+        length: request.headers.get("Content-Length"),
+        bytes: await request.text(),
+        token: request.headers.get("Authorization"),
+      };
+      return reply({
+        fileName: decodeURIComponent(saved.name),
+        contentSha1: request.headers.get("X-Bz-Content-Sha1"),
+      });
+    }
+    return new Response("Mock inconnu", { status: 404 });
+  };
+  await mf.setOptions(options(bindings, mock));
+  const cookie = await login();
+  const data = {
+    title: "Archives",
+    objective: "Tests B2",
+    mode: "auto",
+    folder: "archives",
+    bucket: "archive-test",
+    alias: "DOC",
+  };
+  const { id } = await (
+    await status(call("/admin/projects", { cookie, method: "POST", data }), 201)
+  ).json();
+  const { token } = await (
+    await status(call("/admin/tokens/B?project=" + id, { cookie, method: "POST" }), 201)
+  ).json();
+  const info = await (await call("/api/project", { token })).json();
+  assert.equal(info.storage, "b2");
+  assert.equal(info.alias, undefined);
+  const push = (path) =>
+    call("/api/storage?path=" + encodeURIComponent(path), {
+      token,
+      method: "POST",
+      body: "abc",
+      headers: { "X-Content-Sha1": "a9993e364706816aba3e25717850c26c9cd0d89d" },
+    });
+  await status(push("../fuite"), 400);
+  await status(push("images/été.png"), 201);
+  assert.deepEqual(saved, {
+    name: "archives/images/%C3%A9t%C3%A9.png",
+    length: "3",
+    bytes: "abc",
+    token: "upload-token",
+  });
 });
 
 test("Le serveur limite les tentatives de connexion", async () => {

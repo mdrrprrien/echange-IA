@@ -26,10 +26,13 @@ function decode(row) {
 }
 
 export class Questions {
-  constructor(storage) {
+  constructor(storage, project) {
+    this.project = project;
     this.storage = storage;
     this.sql = storage.sql;
-    this.sql.exec(`
+  }
+  static migrate(sql) {
+    sql.exec(`
       CREATE TABLE IF NOT EXISTS availability (
         id INTEGER PRIMARY KEY, mode TEXT NOT NULL, revision INTEGER NOT NULL
       );
@@ -50,10 +53,14 @@ export class Questions {
   }
   summary() {
     const { pending } = this.sql
-      .exec("SELECT COUNT(*) AS pending FROM questions WHERE answered IS NULL")
+      .exec(
+        "SELECT COUNT(*) AS pending FROM questions WHERE project=? AND answered IS NULL",
+        this.project,
+      )
       .one();
     const [next] = this.sql.exec(
-      "SELECT id,agent,kind,text FROM questions WHERE answered IS NULL ORDER BY id DESC LIMIT 1",
+      "SELECT id,agent,kind,text FROM questions WHERE project=? AND answered IS NULL ORDER BY id DESC LIMIT 1",
+      this.project,
     );
     return { ...this.state(), pending, next: next ?? null };
   }
@@ -64,7 +71,11 @@ export class Questions {
   }
   image(id, preview = false) {
     if (!validId(id)) reject("Identifiant de fichier invalide.");
-    const [row] = this.sql.exec("SELECT name,data FROM events JOIN files USING(id) WHERE id=?", id);
+    const [row] = this.sql.exec(
+      "SELECT name,data FROM events JOIN files USING(id) WHERE id=? AND project=?",
+      id,
+      this.project,
+    );
     if (!row) reject("Fichier introuvable.", 404);
     const type = mediaType(row.data);
     if (!type) reject("Format non pris en charge. Utilisez PNG, JPEG ou WebP.", 415);
@@ -76,7 +87,7 @@ export class Questions {
   }
   get(id, agent) {
     if (!validId(id)) reject("Identifiant de question invalide.");
-    const [row] = this.sql.exec("SELECT * FROM questions WHERE id=?", id);
+    const [row] = this.sql.exec("SELECT * FROM questions WHERE id=? AND project=?", id, this.project);
     if (!row || (agent && row.agent !== agent)) reject("Question introuvable.", 404);
     return decode(row);
   }
@@ -85,8 +96,8 @@ export class Questions {
     if (!validId(before)) reject("Curseur invalide.");
     const filter = params.get("state") || "all";
     if (!["pending", "answered", "all"].includes(filter)) reject("Filtre invalide.");
-    let sql = "SELECT * FROM questions WHERE id < ?";
-    const args = [before];
+    let sql = "SELECT * FROM questions WHERE project=? AND id < ?";
+    const args = [this.project, before];
     if (agent) {
       sql += " AND agent=?";
       args.push(agent);
@@ -114,7 +125,11 @@ export class Questions {
     }
     return this.storage.transactionSync(() => {
       const { count } = this.sql
-        .exec("SELECT COUNT(*) AS count FROM questions WHERE agent=? AND answered IS NULL", agent)
+        .exec(
+          "SELECT COUNT(*) AS count FROM questions WHERE project=? AND agent=? AND answered IS NULL",
+          this.project,
+          agent,
+        )
         .one();
       if (count >= 10) reject("Dix questions sont déjà en attente pour cet agent.", 429);
       // Réserver la place de la réponse même si les fichiers remplissent ensuite le salon.
@@ -123,7 +138,8 @@ export class Questions {
       if (bytes + cost > 256 * 1024 * 1024) reject("Quota du salon atteint.", 507);
       const row = this.sql
         .exec(
-          "INSERT INTO questions(agent,time,text,kind,options) VALUES (?,?,?,?,?) RETURNING *",
+          "INSERT INTO questions(project,agent,time,text,kind,options) VALUES (?,?,?,?,?,?) RETURNING *",
+          this.project,
           agent,
           Date.now(),
           text,

@@ -28,10 +28,38 @@ for (const [agent, peer] of [
       assert.ok(prompt.includes("https://salon.test:8443/ia.js"));
       assert.doesNotMatch(prompt, /secret-test|path-test|token-test|hash-test|ADMIN_PASSWORD/);
       const examples = Array.from(prompt.matchAll(/^node ia\.js (\w+)/gm), (match) => match[1]);
-      assert.deepEqual(new Set(examples), new Set(commands));
+      const excluded =
+        agent === "A"
+          ? ["missions", "veille", "vu", "relancer"]
+          : ["reprendre", "pause", "valider", "terminer", "notes", "note", "sauver"];
+      assert.deepEqual(new Set(examples), new Set(commands.filter((cmd) => !excluded.includes(cmd))));
       assert.match(prompt, /dnd ou offline/);
       assert.match(prompt, /GET \/api\/me/);
       assert.match(prompt, /POST \/api\/questions .*"images"/);
     },
   );
 }
+
+test("Chaque prompt identifie le projet, le rôle et la reprise appropriée", () => {
+  const p = {
+    id: 5,
+    title: "Printemps",
+    folder: "saison",
+    objective: "Livrer deux vidéos",
+    mode: "review",
+    alias: "SECRET_ALIAS",
+  };
+  const [a, b] = ["A", "B"].map((id) => agentPrompt(id, "https://salon.test", p));
+  for (const text of [a, b]) {
+    assert.match(text, /Conversation n°5/);
+    assert.match(text, /saison\//);
+    assert.match(text, /Validation finale/);
+    assert.match(text, /Livrer deux vidéos/);
+    assert.doesNotMatch(text, /SECRET_ALIAS/);
+  }
+  assert.match(a, /REPRISE.md/);
+  assert.doesNotMatch(a, /75 commandes|une heure/);
+  assert.match(b, /90 secondes/);
+  assert.match(b, /Nano Banana/);
+  assert.ok(a.length > b.length);
+});

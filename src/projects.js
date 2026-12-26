@@ -1,0 +1,266 @@
+import { connectB2, remote } from "./storage.js";
+
+export function reject(status, error) {
+  throw Response.json({ error }, { status });
+}
+const json = (value, status = 200) => Response.json(value, { status });
+export const idle = 10 * 60 * 1000;
+const modes = ["plan", "step", "review", "auto"];
+function required(s, max) {
+  if (typeof s !== "string" || !s.trim() || s.length > max)
+    reject(400, "Champ requis, maximum " + max + " caractères.");
+  return s.trim();
+}
+
+export function migrate(storage) {
+  const sql = storage.sql;
+  storage.transactionSync(() => {
+    for (const table of ["events", "questions", "agents"]) {
+      if (
+        !sql
+          .exec("PRAGMA table_info(" + table + ")")
+          .toArray()
+          .some((row) => row.name === "project")
+      )
+        sql.exec("ALTER TABLE " + table + " ADD COLUMN project INTEGER NOT NULL DEFAULT 1");
+    }
+    sql.exec(`
+ CREATE INDEX IF NOT EXISTS project_events ON events(project,id);
+ CREATE INDEX IF NOT EXISTS project_questions ON questions(project,id);
+ CREATE INDEX IF NOT EXISTS project_pending ON questions(project,agent,id) WHERE answered IS NULL;
+ CREATE UNIQUE INDEX IF NOT EXISTS agent_token ON agents(hash);
+ CREATE TABLE IF NOT EXISTS projects (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, objective TEXT NOT NULL,
+ mode TEXT NOT NULL, folder TEXT NOT NULL UNIQUE COLLATE NOCASE,
+ bucket TEXT UNIQUE COLLATE NOCASE, alias TEXT, state TEXT NOT NULL DEFAULT 'ready',
+ last INTEGER, alert INTEGER, reminded INTEGER, seen INTEGER NOT NULL DEFAULT 0,
+ approved INTEGER NOT NULL DEFAULT 0, muse INTEGER
+ );
+ INSERT OR IGNORE INTO projects (id,title,objective,mode,folder) VALUES (1,'Salon initial','','step','salon-initial');
+ CREATE TABLE IF NOT EXISTS notes(project INTEGER, name TEXT, text TEXT, edited INTEGER, PRIMARY KEY(project,name));
+ `);
+  });
+}
+
+export class Projects {
+  constructor(ctx, env) {
+    this.storage = ctx.storage;
+    this.sql = ctx.storage.sql;
+    this.env = env;
+  }
+  get(id) {
+    const [p] = this.sql.exec("SELECT * FROM projects WHERE id=?", id);
+    if (!p) reject(404, "Conversation introuvable.");
+    return p;
+  }
+  list() {
+    return this.sql
+      .exec(
+        `SELECT id,title,state,alert,reminded,
+ (SELECT count(*) FROM questions WHERE project=projects.id AND answered IS NULL) AS pending
+ FROM projects ORDER BY id DESC`,
+      )
+      .toArray();
+  }
+  info(id, admin = false) {
+    const { alias, bucket, ...p } = this.get(id);
+    return {
+      ...p,
+      storage: bucket ? "b2" : null,
+      ...(admin ? { bucket, alias } : {}),
+      notes: admin ? this.notes(id) : undefined,
+    };
+  }
+  async save(data, id, check) {
+    const title = required(data.title, 80),
+      objective = required(data.objective, 12000),
+      folder = required(data.folder, 80);
+    const { mode } = data;
+    if (!modes.includes(mode)) reject(400, "Choisissez un mode de travail.");
+    if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(folder))
+      reject(400, "Dossier invalide. Utilisez des lettres sans accent, des chiffres, - ou _.");
+    const bucket = data.bucket?.trim?.() || null,
+      alias = data.alias?.trim?.() || null;
+    if (bucket || alias) {
+      if (!/^[a-zA-Z0-9-]{6,50}$/.test(bucket || "") || !/^[A-Z0-9_]{1,32}$/.test(alias || ""))
+        reject(400, "Indiquez le bucket et le suffixe des secrets B2.");
+      await connectB2(this.env, { bucket, alias, folder });
+      check();
+    }
+    if (
+      this.sql
+        .exec("SELECT 1 FROM projects WHERE (folder=? OR bucket=?) AND id<>?", folder, bucket, id || 0)
+        .toArray().length
+    )
+      reject(409, "Ce dossier ou ce bucket appartient déjà à une conversation.");
+    if (!id) {
+      const p = this.sql
+        .exec(
+          "INSERT INTO projects(title,objective,mode,folder,bucket,alias) VALUES (?,?,?,?,?,?) RETURNING id",
+          title,
+          objective,
+          mode,
+          folder,
+          bucket,
+          alias,
+        )
+        .one();
+      return json(p, 201);
+    }
+    const old = this.get(id);
+    if ((old.objective && old.folder !== folder) || (old.bucket && old.bucket !== bucket))
+      reject(409, "Le dossier et le bucket lié restent fixes.");
+    if (old.state === "running") reject(409, "Mettez le projet en pause avant de le modifier.");
+    this.sql.exec(
+      "UPDATE projects SET title=?,objective=?,mode=?,folder=?,bucket=?,alias=?,state='ready',approved=0,alert=NULL,reminded=NULL WHERE id=?",
+      title,
+      objective,
+      mode,
+      folder,
+      bucket,
+      alias,
+      id,
+    );
+    return json({ id });
+  }
+  // Une seule alarme par Durable Object, toujours pour la prochaine échéance.
+  schedule() {
+    const { next } = this.sql
+      .exec("SELECT min(last) AS next FROM projects WHERE state='running' AND alert IS NULL")
+      .one();
+    if (next !== null) return this.storage.setAlarm(next + idle + 1);
+    return this.storage.deleteAlarm();
+  }
+  expire() {
+    this.sql.exec(
+      "UPDATE projects SET alert=last WHERE state='running' AND alert IS NULL AND last<?",
+      Date.now() - idle,
+    );
+  }
+  activity(id, explicit = false) {
+    const p = this.get(id);
+    if (!p.objective || (!explicit && !["running", "ready"].includes(p.state))) return;
+    if (explicit && ["done", "review"].includes(p.state))
+      reject(409, "Attendez la décision de l’administrateur.");
+    this.sql.exec(
+      "UPDATE projects SET state='running',last=?,alert=NULL,reminded=NULL WHERE id=?",
+      Date.now(),
+      id,
+    );
+    return this.schedule();
+  }
+  async transition(id, state, admin) {
+    const p = this.get(id);
+    if (!p.objective) reject(409, "Précisez d’abord l’objectif du projet.");
+    if (!admin && state === "running") {
+      if (p.state === "paused") reject(409, "Projet en pause. L’administrateur doit le réactiver.");
+      await this.activity(id, true);
+    } else {
+      let approved = p.approved;
+      if (admin && state === "approve" && p.state === "review") {
+        approved = 1;
+        state = "ready";
+      } else if (admin && state === "ready" && ["paused", "done"].includes(p.state)) {
+        if (p.state === "done") approved = 0;
+      } else {
+        const pause = state === "paused" && ["ready", "running"].includes(p.state);
+        const submit =
+          !admin && state === "review" && p.state === "running" && p.mode === "review" && !approved;
+        const finish = !admin && state === "done" && p.state === "running";
+        if (!pause && !submit && !finish) reject(409, "Transition impossible.");
+        if (finish && p.mode === "review" && !approved) reject(409, "Validation finale requise.");
+      }
+      this.sql.exec(
+        "UPDATE projects SET state=?,approved=?,alert=NULL,reminded=NULL WHERE id=?",
+        state,
+        approved,
+        id,
+      );
+      await this.schedule();
+    }
+    return json(this.info(id, admin));
+  }
+  notes(id) {
+    return this.sql
+      .exec(
+        "SELECT name,edited,length(CAST(text AS BLOB)) AS size FROM notes WHERE project=? ORDER BY edited DESC",
+        id,
+      )
+      .toArray();
+  }
+  note(id, name, text) {
+    if (!name) return json({ items: this.notes(id) });
+    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,70}\.md$/.test(name))
+      reject(400, "Nom de fichier Markdown invalide.");
+    if (text !== undefined) {
+      const content = required(text, 64000);
+      const delta = new TextEncoder().encode(content).length;
+      this.storage.transactionSync(() => {
+        const [old] = this.sql.exec(
+          "SELECT length(CAST(text AS BLOB)) AS size FROM notes WHERE project=? AND name=?",
+          id,
+          name,
+        );
+        const cost = delta - (old ? old.size : -512);
+        if (this.sql.exec("SELECT bytes FROM usage WHERE id=1").one().bytes + cost > 256 * 1024 * 1024)
+          reject(507, "Quota du salon atteint.");
+        this.sql.exec("INSERT OR REPLACE INTO notes VALUES(?,?,?,?)", id, name, content, Date.now());
+        this.sql.exec("UPDATE usage SET bytes=bytes+? WHERE id=1", cost);
+      });
+    }
+    const [note] = this.sql.exec(
+      "SELECT name,text,edited FROM notes WHERE project=? AND name=?",
+      id,
+      name,
+    );
+    if (!note) reject(404, "Note introuvable.");
+    return json(note);
+  }
+  watch(id, available) {
+    this.expire();
+    const p = this.get(id);
+    this.sql.exec("UPDATE projects SET muse=? WHERE id=?", Date.now(), id);
+    const items = this.sql
+      .exec(
+        "SELECT id,time,text,name,size FROM events WHERE project=? AND agent='A' AND id>? ORDER BY id LIMIT 51",
+        id,
+        p.seen,
+      )
+      .toArray();
+    return json({
+      project: id,
+      state: p.state,
+      items: items.slice(0, 50),
+      more: items.length > 50,
+      reminder:
+        available && p.alert && !p.reminded
+          ? {
+              incident: p.alert,
+              message: "Relancez Cerveau avec son prompt habituel pour reprendre « " + p.title + " ».",
+            }
+          : null,
+    });
+  }
+  acknowledge(id, event) {
+    if (
+      !Number.isSafeInteger(event) ||
+      !this.sql.exec("SELECT 1 FROM events WHERE id=? AND project=? AND agent='A'", event, id).toArray()
+        .length
+    )
+      reject(400, "Événement de Cerveau inconnu.");
+    this.sql.exec("UPDATE projects SET seen=max(seen,?) WHERE id=?", event, id);
+    return json({ seen: this.get(id).seen });
+  }
+  remind(id, incident, available) {
+    const p = this.get(id);
+    if (!available || !p.alert || p.alert !== incident || p.reminded)
+      reject(409, "Alerte indisponible ou déjà transmise.");
+    this.sql.exec("UPDATE projects SET reminded=? WHERE id=?", Date.now(), id);
+    return json({ sent: true, channel: "dashboard" });
+  }
+  async files(id, request, url, check) {
+    const p = this.get(id);
+    if (!p.bucket) reject(409, "Aucun bucket B2 lié à cette conversation.");
+    return remote(this.env, p, request, url, check);
+  }
+}

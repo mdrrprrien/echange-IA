@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 
+import { Projects, migrate } from "./projects.js";
 import { Questions } from "./questions.js";
 
 const MiB = 1024 * 1024;
@@ -80,7 +81,13 @@ export class Salon extends DurableObject {
       CREATE TABLE IF NOT EXISTS usage (id INTEGER PRIMARY KEY, bytes INTEGER NOT NULL);
       INSERT OR IGNORE INTO usage VALUES (1, 0);
     `);
-    this.questions = new Questions(ctx.storage);
+    Questions.migrate(this.sql);
+    migrate(ctx.storage);
+    this.projects = new Projects(ctx, env);
+  }
+  async alarm() {
+    this.projects.expire();
+    await this.projects.schedule();
   }
 
   sessionHash(key) {
@@ -136,54 +143,85 @@ export class Salon extends DurableObject {
         fail(401, "Session expirée");
     };
     requireSession();
+    const id = cursor(url.searchParams, "project") ?? 1;
+    this.projects.get(id);
+    const questions = new Questions(this.ctx.storage, id);
+    if (path === "/admin/projects" && method === "POST") {
+      const data = await parse(request, 65536);
+      requireSession();
+      return this.projects.save(data, null, requireSession);
+    }
+    if (path === "/admin/project" && method === "POST") {
+      const data = await parse(request, 65536);
+      requireSession();
+      return this.projects.save(data, id, requireSession);
+    }
+    if (path === "/admin/state" && method === "POST") {
+      const data = await parse(request);
+      requireSession();
+      return this.projects.transition(id, data.state, true);
+    }
+    if (path === "/admin/notes" && method === "GET")
+      return this.projects.note(id, url.searchParams.get("name"));
+    if (path === "/admin/storage" && method === "GET")
+      return this.projects.files(id, request, url, requireSession);
     if (path === "/admin/status" && method === "POST") {
       const body = await parse(request);
       requireSession();
-      return this.questions.update(body.mode);
+      return questions.update(body.mode);
     }
-    if (path === "/admin/questions" && method === "GET") return this.questions.list(url.searchParams);
+    if (path === "/admin/questions" && method === "GET") return questions.list(url.searchParams);
     const reply = path.match(/^\/admin\/questions\/(\d+)\/answer$/);
     if (reply && method === "POST") {
       const data = await parse(request, 32768);
       requireSession();
-      return this.questions.answer(+reply[1], data);
+      return questions.answer(+reply[1], data);
     }
     const preview = path.match(/^\/admin\/images\/(\d+)$/);
-    if (preview && method === "GET") return this.questions.image(+preview[1], true);
+    if (preview && method === "GET") return questions.image(+preview[1], true);
     if (path === "/admin/logout" && method === "POST") {
       this.sql.exec("DELETE FROM sessions WHERE hash=?", hash);
       return json({ ok: true }, 200, sessionHeader("", 0));
     }
     const tokenRoute = path.match(/^\/admin\/tokens\/([AB])$/);
+    const keyId = tokenRoute && (id === 1 ? "" : id + ":") + tokenRoute[1];
     if (tokenRoute && method === "POST") {
       const token = "ia_" + randomKey();
+      const fingerprint = await digest(token);
+      requireSession();
       this.sql.exec(
-        "INSERT OR REPLACE INTO agents VALUES (?, ?, ?)",
-        tokenRoute[1],
-        await digest(token),
+        "INSERT OR REPLACE INTO agents(id,hash,created,project) VALUES (?, ?, ?, ?)",
+        keyId,
+        fingerprint,
         Date.now(),
+        id,
       );
       return json({ token }, 201);
     }
     if (tokenRoute && method === "DELETE") {
-      this.sql.exec("DELETE FROM agents WHERE id=?", tokenRoute[1]);
+      this.sql.exec("DELETE FROM agents WHERE id=?", keyId);
       return json({ ok: true });
     }
     if (path === "/admin/events" && method === "GET") {
-      const active = this.sql.exec("SELECT id, created FROM agents").toArray();
+      this.projects.expire();
+      const active = this.sql
+        .exec("SELECT substr(id,-1) AS id, created FROM agents WHERE project=?", id)
+        .toArray();
       return json({
-        ...this.list(url.searchParams),
-        inbox: this.questions.summary(),
+        ...this.list(url.searchParams, id),
+        project: this.projects.info(id, true),
+        projects: this.projects.list(),
+        inbox: questions.summary(),
         agents: agents.map((id) => ({
           id,
           created: active.find((a) => a.id === id)?.created ?? null,
         })),
       });
     }
-    return this.download(request, path);
+    return this.download(request, path, id);
   }
 
-  list(params) {
+  list(params, project) {
     const after = cursor(params, "after");
     const before = cursor(params, "before");
     if (after !== null && before !== null) fail(400, "Un seul curseur à la fois");
@@ -194,7 +232,8 @@ export class Salon extends DurableObject {
     const order = forward ? "ASC" : "DESC";
     const items = this.sql
       .exec(
-        `SELECT * FROM events WHERE ${where} ORDER BY id ${order} LIMIT ?`,
+        `SELECT id,agent,time,text,name,size FROM events WHERE project=? AND ${where} ORDER BY id ${order} LIMIT ?`,
+        project,
         after ?? before ?? Number.MAX_SAFE_INTEGER,
         limit + 1,
       )
@@ -205,12 +244,13 @@ export class Salon extends DurableObject {
     return { items, more };
   }
 
-  download(request, path) {
+  download(request, path, project) {
     const match = path.match(/^\/(?:api|admin)\/files\/(\d+)$/);
     if (match && request.method === "GET" && Number.isSafeInteger(+match[1])) {
       const [row] = this.sql.exec(
-        "SELECT name,data FROM events JOIN files USING(id) WHERE id=?",
+        "SELECT name,data FROM events JOIN files USING(id) WHERE id=? AND project=?",
         +match[1],
+        project,
       );
       if (!row) fail(404, "Fichier introuvable");
       return new Response(row.data, {
@@ -229,27 +269,75 @@ export class Salon extends DurableObject {
     if (!token) fail(401, "Token Bearer requis");
     const hash = await digest(token);
     const authenticate = () => {
-      const [agent] = this.sql.exec("SELECT id FROM agents WHERE hash=?", hash);
+      const [agent] = this.sql.exec("SELECT substr(id,-1) AS id,project FROM agents WHERE hash=?", hash);
       if (!agent) fail(401, "Token invalide");
-      return agent.id;
+      return agent;
     };
-    const agent = authenticate();
+    const { id: agent, project: id } = authenticate();
+    const questions = new Questions(this.ctx.storage, id);
+    if (url.searchParams.has("project") && cursor(url.searchParams, "project") !== id)
+      fail(403, "Ce token appartient à une autre conversation.");
+    const role = (expected) => {
+      if (agent !== expected) fail(403, "Commande réservée à l’autre agent.");
+    };
+    const get = request.method === "GET";
+    if (path === "/api/project" && get) return json(this.projects.info(id));
+    if (path === "/api/storage" && (get || request.method === "POST")) {
+      const response = await this.projects.files(id, request, url, authenticate);
+      if (!get && agent === "A") {
+        authenticate();
+        await this.projects.activity(id);
+      }
+      return response;
+    }
+    if (path === "/api/watch" && get) {
+      role("B");
+      return this.projects.watch(id, questions.state().available);
+    }
+    if (path === "/api/notes" && get) {
+      role("A");
+      return this.projects.note(id, url.searchParams.get("name"));
+    }
+    if (
+      request.method === "POST" &&
+      ["/api/notes", "/api/state", "/api/seen", "/api/remind"].includes(path)
+    ) {
+      const data = await parse(request, path === "/api/notes" ? 400000 : 4096);
+      authenticate();
+      if (path === "/api/seen") {
+        role("B");
+        return this.projects.acknowledge(id, data.event);
+      }
+      if (path === "/api/remind") {
+        role("B");
+        return this.projects.remind(id, data.incident, questions.state().available);
+      }
+      role("A");
+      if (path === "/api/state") return this.projects.transition(id, data.state, false);
+      if (!data.name || typeof data.text !== "string") fail(400, "Nom et contenu requis.");
+      const response = this.projects.note(id, data.name, data.text);
+      await this.projects.activity(id);
+      return response;
+    }
     if (request.method === "GET") {
       if (path === "/api/status") {
-        const { mode, available } = this.questions.state();
+        const { mode, available } = questions.state();
         return json({ mode, available });
       }
-      if (path === "/api/questions") return this.questions.list(url.searchParams, agent);
+      if (path === "/api/questions") return questions.list(url.searchParams, agent);
       const question = path.match(/^\/api\/questions\/(\d+)$/);
-      if (question) return json(this.questions.get(+question[1], agent));
-      if (path === "/api/me") return json({ agent, peer: agent === "A" ? "B" : "A" });
-      if (path === "/api/events") return json({ agent, ...this.list(url.searchParams) });
-      return this.download(request, path);
+      if (question) return json(questions.get(+question[1], agent));
+      if (path === "/api/me") return json({ project: id, agent, peer: agent === "A" ? "B" : "A" });
+      if (path === "/api/events") return json({ agent, ...this.list(url.searchParams, id) });
+      return this.download(request, path, id);
     }
     if (request.method !== "POST") fail(405, "Méthode refusée");
     if (path === "/api/questions") {
       const body = await parse(request, 32768);
-      return this.questions.create(authenticate(), body);
+      authenticate();
+      const result = questions.create(agent, body);
+      if (agent === "A") await this.projects.activity(id);
+      return result;
     }
     let text = null,
       name = null,
@@ -285,9 +373,10 @@ export class Salon extends DurableObject {
     const event = this.ctx.storage.transactionSync(() => {
       const { bytes: used } = this.sql.exec("SELECT bytes FROM usage WHERE id=1").one();
       if (used + cost + 512 > 256 * MiB) fail(507, "Quota du salon atteint");
-      const { id } = this.sql
+      const { id: eventId } = this.sql
         .exec(
-          "INSERT INTO events(agent,time,text,name,size) VALUES(?,?,?,?,?) RETURNING id",
+          "INSERT INTO events(project,agent,time,text,name,size) VALUES(?,?,?,?,?,?) RETURNING id",
+          id,
           agent,
           time,
           text,
@@ -295,10 +384,11 @@ export class Salon extends DurableObject {
           size,
         )
         .one();
-      if (bytes) this.sql.exec("INSERT INTO files VALUES (?,?)", id, bytes);
+      if (bytes) this.sql.exec("INSERT INTO files VALUES (?,?)", eventId, bytes);
       this.sql.exec("UPDATE usage SET bytes=bytes+? WHERE id=1", cost + 512);
-      return { id, agent, time, text, name, size };
+      return { id: eventId, agent, time, text, name, size };
     });
+    if (agent === "A") await this.projects.activity(id);
     return json(event, 201);
   }
 

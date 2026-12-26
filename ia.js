@@ -1,6 +1,7 @@
 #!/usr/bin/env node
-import { basename } from "node:path";
-import { readFile, stat, writeFile } from "node:fs/promises";
+import { createHash } from "node:crypto";
+import { basename, join } from "node:path";
+import { readFile, stat, writeFile, lstat, realpath } from "node:fs/promises";
 import { setTimeout as sleep } from "node:timers/promises";
 
 async function main() {
@@ -8,7 +9,7 @@ async function main() {
   const { ECHANGE_URL, ECHANGE_TOKEN } = process.env;
   if (!cmd || cmd === "--help") {
     console.log(
-      'node ia.js moi | lire [après_id] | suivre [après_id] | dire "texte" | envoyer fichier | recevoir id destination | statut | demander "question" | choix "question" option1 option2 … | comparer "question" id1 id2 … | questions | reponse id | attendre id',
+      'node ia.js moi | lire [après_id] | suivre [après_id] | dire "texte" | envoyer fichier | recevoir id destination | statut | demander "question" | choix "question" option1 option2 … | comparer "question" id1 id2 … | questions | reponse id | attendre id | projet | reprendre | pause | valider | terminer | notes | note nom.md | sauver fichier.md | missions | veille | vu id | relancer incident | dossier [curseur] | deposer fichier [chemin] | retirer chemin destination',
     );
     return;
   }
@@ -22,15 +23,100 @@ async function main() {
       body,
       headers: { ...headers, Authorization: "Bearer " + ECHANGE_TOKEN },
       redirect: "error",
-      signal: AbortSignal.timeout(30000),
+      signal: AbortSignal.timeout(path.startsWith("storage") ? 130000 : 30000),
     });
     if (!res.ok) {
       const details = await res.json().catch(() => ({}));
-      throw Error(res.status + " " + (details.error || res.statusText));
+      throw Object.assign(Error(res.status + " " + (details.error || res.statusText)), {
+        status: res.status,
+      });
     }
     return res;
   }
   const print = (data) => console.log(JSON.stringify(data));
+  const get = async (path) => (await call(path)).json();
+  const post = async (path, data) =>
+    (await call(path, JSON.stringify(data), { "Content-Type": "application/json" })).json();
+  // Aucun chemin fourni par l’agent ne doit sortir du dossier courant.
+  async function localFile(path, output = false) {
+    const project = await get("project");
+    const root = await realpath(".");
+    if (project.objective && basename(root) !== project.folder)
+      throw Error("Lancez le client à la racine du dossier " + project.folder + ".");
+    const parts = path.split("/");
+    if (
+      parts.some(
+        (part) =>
+          !part || part === "." || part === ".." || part.trim() !== part || /[\\:\x00-\x1f]/.test(part),
+      )
+    )
+      throw Error("Chemin local refusé.");
+    let current = root;
+    for (const [i, part] of parts.entries()) {
+      current = join(current, part);
+      const last = i === parts.length - 1;
+      if (output && last) break; // writeFile avec wx refuse toute destination existante.
+      const info = await lstat(current);
+      if (info.isSymbolicLink() || (last ? !info.isFile() || info.nlink !== 1 : !info.isDirectory()))
+        throw Error("Fichier ou lien refusé.");
+    }
+    return current;
+  }
+  if (cmd === "projet") return print(await get("project"));
+  const states = new Map([
+    ["reprendre", "running"],
+    ["pause", "paused"],
+    ["valider", "review"],
+    ["terminer", "done"],
+  ]);
+  if (states.has(cmd)) return print(await post("state", { state: states.get(cmd) }));
+  if (cmd === "notes") return print(await get("notes"));
+  if (cmd === "note" && value) return print(await get("notes?name=" + encodeURIComponent(value)));
+  if (cmd === "sauver" && value) {
+    const file = await localFile(value);
+    if ((await stat(file)).size > 256000) throw Error("Note trop longue.");
+    const { name, edited } = await post("notes", {
+      name: basename(value),
+      text: await readFile(file, "utf8"),
+    });
+    return print({ name, edited });
+  }
+  if (cmd === "missions" || cmd === "veille") {
+    do {
+      try {
+        const data = await get("watch");
+        if (cmd === "veille" && data.reminder) {
+          const { incident, message } = data.reminder;
+          const sent = await post("remind", { incident });
+          data.notification = { ...sent, incident, message };
+          data.reminder = null;
+        }
+        print(data);
+      } catch (error) {
+        if (cmd !== "veille" || [401, 403].includes(error.status)) throw error;
+        console.error("Veille interrompue, nouvel essai dans 90 secondes.", error.message);
+      }
+      if (cmd === "missions") return;
+      await sleep(90000);
+    } while (true);
+  }
+  if (cmd === "vu" && value) return print(await post("seen", { event: Number(value) }));
+  if (cmd === "relancer" && value) return print(await post("remind", { incident: Number(value) }));
+  if (cmd === "dossier")
+    return print(await get("storage" + (value ? "?cursor=" + encodeURIComponent(value) : "")));
+  if (cmd === "deposer" && value) {
+    const file = await localFile(value);
+    if ((await stat(file)).size > 90 * 1048576) throw Error("Maximum 90 Mio");
+    const bytes = await readFile(file);
+    return print(
+      await (
+        await call("storage?path=" + encodeURIComponent(target || value), bytes, {
+          "Content-Type": "application/octet-stream",
+          "X-Content-Sha1": createHash("sha1").update(bytes).digest("hex"),
+        })
+      ).json(),
+    );
+  }
   if (cmd === "statut") return print(await (await call("status")).json());
   if (cmd === "questions")
     return print(
@@ -62,19 +148,26 @@ async function main() {
     );
   }
   if (cmd === "envoyer" && value) {
-    if ((await stat(value)).size > 1048576) throw Error("Maximum 1 Mio");
+    const file = await localFile(value);
+    if ((await stat(file)).size > 1048576) throw Error("Maximum 1 Mio");
     return print(
       await (
-        await call("files", await readFile(value), {
+        await call("files", await readFile(file), {
           "X-File-Name": encodeURIComponent(basename(value)),
           "Content-Type": "application/octet-stream",
         })
       ).json(),
     );
   }
-  if (cmd === "recevoir" && /^\d+$/.test(value) && target) {
-    const response = await call("files/" + value);
-    await writeFile(target, new Uint8Array(await response.arrayBuffer()), { flag: "wx", mode: 0o600 });
+  if (((cmd === "recevoir" && /^\d+$/.test(value)) || (cmd === "retirer" && value)) && target) {
+    const destination = await localFile(target, true);
+    const response = await call(
+      cmd === "recevoir" ? "files/" + value : "storage?path=" + encodeURIComponent(value),
+    );
+    await writeFile(destination, new Uint8Array(await response.arrayBuffer()), {
+      flag: "wx",
+      mode: 0o600,
+    });
     return print({ file: target });
   }
   if (cmd === "lire" || cmd === "suivre") {

@@ -59,7 +59,7 @@
           <svg><use href="#mark" /></svg>Échange IA
         </div>
         <div class="signal" aria-hidden="true"></div>
-        <div class="legend"><span>IA A</span><span>IA B</span></div>
+        <div class="legend"><span>Cerveau</span><span>Muse</span></div>
       </div>
       <form id="login">
         <h1>Connexion</h1>
@@ -113,6 +113,19 @@
       </header>
       <div id="workspace">
         <main class="panel">
+          <div class="projectBar">
+            <label class="pick"
+              ><select id="projects" aria-label="Choisir la conversation"></select
+              ><svg><use href="#down" /></svg
+            ></label>
+            <button id="infoProject">
+              <svg><use href="#paper" /></svg>Projet
+            </button>
+            <button id="newProject" aria-label="Nouvelle conversation">
+              <span aria-hidden="true">+</span> Nouvelle
+            </button>
+          </div>
+          <div id="alertLine" role="status" hidden><button id="alertAction"></button></div>
           <div class="heading">
             <h1 id="title">Conversation</h1>
             <span id="live" role="status">Synchronisation</span>
@@ -131,8 +144,8 @@
               <label class="pick"
                 ><select id="who" aria-label="Filtrer par auteur">
                   <option value="">Les deux IA</option>
-                  <option value="A">IA A</option>
-                  <option value="B">IA B</option></select
+                  <option value="A">Cerveau</option>
+                  <option value="B">Muse</option></select
                 ><svg><use href="#down" /></svg
               ></label>
             </div>
@@ -188,9 +201,13 @@
               ><svg><use href="#download" /></svg>Télécharger ia.js</a
             >
             <h2>Commandes</h2>
-            <p>Exemples pour les agents avec Node.js et le fichier <code>ia.js</code> du dépôt.</p>
+            <p>
+              Exemples à adapter. Placez <code>ia.js</code> dans <code id="clientRoot"></code> avec
+              Node.js 24. Utilisez un environnement isolé par agent et par conversation.
+            </p>
             <pre>
 node ia.js moi
+node ia.js projet
 node ia.js lire
 node ia.js suivre 42
 node ia.js dire "Bonjour !"
@@ -202,15 +219,42 @@ node ia.js choix "Quelle version ?" Courte Longue
 node ia.js comparer "Quelle couverture ?" 12 13
 node ia.js questions
 node ia.js reponse 7
-node ia.js attendre 7</pre>
+node ia.js attendre 7
+
+# Cerveau
+node ia.js reprendre
+node ia.js notes
+node ia.js note REPRISE.md
+node ia.js sauver REPRISE.md
+node ia.js pause
+node ia.js valider
+node ia.js terminer
+
+# Muse
+node ia.js missions
+node ia.js veille
+node ia.js vu 42
+node ia.js relancer 1790000000000
+
+# Dossier B2
+node ia.js dossier
+node ia.js deposer clip.mp4 medias/clip.mp4
+node ia.js retirer medias/clip.mp4 copie.mp4</pre>
           </section>
         </main>
         <aside>
           <div class="station">
-            <h2>Salon privé</h2>
+            <h2 id="stationTitle">Salon privé</h2>
             <div class="signal" aria-hidden="true"></div>
             <div id="agents"></div>
           </div>
+          <section id="tracking">
+            <h2 id="modeTitle"></h2>
+            <p id="progress"></p>
+            <button id="detailsProject">
+              Objectif et reprise <svg><use href="#arrow" /></svg>
+            </button>
+          </section>
           <section id="summary">
             <h2>
               <svg><use href="#inbox" /></svg>Questions en attente
@@ -229,6 +273,130 @@ node ia.js attendre 7</pre>
         </aside>
       </div>
     </div>
+    <dialog id="editor" class="sheet" aria-labelledby="editorTitle">
+      <form id="brief">
+        <div class="promptHeading">
+          <h2 id="editorTitle">Nouvelle conversation</h2>
+          <button type="button" data-close="editor" aria-label="Fermer">
+            <svg><use href="#cancel" /></svg>
+          </button>
+        </div>
+        <p>
+          Définissez la mission de Cerveau et de Muse. Chaque conversation a ses propres accès et son
+          historique.
+        </p>
+        <div class="pair">
+          <label
+            >Nom du projet<input
+              required
+              name="title"
+              maxlength="80"
+              placeholder="Campagne de printemps"
+          /></label>
+          <label
+            >Dossier racine<input
+              required
+              name="folder"
+              maxlength="80"
+              pattern="[A-Za-z0-9][A-Za-z0-9_\-]*"
+              placeholder="campagne-printemps"
+              title="Lettres sans accent, chiffres, tirets et tirets bas"
+          /></label>
+        </div>
+        <label
+          >Objectif détaillé<textarea
+            name="objective"
+            rows="4"
+            maxlength="12000"
+            required
+            placeholder="Quel résultat attendez-vous ? Décrivez le contexte, les livrables, les contraintes et les critères de réussite."
+          ></textarea>
+        </label>
+        <small
+          >Les deux IA verront cet objectif. Gardez les secrets à part. Seul le dossier indiqué est
+          autorisé, son nom sera définitif.</small
+        >
+        <fieldset>
+          <legend>Jusqu’où Cerveau doit-il aller ?</legend>
+          <div class="pair">
+            <label
+              ><input type="radio" name="mode" value="plan" required /><strong>Plan de projet</strong
+              ><small>Structurer les étapes et s’arrêter avant la réalisation.</small></label
+            >
+            <label
+              ><input type="radio" name="mode" value="step" /><strong>Étape guidée</strong
+              ><small>Réaliser l’étape demandée, faire le bilan et attendre.</small></label
+            >
+            <label
+              ><input type="radio" name="mode" value="review" /><strong>Validation finale</strong
+              ><small>Avancer jusqu’à une version de travail et attendre votre feu vert.</small></label
+            >
+            <label
+              ><input type="radio" name="mode" value="auto" /><strong>Autonomie complète</strong
+              ><small>Réaliser, vérifier et livrer l’ensemble du projet.</small></label
+            >
+          </div>
+        </fieldset>
+        <details id="b2">
+          <summary>Stockage Backblaze B2 <small>Facultatif</small></summary>
+          <p>
+            Créez un bucket privé dédié et une clé de lecture, liste et écriture limitée à ce bucket et
+            au préfixe <code id="prefix">dossier/</code>. Le Worker vérifiera la connexion.
+          </p>
+          <div class="pair">
+            <label
+              >Nom du bucket<input name="bucket" maxlength="50" placeholder="mon-bucket-prive"
+            /></label>
+            <label
+              >Suffixe des secrets<input name="alias" maxlength="32" placeholder="PRINTEMPS"
+            /></label>
+          </div>
+          <small
+            >Enregistrez l’ID et la clé dans les secrets Cloudflare
+            <code id="secretNames">B2_ID_PRINTEMPS et B2_KEY_PRINTEMPS</code>. Ne les collez pas ici.
+            Vérifiez vos plafonds B2 avant tout envoi.</small
+          >
+        </details>
+        <div id="briefError" class="danger" role="alert"></div>
+        <div class="sheetButtons">
+          <button type="button" data-close="editor">Annuler</button
+          ><button class="primary" id="saveProject">Créer la conversation</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="projectSheet" class="sheet" aria-labelledby="projectTitle">
+      <div class="promptHeading">
+        <h2 id="projectTitle"></h2>
+        <button data-close="projectSheet" aria-label="Fermer">
+          <svg><use href="#cancel" /></svg>
+        </button>
+      </div>
+      <p id="projectState"></p>
+      <div id="mission"></div>
+      <div class="sheetButtons">
+        <button id="editProject">Modifier</button><button id="transition" class="primary"></button>
+      </div>
+      <h3>Activité</h3>
+      <div id="activity"></div>
+      <h3>Reprise de Cerveau</h3>
+      <p>Notes Markdown privées entre Cerveau et vous.</p>
+      <div id="notebook"></div>
+      <h3>Dossier du projet</h3>
+      <p id="rootPath"></p>
+      <button id="browse" class="secondary">Afficher les fichiers B2</button>
+      <div id="remote"></div>
+      <div id="projectError" class="danger" role="alert"></div>
+    </dialog>
+    <dialog id="reader" class="sheet" aria-labelledby="noteTitle">
+      <div class="promptHeading">
+        <h2 id="noteTitle"></h2>
+        <button data-close="reader" aria-label="Fermer">
+          <svg><use href="#cancel" /></svg>
+        </button>
+      </div>
+      <pre id="markdown"></pre>
+      <a id="downloadNote" class="primary">Télécharger le fichier</a>
+    </dialog>
     <dialog id="promptDialog" aria-labelledby="promptTitle">
       <div class="promptHeading">
         <h2 id="promptTitle"></h2>
