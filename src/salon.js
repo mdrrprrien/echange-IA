@@ -1,5 +1,7 @@
 import { DurableObject } from "cloudflare:workers";
 
+import { Questions } from "./questions.js";
+
 const MiB = 1024 * 1024;
 const TTL = 12 * 3600;
 const cookie = "__Host-salon";
@@ -78,6 +80,7 @@ export class Salon extends DurableObject {
       CREATE TABLE IF NOT EXISTS usage (id INTEGER PRIMARY KEY, bytes INTEGER NOT NULL);
       INSERT OR IGNORE INTO usage VALUES (1, 0);
     `);
+    this.questions = new Questions(ctx.storage);
   }
 
   sessionHash(key) {
@@ -125,12 +128,28 @@ export class Salon extends DurableObject {
       ?.match(/(?:^|;\s*)__Host-salon=([a-f0-9]{64})(?:;|$)/)?.[1];
     if (!key) fail(401, "Connexion requise");
     const hash = await this.sessionHash(key);
-    if (
-      !this.sql.exec("SELECT 1 FROM sessions WHERE hash=? AND expires>?", hash, Date.now()).toArray()
-        .length
-    ) {
-      fail(401, "Session expirée");
+    const requireSession = () => {
+      if (
+        !this.sql.exec("SELECT 1 FROM sessions WHERE hash=? AND expires>?", hash, Date.now()).toArray()
+          .length
+      )
+        fail(401, "Session expirée");
+    };
+    requireSession();
+    if (path === "/admin/status" && method === "POST") {
+      const body = await parse(request);
+      requireSession();
+      return this.questions.update(body.mode);
     }
+    if (path === "/admin/questions" && method === "GET") return this.questions.list(url.searchParams);
+    const reply = path.match(/^\/admin\/questions\/(\d+)\/answer$/);
+    if (reply && method === "POST") {
+      const data = await parse(request, 32768);
+      requireSession();
+      return this.questions.answer(+reply[1], data);
+    }
+    const preview = path.match(/^\/admin\/images\/(\d+)$/);
+    if (preview && method === "GET") return this.questions.image(+preview[1], true);
     if (path === "/admin/logout" && method === "POST") {
       this.sql.exec("DELETE FROM sessions WHERE hash=?", hash);
       return json({ ok: true }, 200, sessionHeader("", 0));
@@ -154,6 +173,7 @@ export class Salon extends DurableObject {
       const active = this.sql.exec("SELECT id, created FROM agents").toArray();
       return json({
         ...this.list(url.searchParams),
+        inbox: this.questions.summary(),
         agents: agents.map((id) => ({
           id,
           created: active.find((a) => a.id === id)?.created ?? null,
@@ -215,11 +235,22 @@ export class Salon extends DurableObject {
     };
     const agent = authenticate();
     if (request.method === "GET") {
+      if (path === "/api/status") {
+        const { mode, available } = this.questions.state();
+        return json({ mode, available });
+      }
+      if (path === "/api/questions") return this.questions.list(url.searchParams, agent);
+      const question = path.match(/^\/api\/questions\/(\d+)$/);
+      if (question) return json(this.questions.get(+question[1], agent));
       if (path === "/api/me") return json({ agent, peer: agent === "A" ? "B" : "A" });
       if (path === "/api/events") return json({ agent, ...this.list(url.searchParams) });
       return this.download(request, path);
     }
     if (request.method !== "POST") fail(405, "Méthode refusée");
+    if (path === "/api/questions") {
+      const body = await parse(request, 32768);
+      return this.questions.create(authenticate(), body);
+    }
     let text = null,
       name = null,
       bytes = null;
