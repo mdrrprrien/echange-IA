@@ -141,6 +141,146 @@ test("Les envois concurrents conservent leur ordre et leurs identifiants", async
   );
 });
 
+test("Statut persistant, les deux modes bloquent les questions sans couper le salon", async () => {
+  const cookie = await login();
+  const a = await issue(cookie, "A");
+  const b = await issue(cookie, "B");
+  const set = (mode) => call("/admin/status", { cookie, method: "POST", data: { mode } });
+  const ask = (token) =>
+    call("/api/questions", { token, method: "POST", data: { text: "Une question ?" } });
+  assert.equal((await (await call("/api/status", { token: a })).json()).mode, "online");
+  await status(set("wrong"), 400);
+  await status(call("/admin/status", { token: a, method: "POST", data: { mode: "offline" } }), 401);
+  await status(
+    call("/admin/status", {
+      cookie,
+      method: "POST",
+      headers: { Origin: "https://other.test" },
+      data: { mode: "offline" },
+    }),
+    403,
+  );
+  for (const mode of ["dnd", "offline"]) {
+    await status(set(mode), 200);
+    const info = await (await call("/api/status", { token: b })).json();
+    assert.equal(info.available, false);
+    assert.equal(info.mode, mode);
+    const elsewhere = await login();
+    assert.equal((await (await call("/admin/events", { cookie: elsewhere })).json()).inbox.mode, mode);
+    await status(ask(a), 409);
+    await status(ask(b), 409);
+    await status(
+      call("/api/messages", { method: "POST", token: b, data: { text: "Envoi normal" } }),
+      201,
+    );
+    await status(
+      call("/api/files", {
+        method: "POST",
+        token: a,
+        headers: { "X-File-Name": "test.txt" },
+        body: "Test",
+      }),
+      201,
+    );
+  }
+  await status(set("online"), 200);
+  const q = await (await status(ask(a), 201)).json();
+  assert.equal(q.answer, null);
+  assert.equal(q.agent, "A");
+  assert.equal(q.kind, "text");
+  const resource = "/api/questions/" + q.id;
+  await status(call(resource, { token: b }), 404);
+  await status(call(resource), 401);
+  assert.equal((await (await call("/api/questions", { token: b })).json()).items.length, 0);
+  assert.equal((await (await call("/admin/events", { cookie })).json()).inbox.pending, 1);
+  const reply = (text) =>
+    call("/admin/questions/" + q.id + "/answer", { method: "POST", cookie, data: { text } });
+  await status(reply(" "), 400);
+  const results = await Promise.all([reply("Oui"), reply("Non")]);
+  assert.deepEqual(results.map((r) => r.status).sort(), [200, 409]);
+  const answer = await (await status(call(resource, { token: a }), 200)).json();
+  assert.ok(["Oui", "Non"].includes(answer.answer.text));
+  assert.equal((await (await call("/admin/events", { cookie })).json()).inbox.pending, 0);
+  const shared = await (await call("/api/events", { token: b })).json();
+  assert.ok(!shared.items.some((item) => item.text === q.text || item.text === answer.answer.text));
+});
+
+test("Comparatif privé, fichiers partagés, choix validé par le serveur", async () => {
+  const cookie = await login();
+  const a = await issue(cookie, "A");
+  const b = await issue(cookie, "B");
+  const ask = (data) =>
+    call("/api/questions", { token: a, method: "POST", data: { text: "Quel visuel ?", ...data } });
+  const upload = async (token, body) =>
+    (
+      await (
+        await status(
+          call("/api/files", { token, method: "POST", body, headers: { "X-File-Name": "dessin.png" } }),
+          201,
+        )
+      ).json()
+    ).id;
+  const bytes = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const x = await upload(a, bytes),
+    y = await upload(b, bytes),
+    fake = await upload(a, "<svg></svg>");
+  await status(ask({ images: [x] }), 400);
+  await status(ask({ images: [x, x] }), 400);
+  await status(ask({ images: [x, y], choices: ["oui", "non"] }), 400);
+  await status(ask({ images: [x, 99999] }), 404);
+  await status(ask({ images: [x, fake] }), 415);
+  await status(call("/admin/images/" + fake, { cookie }), 415);
+  await status(call("/admin/images/" + x, { token: a }), 401);
+  const png = await status(call("/admin/images/" + x, { cookie }), 200);
+  assert.equal(png.headers.get("content-type"), "image/png");
+  assert.deepEqual(Buffer.from(await png.arrayBuffer()), bytes);
+  const q = await (await status(ask({ images: [x, y] }), 201)).json();
+  assert.equal(q.kind, "images");
+  const answer = "/admin/questions/" + q.id + "/answer";
+  await status(call(answer, { token: b, method: "POST", data: { selected: 1 } }), 401);
+  await status(call(answer, { cookie, method: "POST", data: { selected: 3 } }), 400);
+  await status(
+    call(answer, { cookie, method: "POST", data: { selected: 2, fileId: x, text: "Plus clair" } }),
+    200,
+  );
+  const result = await (await call("/api/questions/" + q.id, { token: a })).json();
+  assert.deepEqual(result.answer, { selected: 2, label: "dessin.png", fileId: y, text: "Plus clair" });
+  await status(call("/api/questions/" + q.id, { token: b }), 404);
+  await status(ask({ choices: ["A", " A "] }), 400);
+  const choice = await (await status(ask({ choices: ["Plan A", "Plan B"] }), 201)).json();
+  const done = await (
+    await status(
+      call("/admin/questions/" + choice.id + "/answer", {
+        cookie,
+        method: "POST",
+        data: { selected: 1 },
+      }),
+      200,
+    )
+  ).json();
+  assert.deepEqual(done.answer, { text: "", selected: 1, label: "Plan A" });
+  const list = await (await call("/admin/questions?state=answered", { cookie })).json();
+  assert.equal(list.items[0].id, choice.id);
+  const page = await (await call("/api/questions?before=" + choice.id, { token: a })).json();
+  assert.equal(page.items[0].id, q.id);
+});
+
+test("La boîte limite chaque IA indépendamment et supporte la révocation", async () => {
+  const cookie = await login();
+  const a = await issue(cookie, "A"),
+    b = await issue(cookie, "B");
+  const ask = (token) => call("/api/questions", { token, method: "POST", data: { text: "Quand ?" } });
+  for (let i = 0; i < 10; i++) await status(ask(a), 201);
+  await status(ask(a), 429);
+  await status(ask(b), 201);
+  await issue(cookie, "A");
+  await status(ask(a), 401);
+  await status(call("/api/questions", { token: a }), 401);
+});
+
 test("Le serveur limite les tentatives de connexion", async () => {
   for (let i = 0; i < 9; i++)
     await status(

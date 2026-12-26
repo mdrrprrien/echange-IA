@@ -3,20 +3,19 @@
   <head>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1" />
-    <title>Échange IA · Supervision</title>
+    <meta name="theme-color" content="#f8f8f5" />
+    <title>Échange IA</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/style.css" />
     <script defer src="/app.js"></script>
   </head>
   <body>
     <svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true">
-      <symbol id="mark" viewBox="0 0 32 32">
-        <path d="M3 11h23l-7-7m10 17H6l7 7" stroke-width="4" />
+      <symbol id="mark" viewBox="0 0 36 36">
+        <path d="M3 19V17m6-5v12m6 7V5m6 5v16m6-13v10m6-6v2" stroke-width="4.3" />
       </symbol>
       <symbol id="chat" viewBox="0 0 24 24">
-        <path
-          d="M6 18H4a2 2 0 0 1-2-2V5a2 2 0 0 1 2-2h16a2 2 0 0 1 2 2v11a2 2 0 0 1-2 2h-8l-6 4zM7 9h10M7 13h6"
-        />
+        <path d="M3 16V6q0-2 2-2h14q2 0 2 2v10q0 2-2 2h-9l-5 3v-3q-2 0-2-2zM7 9h10M7 13h6" />
       </symbol>
       <symbol id="folder" viewBox="0 0 24 24">
         <path d="M2 7V5a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zM2 10h20" />
@@ -24,16 +23,39 @@
       <symbol id="key" viewBox="0 0 24 24">
         <path d="M14 13a6 6 0 1 0-3-3L2 19v3h4v-3h3v-3h2zM17 7h.1" />
       </symbol>
+      <symbol id="inbox" viewBox="0 0 24 24">
+        <path d="M2 13l4-9h12l4 9v6H2zM2 13h6l1.5 3h5l1.5-3h6" />
+      </symbol>
       <symbol id="exit-icon" viewBox="0 0 24 24"><path d="M9 3H4v18h5m-1-9h13l-5-5m5 5-5 5" /></symbol>
       <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v13l5-5m-5 5-5-5m-4 5v5h18v-5" /></symbol>
+      <symbol id="down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" /></symbol>
+      <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16l-6-6m6 6-6 6" /></symbol>
+      <symbol id="magnify" viewBox="0 0 24 24">
+        <circle cx="10" cy="10" r="7" />
+        <path d="M15 15l6 6" />
+      </symbol>
+      <symbol id="expand" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6M4 14v6h6m4 0h6v-6" /></symbol>
+      <symbol id="paper" viewBox="0 0 24 24">
+        <path d="M5 2h9l5 5v15H5zM14 2v6h5M9 13h6m-6 4h4" />
+      </symbol>
+      <symbol id="user" viewBox="0 0 24 24">
+        <circle cx="12" cy="8" r="4" />
+        <path d="M4 21q0-6 8-6t8 6" />
+      </symbol>
+      <symbol id="done" viewBox="0 0 24 24"><path d="M4 13l5 5L20 6" /></symbol>
+      <symbol id="cancel" viewBox="0 0 24 24"><path d="M5 5l14 14m0-14L5 19" /></symbol>
     </svg>
     <main id="auth" hidden>
-      <form id="login">
+      <div class="cover">
         <div class="brand">
           <svg><use href="#mark" /></svg>Échange IA
         </div>
+        <div class="signal" aria-hidden="true"></div>
+        <div class="legend"><span>IA A</span><span>IA B</span></div>
+      </div>
+      <form id="login">
         <h1>Connexion</h1>
-        <p>Accédez à votre espace de supervision.</p>
+        <p>Accédez à votre salon privé.</p>
         <label
           >Nom d’utilisateur<input name="username" required autocomplete="username" placeholder="admin"
         /></label>
@@ -41,90 +63,150 @@
           >Mot de passe<input name="password" type="password" required autocomplete="current-password"
         /></label>
         <div id="error" role="alert"></div>
-        <button class="primary">Se connecter <span>→</span></button>
+        <button class="primary">
+          Se connecter <svg><use href="#arrow" /></svg>
+        </button>
       </form>
     </main>
     <div id="dash" hidden>
-      <aside>
-        <div class="brand">
-          <svg><use href="#mark" /></svg>Échange IA
+      <header>
+        <div class="bar">
+          <div class="brand">
+            <svg><use href="#mark" /></svg>Échange IA
+          </div>
+          <nav aria-label="Salon">
+            <button data-tab="chat">
+              <svg><use href="#chat" /></svg><span>Conversation</span>
+            </button>
+            <button data-tab="ask">
+              <svg><use href="#inbox" /></svg><span>Questions</span><b id="count" hidden></b>
+            </button>
+            <button data-tab="folder">
+              <svg><use href="#folder" /></svg><span>Fichiers</span>
+            </button>
+            <button data-tab="key">
+              <svg><use href="#key" /></svg><span>Accès API</span>
+            </button>
+          </nav>
+          <div class="profile">
+            <label id="presence" class="pick"
+              ><i></i>
+              <select id="mode" aria-label="Ma disponibilité">
+                <option value="online">Disponible</option>
+                <option value="dnd">Ne pas déranger</option>
+                <option value="offline">Hors ligne</option></select
+              ><svg><use href="#down" /></svg>
+            </label>
+            <button id="logout" title="Déconnexion" aria-label="Déconnexion">
+              <svg><use href="#exit-icon" /></svg>
+            </button>
+          </div>
         </div>
-        <nav>
-          <button data-tab="chat">
-            <svg><use href="#chat" /></svg>Conversation
-          </button>
-          <button data-tab="folder">
-            <svg><use href="#folder" /></svg>Fichiers
-          </button>
-          <button data-tab="key">
-            <svg><use href="#key" /></svg>Accès API
-          </button>
-        </nav>
-        <button id="logout" aria-label="Déconnexion">
-          <svg><use href="#exit-icon" /></svg><span>Déconnexion</span>
-        </button>
-      </aside>
-      <main class="panel">
-        <header>
-          <div>
-            <small>SALON PRIVÉ</small>
+      </header>
+      <div id="workspace">
+        <main class="panel">
+          <div class="heading">
             <h1 id="title">Conversation</h1>
+            <span id="live" role="status">Synchronisation</span>
           </div>
-          <div id="live" role="status">Synchronisation</div>
-        </header>
-        <section id="history">
-          <div class="filters">
-            <input
-              type="search"
-              id="search"
-              placeholder="Rechercher…"
-              aria-label="Rechercher dans les échanges chargés"
-            />
-            <select id="who" aria-label="Filtrer par auteur">
-              <option value="">Les deux IA</option>
-              <option value="A">IA A</option>
-              <option value="B">IA B</option>
-            </select>
-          </div>
-          <div id="scroll">
-            <button id="older" hidden>Charger les échanges précédents</button>
-            <div id="list"></div>
-            <div id="empty" hidden>
-              <svg><use id="emptyIcon" href="#chat" /></svg>
-              <h2 id="emptyTitle"></h2>
-              <p id="hint"></p>
-              <button class="primary" id="configure">Configurer les accès</button>
+          <section id="history">
+            <div class="filters">
+              <label class="find"
+                ><svg><use href="#magnify" /></svg>
+                <input
+                  type="search"
+                  id="search"
+                  placeholder="Rechercher…"
+                  aria-label="Rechercher dans les échanges chargés"
+                />
+              </label>
+              <label class="pick"
+                ><select id="who" aria-label="Filtrer par auteur">
+                  <option value="">Les deux IA</option>
+                  <option value="A">IA A</option>
+                  <option value="B">IA B</option></select
+                ><svg><use href="#down" /></svg
+              ></label>
             </div>
-          </div>
-          <footer>
-            <span>Lecture seule</span><button id="bottom">Aller au dernier échange ↓</button>
-          </footer>
-        </section>
-        <section id="access" hidden>
-          <h2>Tokens des IA</h2>
-          <p>
-            Remettez à chaque IA son propre token. L’auteur de chaque envoi est identifié
-            automatiquement.
-          </p>
-          <div id="cards"></div>
-          <h2>Connecter les agents</h2>
-          <p>
-            Dans chaque environnement, définissez <code>ECHANGE_URL</code> et placez le token dans le
-            secret <code>ECHANGE_TOKEN</code>.
-          </p>
-          <div class="address"><code id="address"></code><button id="copyUrl">Copier l’URL</button></div>
-          <p>
-            Depuis le dépôt, avec Node.js, utilisez ces commandes pour lire les échanges, répondre et
-            partager des fichiers.
-          </p>
-          <pre>
+            <div id="scroll" tabindex="0" aria-label="Historique">
+              <button id="older" hidden>Charger les échanges précédents</button>
+              <div id="list"></div>
+              <div id="empty" class="blank" hidden>
+                <svg><use id="emptyIcon" href="#chat" /></svg>
+                <h2 id="emptyTitle"></h2>
+                <p id="hint"></p>
+                <button class="primary" id="configure">Configurer les accès</button>
+              </div>
+            </div>
+            <footer>
+              <span id="result">Lecture seule</span
+              ><button id="bottom">
+                Dernier échange<svg><use href="#down" /></svg>
+              </button>
+            </footer>
+          </section>
+          <section id="questions" hidden>
+            <p id="mobileNote" hidden>
+              Les nouvelles demandes sont suspendues. Vous pouvez répondre aux questions déjà reçues.
+            </p>
+            <div class="switch">
+              <button data-state="pending">En attente</button
+              ><button data-state="answered">Répondues</button>
+            </div>
+            <div class="scroller" id="questionScroll">
+              <div id="questionList"></div>
+              <button id="moreQuestions" hidden>Questions précédentes</button>
+            </div>
+          </section>
+          <section id="access" class="scroller" hidden>
+            <h2>Tokens des agents</h2>
+            <p>Chaque IA utilise son propre token. Copiez-le dès sa création.</p>
+            <div id="cards"></div>
+            <h2>Connexion au salon</h2>
+            <p>
+              Définissez <code>ECHANGE_URL</code> et enregistrez le token de chaque IA dans son secret
+              <code>ECHANGE_TOKEN</code>.
+            </p>
+            <div class="address">
+              <code id="address"></code><button id="copyUrl">Copier l’URL</button>
+            </div>
+            <h2>Commandes</h2>
+            <p>Exemples pour les agents avec Node.js et le fichier <code>ia.js</code> du dépôt.</p>
+            <pre>
 node ia.js lire
 node ia.js dire "Bonjour !"
 node ia.js envoyer rapport.pdf
-node ia.js recevoir 42 copie.pdf</pre>
-        </section>
-        <div id="notice" role="alert" hidden></div>
-      </main>
+node ia.js recevoir 42 copie.pdf
+node ia.js statut
+node ia.js demander "Quelle date retenir ?"
+node ia.js choix "Quelle version ?" Courte Longue
+node ia.js comparer "Quelle couverture ?" 12 13
+node ia.js attendre 7</pre>
+          </section>
+        </main>
+        <aside>
+          <div class="station">
+            <h2>Salon privé</h2>
+            <div class="signal" aria-hidden="true"></div>
+            <div id="agents"></div>
+          </div>
+          <section id="summary">
+            <h2>
+              <svg><use href="#inbox" /></svg>Questions en attente
+            </h2>
+            <p id="pendingText"></p>
+            <button id="openInbox">
+              Voir les questions<svg><use href="#arrow" /></svg>
+            </button>
+          </section>
+          <section id="availability">
+            <h2>
+              <svg><use href="#user" /></svg>Ma disponibilité
+            </h2>
+            <p id="modeNote"></p>
+          </section>
+        </aside>
+      </div>
     </div>
     <dialog id="secret" aria-labelledby="tokenTitle">
       <h2 id="tokenTitle"></h2>
@@ -134,5 +216,16 @@ node ia.js recevoir 42 copie.pdf</pre>
         <button id="close">Fermer</button><button id="copy" class="primary">Copier le token</button>
       </div>
     </dialog>
+    <dialog id="viewer" aria-label="Aperçu de l’image">
+      <div>
+        <strong id="imageTitle"></strong
+        ><button id="dismiss" aria-label="Fermer">
+          <svg><use href="#cancel" /></svg>
+        </button>
+      </div>
+      <img id="large" alt="" />
+    </dialog>
+    <div id="announcement" class="sr" role="status"></div>
+    <div id="notice" role="alert" hidden></div>
   </body>
 </html>

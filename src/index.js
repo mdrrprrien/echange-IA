@@ -1,12 +1,17 @@
 import page from "./ui/index.html?raw";
 import style from "./ui/style.css?raw";
 import app from "./ui/app.js?raw";
+import display from "@fontsource-variable/space-grotesk/files/space-grotesk-latin-wght-normal.woff2?inline";
+import body from "@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2?inline";
+import dmLicense from "@fontsource-variable/dm-sans/LICENSE?raw";
+import spaceLicense from "@fontsource-variable/space-grotesk/LICENSE?raw";
 export { Salon } from "./salon.js";
 
 const assets = new Map([
   ["/", [page, "text/html"]],
   ["/app.js", [app, "text/javascript"]],
-  ["/style.css", [style, "text/css"]],
+  ["/style.css", [style.replace("DM_FONT", body).replace("GROTESK_FONT", display), "text/css"]],
+  ["/fonts.txt", [dmLicense + "\n" + spaceLicense, "text/plain"]],
 ]);
 
 export default {
@@ -38,7 +43,7 @@ export default {
     h.set("Cache-Control", "no-store");
     h.set(
       "Content-Security-Policy",
-      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
     );
     h.set("X-Content-Type-Options", "nosniff");
     h.set("Referrer-Policy", "no-referrer");
