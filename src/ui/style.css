@@ -1177,3 +1177,74 @@ dialog .actions {
     font-size: 11px;
   }
 }
+#prompts {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 265px), 1fr));
+  gap: 12px;
+}
+.promptGroup,
+.promptHeading {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+}
+.promptGroup {
+  background: white;
+  border: 1px solid #d5d6d1;
+  border-radius: 9px;
+}
+.copyAgent {
+  flex: 1;
+  justify-content: flex-start;
+  gap: 10px;
+  padding: 13px;
+  text-align: left;
+}
+.copyAgent svg {
+  margin-left: auto;
+  width: 17px;
+}
+.showPrompt {
+  padding: 12px;
+  margin-right: 4px;
+  color: var(--dim);
+}
+#access .client {
+  margin-top: 10px;
+  padding-inline: 4px;
+  text-decoration: underline;
+  text-underline-offset: 4px;
+}
+#promptDialog {
+  width: min(760px, 94vw);
+  max-width: none;
+  padding: clamp(16px, 3vw, 26px);
+}
+.promptHeading {
+  margin-bottom: 12px;
+}
+#promptText {
+  font: 15px/1.6 var(--sans);
+  height: min(55dvh, 520px);
+  resize: none;
+}
+#promptDialog .actions {
+  margin-top: 16px;
+  justify-content: space-between;
+}
+#copyFeedback {
+  font-size: 14px;
+  flex: 1 1 165px;
+  color: var(--green);
+}
+@media (max-width: 480px) {
+  #promptText {
+    font-size: 16px;
+  }
+  #copyFeedback:empty {
+    display: none;
+  }
+  #copyPrompt {
+    width: 100%;
+  }
+}

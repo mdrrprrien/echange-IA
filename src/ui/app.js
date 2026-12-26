@@ -1,4 +1,4 @@
-"use strict";
+import { agentPrompt } from "./prompt.js";
 const $ = (id) => document.getElementById(id);
 const node = (tag, text, cls) => {
   const el = document.createElement(tag);
@@ -61,6 +61,7 @@ for (const el of document.querySelectorAll(".signal")) {
 function disconnected() {
   ++epoch;
   clearTimeout(timer);
+  $("promptDialog").close();
   $("secret").close();
   $("viewer").close();
   $("large").removeAttribute("src");
@@ -198,6 +199,53 @@ function render(bottom = false) {
         : "Les nouveaux envois apparaîtront automatiquement ici.";
   if (bottom) end();
 }
+
+function previewPrompt(id) {
+  $("promptTitle").textContent = "Prompt de l’IA " + id;
+  $("copyFeedback").textContent = "";
+  $("promptText").value = agentPrompt(id, location.origin);
+  $("copyPrompt").onclick = () => copyInstructions(id);
+  $("promptDialog").showModal();
+  $("promptText").scrollTop = 0;
+}
+
+async function copyInstructions(id) {
+  const version = epoch;
+  const dialog = $("promptDialog");
+  const inDialog = dialog.open;
+  try {
+    await navigator.clipboard.writeText(agentPrompt(id, location.origin));
+    if (version !== epoch) return;
+    const message = "Prompt de l’IA " + id + " copié.";
+    if (inDialog) $("copyFeedback").textContent = message;
+    else notify({ message });
+  } catch {
+    if (version !== epoch || (inDialog && !dialog.open)) return;
+    if (!dialog.open) previewPrompt(id);
+    $("promptText").focus();
+    $("promptText").select();
+    $("copyFeedback").textContent = "Texte sélectionné. Utilisez Copier ou Ctrl/Cmd + C.";
+  }
+}
+
+for (const id of ["A", "B"]) {
+  const group = node("div", null, "promptGroup");
+  const copy = node("button", null, "copyAgent");
+  copy.append(avatar(id), node("span", "Copier le prompt IA " + id), icon("duplicate"));
+  copy.onclick = () => copyInstructions(id);
+  const preview = node("button", null, "showPrompt");
+  preview.title = "Voir le prompt de l’IA " + id;
+  preview.setAttribute("aria-label", preview.title);
+  preview.append(icon("eye"));
+  preview.onclick = () => previewPrompt(id);
+  group.append(copy, preview);
+  $("prompts").append(group);
+}
+$("closePrompt").onclick = () => $("promptDialog").close();
+$("promptDialog").onclose = () => {
+  $("promptText").value = "";
+  $("copyFeedback").textContent = "";
+};
 
 function cards() {
   $("agents").replaceChildren(

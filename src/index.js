@@ -1,6 +1,8 @@
 import page from "./ui/index.html?raw";
 import style from "./ui/style.css?raw";
 import app from "./ui/app.js?raw";
+import promptModule from "./ui/prompt.js?raw";
+import client from "../ia.js?raw";
 import display from "@fontsource-variable/space-grotesk/files/space-grotesk-latin-wght-normal.woff2?inline";
 import body from "@fontsource-variable/dm-sans/files/dm-sans-latin-wght-normal.woff2?inline";
 import dmLicense from "@fontsource-variable/dm-sans/LICENSE?raw";
@@ -10,6 +12,8 @@ export { Salon } from "./salon.js";
 const assets = new Map([
   ["/", [page, "text/html"]],
   ["/app.js", [app, "text/javascript"]],
+  ["/prompt.js", [promptModule, "text/javascript"]],
+  ["/ia.js", [client, "text/plain"]],
   ["/style.css", [style.replace("DM_FONT", body).replace("GROTESK_FONT", display), "text/css"]],
   ["/fonts.txt", [dmLicense + "\n" + spaceLicense, "text/plain"]],
 ]);
@@ -24,6 +28,8 @@ export default {
         response = new Response("HTTPS requis", { status: 403 });
       } else if (asset && request.method === "GET") {
         response = new Response(asset[0], { headers: { "Content-Type": asset[1] + "; charset=utf-8" } });
+        if (url.pathname === "/ia.js")
+          response.headers.set("Content-Disposition", 'attachment; filename="ia.js"');
       } else if (!/^\/(admin|api)\//.test(url.pathname)) {
         response = new Response("Introuvable", { status: 404 });
       } else if (!env.ADMIN_USERNAME?.trim() || !env.ADMIN_PASSWORD?.trim()) {

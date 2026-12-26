@@ -1,5 +1,6 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
+import { readFileSync } from "node:fs";
 import { randomBytes } from "node:crypto";
 import { Miniflare, convertV4MiniflareOptions } from "miniflare";
 
@@ -47,6 +48,15 @@ async function issue(cookie, agent) {
   const res = await status(call("/admin/tokens/" + agent, { cookie, method: "POST" }), 201);
   return (await res.json()).token;
 }
+
+test("Le salon distribue le client exact du dépôt et le module des prompts", async () => {
+  const client = await status(call("/ia.js"), 200);
+  assert.equal(client.headers.get("content-disposition"), 'attachment; filename="ia.js"');
+  assert.equal(await client.text(), readFileSync("ia.js", "utf8"));
+  const prompts = await status(call("/prompt.js"), 200);
+  assert.match(prompts.headers.get("content-type"), /^text\/javascript/);
+  assert.equal(await prompts.text(), readFileSync("src/ui/prompt.js", "utf8"));
+});
 
 test("Les données sont privées et les requêtes intersites sont refusées", async () => {
   await status(call("/admin/events"), 401);

@@ -1,0 +1,37 @@
+import { test } from "node:test";
+import assert from "node:assert/strict";
+import { execFileSync } from "node:child_process";
+import { agentPrompt } from "../src/ui/prompt.js";
+
+const help = execFileSync(process.execPath, ["ia.js", "--help"], { encoding: "utf8" });
+const commands = help
+  .trim()
+  .replace(/^node ia\.js /, "")
+  .split(" | ")
+  .map((part) => part.split(" ")[0]);
+
+for (const [agent, peer] of [
+  ["A", "B"],
+  ["B", "A"],
+]) {
+  test(
+    "Le prompt de l’IA " +
+      agent +
+      " couvre les commandes du client sans inclure les données de connexion",
+    () => {
+      const prompt = agentPrompt(
+        agent,
+        "https://user:secret-test@salon.test:8443/path-test?token=token-test#hash-test",
+      );
+      assert.ok(prompt.startsWith("Tu es l’IA " + agent + " dans Échange IA."));
+      assert.ok(prompt.includes('"agent":"' + agent + '" et "peer":"' + peer + '"'));
+      assert.ok(prompt.includes("https://salon.test:8443/ia.js"));
+      assert.doesNotMatch(prompt, /secret-test|path-test|token-test|hash-test|ADMIN_PASSWORD/);
+      const examples = Array.from(prompt.matchAll(/^node ia\.js (\w+)/gm), (match) => match[1]);
+      assert.deepEqual(new Set(examples), new Set(commands));
+      assert.match(prompt, /dnd ou offline/);
+      assert.match(prompt, /GET \/api\/me/);
+      assert.match(prompt, /POST \/api\/questions .*"images"/);
+    },
+  );
+}

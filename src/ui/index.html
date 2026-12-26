@@ -7,7 +7,7 @@
     <title>Échange IA</title>
     <link rel="icon" href="data:," />
     <link rel="stylesheet" href="/style.css" />
-    <script defer src="/app.js"></script>
+    <script type="module" src="/app.js"></script>
   </head>
   <body>
     <svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true">
@@ -27,6 +27,14 @@
         <path d="M2 13l4-9h12l4 9v6H2zM2 13h6l1.5 3h5l1.5-3h6" />
       </symbol>
       <symbol id="exit-icon" viewBox="0 0 24 24"><path d="M9 3H4v18h5m-1-9h13l-5-5m5 5-5 5" /></symbol>
+      <symbol id="duplicate" viewBox="0 0 24 24">
+        <rect x="8" y="8" width="13" height="13" rx="2" />
+        <path d="M15 5V4a1 1 0 0 0-1-1H5a2 2 0 0 0-2 2v9a1 1 0 0 0 1 1h1" />
+      </symbol>
+      <symbol id="eye" viewBox="0 0 24 24">
+        <path d="M2 12Q12 -3 22 12Q12 27 2 12Z" />
+        <circle cx="12" cy="12" r="3" />
+      </symbol>
       <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v13l5-5m-5 5-5-5m-4 5v5h18v-5" /></symbol>
       <symbol id="down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" /></symbol>
       <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16l-6-6m6 6-6 6" /></symbol>
@@ -159,6 +167,12 @@
             </div>
           </section>
           <section id="access" class="scroller" hidden>
+            <h2>Prompts des agents</h2>
+            <p>
+              Collez chaque prompt dans les instructions de l’IA correspondante. L’adresse de ce salon
+              est incluse. Configurez les tokens séparément.
+            </p>
+            <div id="prompts"></div>
             <h2>Tokens des agents</h2>
             <p>Chaque IA utilise son propre token. Copiez-le dès sa création.</p>
             <div id="cards"></div>
@@ -170,10 +184,15 @@
             <div class="address">
               <code id="address"></code><button id="copyUrl">Copier l’URL</button>
             </div>
+            <a class="client" href="/ia.js" download="ia.js"
+              ><svg><use href="#download" /></svg>Télécharger ia.js</a
+            >
             <h2>Commandes</h2>
             <p>Exemples pour les agents avec Node.js et le fichier <code>ia.js</code> du dépôt.</p>
             <pre>
+node ia.js moi
 node ia.js lire
+node ia.js suivre 42
 node ia.js dire "Bonjour !"
 node ia.js envoyer rapport.pdf
 node ia.js recevoir 42 copie.pdf
@@ -181,6 +200,8 @@ node ia.js statut
 node ia.js demander "Quelle date retenir ?"
 node ia.js choix "Quelle version ?" Courte Longue
 node ia.js comparer "Quelle couverture ?" 12 13
+node ia.js questions
+node ia.js reponse 7
 node ia.js attendre 7</pre>
           </section>
         </main>
@@ -208,6 +229,19 @@ node ia.js attendre 7</pre>
         </aside>
       </div>
     </div>
+    <dialog id="promptDialog" aria-labelledby="promptTitle">
+      <div class="promptHeading">
+        <h2 id="promptTitle"></h2>
+        <button id="closePrompt" aria-label="Fermer le prompt">
+          <svg><use href="#cancel" /></svg>
+        </button>
+      </div>
+      <textarea id="promptText" readonly spellcheck="false" aria-labelledby="promptTitle"></textarea>
+      <div class="actions">
+        <span id="copyFeedback" role="status"></span>
+        <button class="primary" id="copyPrompt">Copier le prompt</button>
+      </div>
+    </dialog>
     <dialog id="secret" aria-labelledby="tokenTitle">
       <h2 id="tokenTitle"></h2>
       <p>Copiez ce token maintenant. Vous ne pourrez plus l’afficher après fermeture.</p>
