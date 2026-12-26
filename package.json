@@ -1,0 +1,20 @@
+{
+  "name": "echange-ia",
+  "version": "1.0.0",
+  "private": true,
+  "type": "module",
+  "scripts": {
+    "dev": "cf dev",
+    "build": "cf build",
+    "deploy": "cf deploy",
+    "test": "vite build && node --test",
+    "init-secrets": "node scripts/secrets.js",
+    "deploy:setup": "cf deploy --secrets-file .dev.vars"
+  },
+  "devDependencies": {
+    "@cloudflare/vite-plugin": "2.2.3",
+    "cf": "1.4.0",
+    "miniflare": "5.20261217.1",
+    "vite": "8.4.6"
+  }
+}

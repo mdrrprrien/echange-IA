@@ -1,0 +1,49 @@
+import page from "./ui/index.html?raw";
+import style from "./ui/style.css?raw";
+import app from "./ui/app.js?raw";
+export { Salon } from "./salon.js";
+
+const assets = new Map([
+  ["/", [page, "text/html"]],
+  ["/app.js", [app, "text/javascript"]],
+  ["/style.css", [style, "text/css"]],
+]);
+
+export default {
+  async fetch(request, env, ctx) {
+    const url = new URL(request.url);
+    const asset = assets.get(url.pathname);
+    let response;
+    try {
+      if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
+        response = new Response("HTTPS requis", { status: 403 });
+      } else if (asset && request.method === "GET") {
+        response = new Response(asset[0], { headers: { "Content-Type": asset[1] + "; charset=utf-8" } });
+      } else if (!/^\/(admin|api)\//.test(url.pathname)) {
+        response = new Response("Introuvable", { status: 404 });
+      } else if (!env.ADMIN_USERNAME?.trim() || !env.ADMIN_PASSWORD?.trim()) {
+        response = Response.json(
+          { error: "Configurez les secrets ADMIN_USERNAME et ADMIN_PASSWORD du Worker." },
+          { status: 503 },
+        );
+      } else {
+        const upstream = await ctx.exports.Salon.getByName("principal").fetch(request);
+        response = new Response(upstream.body, upstream);
+      }
+    } catch {
+      console.error(JSON.stringify({ event: "salon_indisponible" }));
+      response = Response.json({ error: "Service temporairement indisponible" }, { status: 503 });
+    }
+    const h = response.headers;
+    h.set("Cache-Control", "no-store");
+    h.set(
+      "Content-Security-Policy",
+      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+    );
+    h.set("X-Content-Type-Options", "nosniff");
+    h.set("Referrer-Policy", "no-referrer");
+    h.set("Cross-Origin-Resource-Policy", "same-origin");
+    h.set("X-Frame-Options", "DENY");
+    return response;
+  },
+};
