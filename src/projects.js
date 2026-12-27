@@ -24,6 +24,8 @@ export function migrate(storage) {
       )
         sql.exec("ALTER TABLE " + table + " ADD COLUMN project INTEGER NOT NULL DEFAULT 1");
     }
+    if (!sql.exec("PRAGMA table_info(agents)").toArray().some((row) => row.name === "sealed"))
+      sql.exec("ALTER TABLE agents ADD COLUMN sealed BLOB");
     sql.exec(`
  CREATE INDEX IF NOT EXISTS project_events ON events(project,id);
  CREATE INDEX IF NOT EXISTS project_questions ON questions(project,id);

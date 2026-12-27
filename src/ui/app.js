@@ -344,7 +344,7 @@ function disconnected() {
   ++epoch;
   clearTimeout(timer);
   $("promptDialog").close();
-  $("secret").close();
+  clearTokens();
   $("viewer").close();
   $("large").removeAttribute("src");
   $("questionList").replaceChildren();
@@ -406,6 +406,7 @@ function show(name) {
   $("questions").hidden = tab !== "ask";
   if (tab === "ask" && loadedRevision !== inbox.revision) loadQuestions();
   $("access").hidden = tab !== "key";
+  cards();
   if (!$("history").hidden) render(true);
 }
 
@@ -483,30 +484,32 @@ function render(bottom = false) {
   if (bottom) end();
 }
 
-function previewPrompt(id) {
-  $("promptTitle").textContent = "Prompt de " + names[id];
+function previewPrompt(id, token = null) {
+  $("promptTitle").textContent = "Prompt de " + names[id] + (token ? " avec token" : "");
+  $("copyPrompt").textContent = token ? "Copier le prompt avec token" : "Copier le prompt";
   $("copyFeedback").textContent = "";
-  $("promptText").value = agentPrompt(id, location.origin, project);
-  $("copyPrompt").onclick = () => copyInstructions(id);
+  $("promptText").value = agentPrompt(id, location.origin, project, token);
+  $("copyPrompt").onclick = () => copyInstructions(id, token);
+  $("promptDialog").dataset.private = String(!!token);
   $("promptDialog").showModal();
   $("promptText").scrollTop = 0;
 }
 
 $("restartPrompt").onclick = () => copyInstructions("A");
-async function copyInstructions(id) {
+async function copyInstructions(id, token = null) {
   const version = epoch;
   const dialog = $("promptDialog");
   const inDialog = dialog.open;
   try {
-    await navigator.clipboard.writeText(agentPrompt(id, location.origin, project));
+    await navigator.clipboard.writeText(agentPrompt(id, location.origin, project, token));
     if (version !== epoch) return;
-    const message = "Prompt de " + names[id] + " copié.";
+    const message = "Prompt de " + names[id] + (token ? " copié avec token." : " copié.");
     if (inDialog) $("copyFeedback").textContent = message;
     else if ($("projectSheet").open) $("restartFeedback").textContent = message;
     else notify({ message });
   } catch {
     if (version !== epoch || (inDialog && !dialog.open)) return;
-    if (!dialog.open) previewPrompt(id);
+    if (!dialog.open) previewPrompt(id, token);
     $("promptText").focus();
     $("promptText").select();
     $("copyFeedback").textContent = "Texte sélectionné. Utilisez Copier ou Ctrl/Cmd + C.";
@@ -528,9 +531,54 @@ for (const id of ["A", "B"]) {
 }
 $("closePrompt").onclick = () => $("promptDialog").close();
 $("promptDialog").onclose = () => {
+  $("copyPrompt").onclick = null;
   $("promptText").value = "";
   $("copyFeedback").textContent = "";
 };
+
+// Les valeurs en clair ne vivent que dans la vue Accès API, jamais dans le flux de synchronisation.
+function clearTokens() {
+  $("cards").replaceChildren();
+  $("secret").close();
+  $("token").value = "";
+  if ($("promptDialog").open && $("promptDialog").dataset.private === "true") {
+    $("promptDialog").close();
+    $("promptText").value = "";
+    $("copyPrompt").onclick = null;
+  }
+}
+
+async function tokenPanel(id, panel) {
+  panel.textContent = "Chargement du token…";
+  try {
+    const { token } = await request("tokens/" + id);
+    if (!panel.isConnected) return;
+    const value = node("code", token);
+    value.setAttribute("aria-label", "Token de " + names[id]);
+    const actions = node("div", null, "actions");
+    const copy = node("button", "Copier le token", "secondary");
+    copy.onclick = async () => {
+      try {
+        await navigator.clipboard.writeText(token);
+        notify({ message: "Token de " + names[id] + " copié." });
+      } catch {
+        window.getSelection().selectAllChildren(value);
+        notify({ message: "Token sélectionné. Utilisez Copier ou Ctrl/Cmd + C." });
+      }
+    };
+    const full = node("button", "Copier le prompt avec token", "primary");
+    full.setAttribute("aria-label", "Copier le prompt avec token de " + names[id]);
+    full.append(icon("duplicate"));
+    full.onclick = () => copyInstructions(id, token);
+    actions.append(full, copy);
+    panel.replaceChildren(value, actions);
+  } catch (e) {
+    if (!panel.isConnected) return;
+    const retry = node("button", "Réessayer", "secondary");
+    retry.onclick = () => tokenPanel(id, panel);
+    panel.replaceChildren(node("span", e.message), retry);
+  }
+}
 
 function cards() {
   $("agents").replaceChildren(
@@ -544,13 +592,14 @@ function cards() {
       return row;
     }),
   );
+  if (tab !== "key" || document.hidden) return clearTokens();
   $("cards").replaceChildren(
-    ...agents.map(({ id, created }) => {
+    ...agents.map(({ id, created, saved }) => {
       const card = node("article", null);
       const head = node("div", null, "agent");
 
       const actions = node("div", null, "actions");
-      const create = node("button", created ? "Renouveler" : "Créer le token", "primary");
+      const create = node("button", created ? "Renouveler" : "Créer le token", created ? "secondary" : "primary");
       create.onclick = () => change(id, "POST", created);
       actions.append(create);
       if (created) {
@@ -565,6 +614,14 @@ function cards() {
       );
       head.replaceChildren(avatar(id), detail);
       card.append(head, actions);
+      if (created) {
+        const panel = node("div", null, "tokenPanel");
+        card.append(panel);
+        if (saved) tokenPanel(id, panel);
+        else panel.textContent =
+          "Ancien token actif. Il apparaîtra à la prochaine requête de l’agent (node ia.js moi). " +
+          "Si vous l’avez perdu, renouvelez-le.";
+      }
 
       return card;
     }),
@@ -580,15 +637,15 @@ async function change(id, method, created) {
   const version = epoch;
   document.querySelectorAll("#cards button").forEach((b) => (b.disabled = true));
   try {
-    const { token } = await request("tokens/" + id, method);
+    const { token, created: issued } = await request("tokens/" + id, method);
     if (version !== epoch) return;
-    if (token) {
+    if (token && tab === "key" && !document.hidden) {
       $("tokenTitle").textContent = "Token de " + names[id];
       $("token").value = token;
       $("copy").textContent = "Copier le token";
       $("secret").showModal();
     }
-    agents.find((a) => a.id === id).created = token ? Date.now() : null;
+    Object.assign(agents.find((a) => a.id === id), { created: issued ?? null, saved: !!token });
   } catch (e) {
     notify(e);
   } finally {
@@ -615,7 +672,10 @@ async function sync() {
     updateSummary(result.inbox);
     const dirty = JSON.stringify(result.agents) !== JSON.stringify(agents);
     agents = result.agents;
-    if (dirty || first) cards();
+    if (dirty && !first) {
+      clearTokens();
+      cards();
+    }
     if (!items.length) previous = result.more;
     else if (result.more) delay = 100;
     items.push(...result.items);
@@ -715,7 +775,11 @@ $("search").oninput = $("who").onchange = () => render();
 document.querySelectorAll("[data-tab]").forEach((b) => (b.onclick = () => show(b.dataset.tab)));
 document.addEventListener("visibilitychange", () => {
   clearTimeout(timer);
-  if (!document.hidden && !$("dash").hidden) sync();
+  if (document.hidden) clearTokens();
+  else if (!$("dash").hidden) {
+    sync();
+    if (tab === "key") cards();
+  }
 });
 function updateSummary(data) {
   if (inbox && inbox.revision > data.revision) return;

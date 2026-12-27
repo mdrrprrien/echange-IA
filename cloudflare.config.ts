@@ -15,6 +15,7 @@ export default defineConfig(({ mode }) => ({
         ? {
             ADMIN_USERNAME: bindings.secret(),
             ADMIN_PASSWORD: bindings.secret(),
+            TOKEN_ENCRYPTION_KEY: bindings.secret(),
           }
         : {},
     observability: {

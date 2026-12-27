@@ -180,15 +180,15 @@
             </div>
           </section>
           <section id="access" class="scroller" hidden>
-            <h2>Prompts des agents</h2>
+            <h2>Tokens et prompts</h2>
             <p>
-              Collez chaque prompt dans les instructions de l’IA correspondante. L’adresse de ce salon
-              est incluse. Configurez les tokens séparément.
+              Chaque token donne accès à cette conversation. Collez le prompt avec token uniquement
+              dans les instructions privées de l’agent concerné.
             </p>
-            <div id="prompts"></div>
-            <h2>Tokens des agents</h2>
-            <p>Chaque IA utilise son propre token. Copiez-le dès sa création.</p>
             <div id="cards"></div>
+            <h2>Prompts sans token</h2>
+            <p>Si le token est déjà configuré dans l’environnement de l’agent, copiez ses instructions seules.</p>
+            <div id="prompts"></div>
             <h2>Connexion au salon</h2>
             <p>
               Définissez <code>ECHANGE_URL</code> et enregistrez le token de chaque IA dans son secret
@@ -411,7 +411,7 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
           <svg><use href="#cancel" /></svg>
         </button>
       </div>
-      <textarea id="promptText" readonly spellcheck="false" aria-labelledby="promptTitle"></textarea>
+      <textarea id="promptText" autocomplete="off" readonly spellcheck="false" aria-labelledby="promptTitle"></textarea>
       <div class="actions">
         <span id="copyFeedback" role="status"></span>
         <button class="primary" id="copyPrompt">Copier le prompt</button>
@@ -419,8 +419,8 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
     </dialog>
     <dialog id="secret" aria-labelledby="tokenTitle">
       <h2 id="tokenTitle"></h2>
-      <p>Copiez ce token maintenant. Vous ne pourrez plus l’afficher après fermeture.</p>
-      <input id="token" readonly aria-label="Token généré" />
+      <p>Retrouvez ce token et le prompt qui l’inclut dans Accès API. Gardez-les confidentiels.</p>
+      <input id="token" autocomplete="off" readonly aria-label="Token généré" />
       <div class="actions">
         <button id="close">Fermer</button><button id="copy" class="primary">Copier le token</button>
       </div>

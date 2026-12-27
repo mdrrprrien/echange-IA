@@ -65,3 +65,16 @@ test("Chaque prompt identifie le projet, le rôle et la reprise appropriée", ()
   assert.match(b, /Nano Banana/);
   assert.ok(a.length > b.length);
 });
+
+test("La copie privée n’inclut que le token demandé, une seule fois", () => {
+  const project = { id: 2, folder: "studio", title: "Film", objective: "Créer", mode: "auto" };
+  for (const agent of ["A", "B"]) {
+    const token = "ia_" + agent.toLowerCase().repeat(64);
+    const plain = agentPrompt(agent, "https://salon.test", project);
+    const full = agentPrompt(agent, "https://salon.test", project, token);
+    assert.deepEqual(full.match(/ia_[0-9a-f]{64}/g), [token]);
+    assert.ok(full.includes("ECHANGE_TOKEN=" + token));
+    assert.ok(full.includes("ECHANGE_URL=https://salon.test"));
+    assert.doesNotMatch(plain, /ia_[0-9a-f]{64}/);
+  }
+});

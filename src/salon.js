@@ -2,6 +2,7 @@ import { DurableObject } from "cloudflare:workers";
 
 import { Projects, migrate } from "./projects.js";
 import { Questions } from "./questions.js";
+import { seal, unseal } from "./tokens.js";
 
 const MiB = 1024 * 1024;
 const TTL = 12 * 3600;
@@ -185,18 +186,34 @@ export class Salon extends DurableObject {
     }
     const tokenRoute = path.match(/^\/admin\/tokens\/([AB])$/);
     const keyId = tokenRoute && (id === 1 ? "" : id + ":") + tokenRoute[1];
+    if (tokenRoute && method === "GET") {
+      if (request.headers.get("X-Salon") !== "dashboard") fail(403, "Accès réservé au tableau de bord.");
+      const [row] = this.sql.exec("SELECT hash,sealed FROM agents WHERE id=? AND project=?", keyId, id);
+      if (!row) fail(404, "Token révoqué ou absent.");
+      if (!row.sealed) fail(409, "En attente de la prochaine connexion de l’agent.");
+      const token = await unseal(this.env, id, tokenRoute[1], row.sealed);
+      const fingerprint = await digest(token);
+      requireSession();
+      if (!crypto.subtle.timingSafeEqual(row.hash, fingerprint) ||
+          !this.sql.exec("SELECT 1 FROM agents WHERE id=? AND hash=?", keyId, fingerprint).toArray().length)
+        fail(409, "Ce token a changé. Actualisez la page.");
+      return json({ token });
+    }
     if (tokenRoute && method === "POST") {
       const token = "ia_" + randomKey();
       const fingerprint = await digest(token);
+      const sealed = await seal(this.env, id, tokenRoute[1], token);
+      const created = Date.now();
       requireSession();
       this.sql.exec(
-        "INSERT OR REPLACE INTO agents(id,hash,created,project) VALUES (?, ?, ?, ?)",
+        "INSERT OR REPLACE INTO agents(id,hash,created,project,sealed) VALUES (?, ?, ?, ?, ?)",
         keyId,
         fingerprint,
-        Date.now(),
+        created,
         id,
+        sealed,
       );
-      return json({ token }, 201);
+      return json({ token, created }, 201);
     }
     if (tokenRoute && method === "DELETE") {
       this.sql.exec("DELETE FROM agents WHERE id=?", keyId);
@@ -205,7 +222,7 @@ export class Salon extends DurableObject {
     if (path === "/admin/events" && method === "GET") {
       this.projects.expire();
       const active = this.sql
-        .exec("SELECT substr(id,-1) AS id, created FROM agents WHERE project=?", id)
+        .exec("SELECT substr(id,-1) AS id, created, sealed IS NOT NULL AS saved FROM agents WHERE project=?", id)
         .toArray();
       return json({
         ...this.list(url.searchParams, id),
@@ -215,6 +232,7 @@ export class Salon extends DurableObject {
         agents: agents.map((id) => ({
           id,
           created: active.find((a) => a.id === id)?.created ?? null,
+          saved: !!active.find((a) => a.id === id)?.saved,
         })),
       });
     }
@@ -269,14 +287,26 @@ export class Salon extends DurableObject {
     if (!token) fail(401, "Token Bearer requis");
     const hash = await digest(token);
     const authenticate = () => {
-      const [agent] = this.sql.exec("SELECT substr(id,-1) AS id,project FROM agents WHERE hash=?", hash);
+      const [agent] = this.sql.exec(
+        "SELECT substr(id,-1) AS id,project,sealed IS NOT NULL AS saved FROM agents WHERE hash=?", hash,
+      );
       if (!agent) fail(401, "Token invalide");
       return agent;
     };
-    const { id: agent, project: id } = authenticate();
+    const { id: agent, project: id, saved } = authenticate();
     const questions = new Questions(this.ctx.storage, id);
     if (url.searchParams.has("project") && cursor(url.searchParams, "project") !== id)
       fail(403, "Ce token appartient à une autre conversation.");
+    // Les anciens tokens sont présentés par l'agent lui-même, après vérification de leur empreinte.
+    if (!saved && this.env.TOKEN_ENCRYPTION_KEY) {
+      try {
+        const sealed = await seal(this.env, id, agent, token);
+        this.sql.exec("UPDATE agents SET sealed=? WHERE hash=? AND sealed IS NULL", sealed, hash);
+      } catch {
+        console.error(JSON.stringify({ event: "migration_token_indisponible" }));
+      }
+      authenticate();
+    }
     const role = (expected) => {
       if (agent !== expected) fail(403, "Commande réservée à l’autre agent.");
     };

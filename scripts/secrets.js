@@ -3,7 +3,8 @@ import { writeFileSync } from "node:fs";
 
 const password = randomBytes(24).toString("base64url");
 try {
-  writeFileSync(".dev.vars", "ADMIN_USERNAME=admin\nADMIN_PASSWORD=" + password + "\n", {
+  const key = randomBytes(32).toString("hex");
+  writeFileSync(".dev.vars", `ADMIN_USERNAME=admin\nADMIN_PASSWORD=${password}\nTOKEN_ENCRYPTION_KEY=${key}\n`, {
     mode: 0o600,
     flag: "wx",
   });

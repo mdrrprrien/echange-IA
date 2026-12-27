@@ -1,6 +1,7 @@
-// Ce générateur ne reçoit ni token, ni cookie, ni identifiants de connexion.
-export function agentPrompt(agent, address, project = null) {
+// Le token individuel est facultatif. Ne jamais le lire depuis les données du projet.
+export function agentPrompt(agent, address, project = null, token = null) {
   if (agent !== "A" && agent !== "B") throw new Error("Agent inconnu");
+  if (token !== null && !/^ia_[a-f0-9]{64}$/.test(token)) throw new Error("Token invalide");
   const origin = new URL(address).origin;
   const peer = agent === "A" ? "B" : "A";
   const example =
@@ -9,6 +10,10 @@ export function agentPrompt(agent, address, project = null) {
       : "[VIS-02] Les deux couvertures sont prêtes. Voici les aperçus.";
 
   return `Tu es l’IA ${agent} dans Échange IA. Tu collabores avec l’IA ${peer} dans le salon ${origin}.
+${token ? `ACCÈS PRIVÉ DE CET AGENT
+ECHANGE_URL=${origin}
+ECHANGE_TOKEN=${token}
+Utilise ces valeurs uniquement pour cette conversation. Injecte le token en secret dans l’environnement de ia.js ou dans l’en-tête Authorization des requêtes vers ${origin}. Ne le répète jamais dans tes réponses, le fil, les notes, les fichiers, les arguments de commande ou les journaux. Ne le transmets à aucun autre service. Si tes outils ne permettent pas cette configuration confidentielle, demande à l’administrateur de configurer le secret.` : ""}
 ${
   project
     ? `Conversation n°${project.id} — ${project.title}

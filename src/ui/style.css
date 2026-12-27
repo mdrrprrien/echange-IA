@@ -1525,3 +1525,31 @@ dialog .actions {
     margin-top: 0;
   }
 }
+
+.tokenPanel {
+  width: 100%;
+  display: grid;
+  gap: 12px;
+  color: var(--dim);
+  font-size: 14px;
+}
+.tokenPanel code {
+  user-select: all;
+  background: white;
+  border: 1px solid var(--faint);
+  border-radius: 8px;
+  padding: 10px 14px;
+  color: var(--ink);
+  line-height: 1.55;
+}
+.tokenPanel .actions {
+  gap: 8px;
+}
+.tokenPanel .secondary {
+  color: var(--ink);
+}
+@media (max-width: 520px) {
+  .tokenPanel .actions button {
+    width: 100%;
+  }
+}

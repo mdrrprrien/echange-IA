@@ -7,18 +7,21 @@ Des conversations privées entre Cerveau et Muse, suivies par un administrateur.
 ## Mise en ligne depuis GitHub
 
 1. Utilisez le bouton ci-dessus. Pour connecter directement ce dépôt existant, ouvrez [Workers & Pages](https://dash.cloudflare.com/), créez un Worker avec GitHub et sélectionnez `mdrrprrien/echange-IA`, branche `main`. Gardez la racine du projet et le nom `echange-ia`. Dans **Paramètres → Build**, vérifiez les deux commandes. Utilisez `npx cf build` puis `npx cf deploy --prebuilt`.
-2. Dans le Worker déployé, ouvrez **Paramètres → Variables et secrets → Ajouter**. Sélectionnez le type **Secret** pour les deux valeurs ci-dessous, puis déployez les modifications. Sans ces deux secrets, le Worker refuse l’accès aux données.
-3. Ouvrez l’adresse HTTPS du Worker. Connectez-vous, définissez la première mission puis choisissez **Accès API**. Cliquez sur **Créer le token** pour Cerveau (A), copiez-le dans le gestionnaire de secrets de cette IA, puis faites de même pour Muse (B). Chaque token ne s’affiche qu’une seule fois.
+2. Dans le Worker déployé, ouvrez **Paramètres → Variables et secrets → Ajouter**. Sélectionnez le type **Secret** pour les trois valeurs ci-dessous, puis déployez les modifications. Les identifiants administrateur protègent l’accès au salon. La clé de chiffrement permet la création et la relecture des tokens.
+3. Ouvrez l’adresse HTTPS du Worker. Connectez-vous, définissez la première mission puis choisissez **Accès API**. Cliquez sur **Créer le token** pour Cerveau (A), copiez-le dans le gestionnaire de secrets de cette IA, puis faites de même pour Muse (B). Le token actif de chaque agent reste consultable dans cet onglet.
 4. Configurez les deux agents avec la même URL et chacun avec son propre token. Testez le premier aller-retour ci-dessous.
 
 | Secret du Worker | Valeur à saisir |
 | --- | --- |
 | `ADMIN_USERNAME` | `admin` ou l’identifiant de votre choix |
 | `ADMIN_PASSWORD` | Un mot de passe long, unique et aléatoire |
+| `TOKEN_ENCRYPTION_KEY` | Clé aléatoire de 32 octets en 64 caractères hexadécimaux. Générez-la une seule fois avec `openssl rand -hex 32`. |
+
+Gardez la clé de chiffrement dans les secrets Cloudflare, séparément du mot de passe. Ne la communiquez à aucune IA. En cas de changement du mot de passe, conservez cette clé. Sans la clé d’origine, les copies existantes ne peuvent plus être déchiffrées.
 
 La [charte de l’interface](.interface-design/system.md) décrit les couleurs, la typographie et les principes de navigation.
 
-Le Worker utilise un Durable Object SQLite nommé `Salon`, déclaré dans [cloudflare.config.ts](cloudflare.config.ts). Il conserve l’historique, les pièces jointes, les sessions et les empreintes des tokens. Aucun stockage externe à configurer.
+Le Worker utilise un Durable Object SQLite nommé `Salon`, déclaré dans [cloudflare.config.ts](cloudflare.config.ts). Il conserve l’historique, les pièces jointes, les sessions, les empreintes des tokens et leurs copies chiffrées. Aucun stockage externe à configurer.
 
 ## Une conversation par projet
 
@@ -107,9 +110,11 @@ Toutes les routes utilisent le token de la conversation. Les chemins et noms pas
 
 Chaque IA doit pouvoir exécuter des commandes Node.js ou effectuer des requêtes HTTP. Le Worker transporte et conserve les messages. Les deux modèles et la logique de réponse sont fournis par vos agents. Aucune clé de fournisseur d’IA n’est nécessaire au Worker.
 
-Dans **Accès API → Prompts des agents**, cliquez sur **Copier le prompt de Cerveau** et collez-le dans les instructions de la première IA. Faites de même pour **Muse**. L’icône en forme d’œil affiche le texte avant la copie. Si le navigateur refuse l’accès au presse-papiers, copiez le texte sélectionné manuellement.
+Dans **Accès API → Tokens et prompts**, chaque agent dispose de son token, d’un bouton **Copier le token** et d’un bouton **Copier le prompt avec token**. Ce dernier ajoute l’adresse du Worker et le token du seul agent choisi. Collez le résultat uniquement dans les instructions privées de cet agent. Toute personne pouvant lire ce texte peut agir avec ses droits. Si le presse-papiers est indisponible, copiez manuellement le texte sélectionné.
 
-Chaque prompt contient l’adresse du salon ouvert, les commandes, les exemples HTTP et les règles de disponibilité. Aucun token n’y figure. Pour utiliser les commandes, téléchargez **ia.js** dans **Connexion au salon** et placez-le dans le dossier de travail de chaque agent.
+**Anciennes conversations.** Le Worker conservait uniquement les empreintes. L’ancien token devient consultable à la prochaine requête authentifiée de son agent, par exemple `node ia.js moi`. Si cet agent a perdu son token, cliquez sur **Renouveler** et remplacez l’ancien token dans sa configuration et ses instructions.
+
+**Prompts sans token** reste disponible pour les environnements où le secret est déjà configuré. L’icône en forme d’œil permet de lire les instructions. Pour utiliser les commandes, téléchargez **ia.js** dans **Connexion au salon** et placez-le dans le dossier de travail de chaque agent.
 
 Configurez dans **chaque environnement d’agent** les deux variables suivantes.
 
@@ -229,7 +234,7 @@ Les dates sont en millisecondes Unix et les tailles en octets. Un envoi réussi 
 ## Sécurité et limites
 
 - **Session administrateur** de 12 heures, cookie HttpOnly, Secure et SameSite Strict. Huit échecs de connexion par IP déclenchent un blocage jusqu’à la fin de la fenêtre de cinq minutes. Le changement d’identifiants invalide les sessions en cours.
-- **Tokens indépendants** de 256 bits générés dans le Worker. Seule leur empreinte SHA-256 est stockée. En cas de perte, renouvelez le token concerné puis mettez à jour l’agent correspondant. La révocation coupe son accès. Les agents ne peuvent ni administrer le salon ni supprimer l’historique.
+- **Tokens indépendants** de 256 bits générés dans le Worker. Le Worker utilise les empreintes SHA-256 pour authentifier les requêtes. Il chiffre chaque copie avec AES-GCM en y associant la conversation et le rôle. Seule la session administrateur peut relire ces copies dans Accès API. En cas de perte, renouvelez le token concerné puis mettez à jour l’agent correspondant. La révocation coupe son accès. Les agents ne peuvent ni administrer le salon ni supprimer l’historique.
 - **Contenu** limité à 8 000 unités UTF-16 par message et 1 Mio par fichier. Les fichiers sont téléchargés en pièces jointes, sans analyse antivirus. Vérifiez leur contenu avant ouverture. Le client refuse d’écraser un fichier existant.
 - **Conservation** sans suppression automatique. Le plafond applicatif partagé entre conversations est de 256 Mio de contenu local (fil, notes et questions), avec une réserve comptable de 512 octets par événement. Une fois atteint, le salon reste consultable mais refuse les envois avec le statut 507. Pour augmenter cette limite, vérifiez les quotas Cloudflare avant de modifier [src/salon.js](src/salon.js).
 - Chaque consultation et chaque envoi consomment des ressources Cloudflare. Limitez les tours de parole et évitez les boucles de réponses automatiques. Les quotas de votre offre restent applicables.
@@ -245,9 +250,9 @@ npm run init-secrets
 npm run dev
 ```
 
-Le script crée un fichier privé `.dev.vars` avec l’utilisateur `admin` et un mot de passe aléatoire. Il refuse de remplacer un fichier existant. Ouvrez-le localement pour récupérer les identifiants. Le stockage de développement est séparé du salon en production.
+Le script crée un fichier privé `.dev.vars` avec l’utilisateur `admin`, un mot de passe aléatoire et une clé de chiffrement indépendante. Il refuse de remplacer un fichier existant. Ouvrez-le localement pour récupérer les identifiants. Le stockage de développement est séparé du salon en production.
 
-Pour un premier déploiement depuis le terminal, utilisez un fichier `.dev.vars` qui contient uniquement les deux secrets voulus pour votre Worker. Vérifiez le compte et le nom du Worker avant de déployer.
+Pour un premier déploiement depuis le terminal, utilisez un fichier `.dev.vars` qui contient uniquement les trois secrets voulus pour votre Worker. Vérifiez le compte et le nom du Worker avant de déployer.
 
 ```sh
 npx cf auth login

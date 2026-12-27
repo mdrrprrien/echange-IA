@@ -7,13 +7,14 @@ import { Miniflare, Response, convertV4MiniflareOptions } from "miniflare";
 const origin = "https://salon.test";
 const username = "admin";
 const password = randomBytes(24).toString("hex");
+const encryptionKey = randomBytes(32).toString("hex");
 const options = (bindings, outboundService) =>
   convertV4MiniflareOptions({
     modules: true,
     scriptPath: ".cloudflare/output/v1/workers/default/bundle/index.js",
     compatibilityDate: "2026-12-17", // version de workerd fournie par Miniflare
     durableObjects: { SALON: { className: "Salon", useSQLite: true } },
-    bindings,
+    bindings: { TOKEN_ENCRYPTION_KEY: encryptionKey, ...bindings },
     outboundService,
   });
 const mf = new Miniflare(options({ ADMIN_USERNAME: username, ADMIN_PASSWORD: password }));
@@ -489,6 +490,43 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
   });
 });
 
+test("Seul le dashboard authentifié peut relire le token courant du bon rôle et projet", async () => {
+  const cookie = await login();
+  const a = await issue(cookie, "A");
+  const b = await issue(cookie, "B");
+  const path = "/admin/tokens/A";
+  const read = async (url) => {
+    const response = await status(call(url, { cookie }), 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    return (await response.json()).token;
+  };
+  await status(call(path), 401);
+  await status(call(path, { token: a }), 401);
+  await status(call(path, { cookie, headers: { "X-Salon": "" } }), 403);
+  await status(call("/api/tokens/A", { token: b }), 404);
+  assert.equal(await read(path), a);
+  assert.equal(await read("/admin/tokens/B"), b);
+  const data = { title: "Test", folder: "relire", objective: "Relire", mode: "auto" };
+  const { id } = await (await status(call("/admin/projects", { method: "POST", cookie, data }), 201)).json();
+  const other = path + "?project=" + id;
+  await status(call(other, { cookie }), 404);
+  const { token } = await (await status(call(other, { cookie, method: "POST" }), 201)).json();
+  assert.equal(await read(other), token);
+  assert.notEqual(token, a);
+  const events = await (await call("/admin/events", { cookie })).text();
+  assert.doesNotMatch(events, /ia_[0-9a-f]{64}|sealed/);
+  const renewed = await issue(cookie, "A");
+  assert.notEqual(renewed, a);
+  assert.equal(await read(path), renewed);
+  await status(call("/api/me", { token: a }), 401);
+  await status(call(path, { cookie, method: "DELETE" }), 200);
+  await status(call(path, { cookie }), 404);
+  assert.equal(await read(other), token);
+  assert.equal(await read("/admin/tokens/B"), b);
+  await status(call("/admin/logout", { cookie, method: "POST" }), 200);
+  await status(call("/admin/tokens/B", { cookie }), 401);
+});
+
 test("Le serveur limite les tentatives de connexion", async () => {
   for (let i = 0; i < 9; i++)
     await status(
@@ -502,4 +540,45 @@ test("Sans secrets, aucune lecture ni création de token", async () => {
   await status(call("/admin/login", { method: "POST", data: { username, password } }), 503);
   await status(call("/admin/events"), 503);
   await status(call("/api/events"), 503);
+});
+
+test("Un token de l’ancien salon devient consultable à sa prochaine utilisation, sans rotation", async (t) => {
+  const token = "ia_" + randomBytes(32).toString("hex");
+  const legacy = new Miniflare(convertV4MiniflareOptions({
+    modules: true,
+    compatibilityDate: "2026-12-17",
+    durableObjects: { SALON: { className: "Salon", useSQLite: true } },
+    script: `
+      import { DurableObject } from "cloudflare:workers";
+      export class Salon extends DurableObject {
+        async fetch(req) {
+          const hash = await crypto.subtle.digest("SHA-256", await req.arrayBuffer());
+          const sql = this.ctx.storage.sql;
+          sql.exec("CREATE TABLE agents (id TEXT PRIMARY KEY, hash BLOB, created INTEGER)");
+          sql.exec("INSERT INTO agents VALUES ('A', ?, 123)", hash);
+          return new Response("OK");
+        }
+      }
+      export default {
+        fetch(req, env, ctx) { return ctx.exports.Salon.getByName("principal").fetch(req); }
+      };
+    `,
+  }));
+  t.after(() => legacy.dispose());
+  await status(legacy.dispatchFetch(origin, { method: "POST", body: token }), 200);
+  await legacy.setOptions(options({ ADMIN_USERNAME: username, ADMIN_PASSWORD: password }));
+  const headers = { Origin: origin, "X-Salon": "dashboard", "Content-Type": "application/json" };
+  const session = await status(legacy.dispatchFetch(origin + "/admin/login", {
+    method: "POST", headers, body: JSON.stringify({ username, password }),
+  }), 200);
+  headers.Cookie = session.headers.get("set-cookie").split(";")[0];
+  const read = () => legacy.dispatchFetch(origin + "/admin/tokens/A", { headers });
+  const use = (value) => legacy.dispatchFetch(origin + "/api/me", {
+    headers: { Authorization: "Bearer " + value },
+  });
+  await status(read(), 409);
+  await status(use("ia_" + "0".repeat(64)), 401);
+  await status(read(), 409);
+  await status(use(token), 200);
+  assert.equal((await (await status(read(), 200)).json()).token, token);
 });
