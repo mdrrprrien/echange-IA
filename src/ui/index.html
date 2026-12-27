@@ -36,10 +36,10 @@
         <circle cx="12" cy="12" r="3" />
       </symbol>
       <symbol id="clip" viewBox="0 0 24 24">
-        <path d="M20 11 11 20a6 6 0 0 1-8-9l9-8a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l9-9"/>
+        <path d="M20 11 11 20a6 6 0 0 1-8-9l9-8a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l9-9" />
       </symbol>
-      <symbol id="sendIcon" viewBox="0 0 24 24"><path d="M4 12 12 4l8 8M12 4v16"/></symbol>
-      <symbol id="upload" viewBox="0 0 24 24"><path d="M12 15V3L7 8m5-5 5 5M3 15v5h18v-5"/></symbol>
+      <symbol id="sendIcon" viewBox="0 0 24 24"><path d="M4 12 12 4l8 8M12 4v16" /></symbol>
+      <symbol id="upload" viewBox="0 0 24 24"><path d="M12 15V3L7 8m5-5 5 5M3 15v5h18v-5" /></symbol>
       <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v13l5-5m-5 5-5-5m-4 5v5h18v-5" /></symbol>
       <symbol id="down" viewBox="0 0 24 24"><path d="M6 9l6 6 6-6" /></symbol>
       <symbol id="arrow" viewBox="0 0 24 24"><path d="M4 12h16l-6-6m6 6-6 6" /></symbol>
@@ -131,7 +131,11 @@
             </button>
           </div>
           <div id="alertLine" role="status" hidden><button id="alertAction"></button></div>
-          <button id="watchBanner" hidden></button>
+          <button id="watchBanner" hidden aria-label="Suivre le travail des deux agents">
+            <span class="lane"><i></i><strong>Cerveau</strong><span id="brainSummary"></span></span>
+            <span class="lane"><i></i><strong>Muse</strong><span id="museSummary"></span></span>
+            <svg><use href="#arrow" /></svg>
+          </button>
           <div class="heading">
             <h1 id="title">Conversation</h1>
             <span id="live" role="status">Synchronisation</span>
@@ -180,14 +184,32 @@
               <div id="sendStatus" role="status"></div>
               <div class="composeRow">
                 <input type="file" id="attachments" multiple hidden />
-                <button type="button" id="attach" aria-label="Joindre des fichiers" title="Joindre des fichiers">
+                <button
+                  type="button"
+                  id="attach"
+                  aria-label="Joindre des fichiers"
+                  title="Joindre des fichiers"
+                >
                   <svg><use href="#clip" /></svg>
                 </button>
-                <button type="button" id="chooseB2" aria-label="Joindre un document B2" title="Joindre un document B2" hidden>
+                <button
+                  type="button"
+                  id="chooseB2"
+                  aria-label="Joindre un document B2"
+                  title="Joindre un document B2"
+                  hidden
+                >
                   <svg><use href="#folder" /></svg>
                 </button>
-                <textarea id="draft" rows="1" maxlength="8000" aria-label="Votre message"
-                  title="Entrée pour envoyer, Maj + Entrée pour changer de ligne" placeholder="Écrire à Cerveau et Muse…" autocomplete="off"></textarea>
+                <textarea
+                  id="draft"
+                  rows="1"
+                  maxlength="8000"
+                  aria-label="Votre message"
+                  title="Entrée pour envoyer, Maj + Entrée pour changer de ligne"
+                  placeholder="Écrire à Cerveau et Muse…"
+                  autocomplete="off"
+                ></textarea>
                 <button id="send" class="primary" aria-label="Envoyer" disabled>
                   <span>Envoyer</span><svg><use href="#sendIcon" /></svg>
                 </button>
@@ -210,31 +232,39 @@
           <section id="access" class="scroller" hidden>
             <h2>Tokens et prompts</h2>
             <p>
-              Copiez le prompt avec token dans les instructions privées de chaque agent.
-              Le premier appel HTTP suffit pour démarrer, sans installation ni dossier monté.
-              Cerveau peut accéder à tout le bucket autorisé par la clé. Muse reçoit les pièces
-              du fil et peut envoyer ses images et vidéos sans parcourir le stockage.
+              Copiez le prompt avec token dans les instructions privées de chaque agent. Le premier appel
+              HTTP suffit pour démarrer, sans installation ni dossier monté. Cerveau peut accéder à tout
+              le bucket autorisé par la clé. Muse reçoit les pièces du fil et peut envoyer ses images et
+              vidéos sans parcourir le stockage.
             </p>
             <div id="cards"></div>
             <h2>Prompts sans token</h2>
-            <p>Si le token est déjà configuré dans l’environnement de l’agent, copiez ses instructions seules.</p>
+            <p>
+              Si le token est déjà configuré dans l’environnement de l’agent, copiez ses instructions
+              seules.
+            </p>
             <div id="prompts"></div>
             <h2>Connexion directe</h2>
-            <p>Les deux prompts utilisent <code>POST /api/start</code> avec le token individuel.
-              La réponse privée de Cerveau peut contenir un accès temporaire Backblaze.
-              Révoquer le token du Worker ne coupe pas une session B2 déjà délivrée.</p>
+            <p>
+              Les deux prompts utilisent <code>POST /api/start</code> avec le token individuel. La
+              réponse privée de Cerveau peut contenir un accès temporaire Backblaze. Révoquer le token du
+              Worker ne coupe pas une session B2 déjà délivrée.
+            </p>
             <div class="address">
               <code id="address"></code><button id="copyUrl">Copier l’URL</button>
             </div>
             <details id="clientHelp">
               <summary>Client en ligne de commande facultatif · ia.js</summary>
-              <p>Ce script traduit des commandes en requêtes HTTP. Les prompts fonctionnent sans lui.
-                Pour utiliser ce raccourci avec Node.js, définissez <code>ECHANGE_URL</code> et
+              <p>
+                Ce script traduit des commandes en requêtes HTTP. Les prompts fonctionnent sans lui. Pour
+                utiliser ce raccourci avec Node.js, définissez <code>ECHANGE_URL</code> et
                 <code>ECHANGE_TOKEN</code> dans un environnement privé. Pour les fichiers locaux de
-                Cerveau, lancez le script depuis <code id="clientRoot"></code>.</p>
+                Cerveau, lancez le script depuis <code id="clientRoot"></code>.
+              </p>
               <a class="client" href="/ia.js" download="ia.js"
-                ><svg><use href="#download" /></svg>Télécharger ia.js</a>
-            <pre>
+                ><svg><use href="#download" /></svg>Télécharger ia.js</a
+              >
+              <pre>
 node ia.js moi
 node ia.js projet
 node ia.js lire
@@ -253,6 +283,8 @@ node ia.js attendre 7
 # Cerveau
 node ia.js contexte
 node ia.js commander SC03-V1 video "Plan de 6 s dans la serre"
+node ia.js travail
+node ia.js travail "Préparer le montage" "Intégrer la vidéo"
 node ia.js productions
 node ia.js productions 42
 node ia.js annuler 42
@@ -268,6 +300,7 @@ node ia.js terminer
 node ia.js missions
 node ia.js veille
 node ia.js prendre 42
+node ia.js progression 42 45 "Rendu en cours"
 node ia.js envoyer plan.mp4
 node ia.js livrer 42 57
 node ia.js echec 42 "Cause de l’échec"
@@ -352,7 +385,8 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
           ></textarea>
         </label>
         <small
-          >Les deux IA verront cet objectif. Gardez les secrets à part. Le nom du dossier de travail distant est définitif.</small
+          >Les deux IA verront cet objectif. Gardez les secrets à part. Le nom du dossier de travail
+          distant est définitif.</small
         >
         <fieldset>
           <legend>Jusqu’où Cerveau doit-il aller ?</legend>
@@ -378,27 +412,58 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
         <details id="b2">
           <summary>Stockage Backblaze B2 <small>Facultatif</small></summary>
           <p>
-            Utilisez une clé de lecture et d’écriture dédiée à ce bucket privé. Vous pouvez laisser
-            le préfixe vide dans Backblaze. Cerveau reçoit les droits de la clé sur le bucket.
-            Le dashboard utilise <code id="prefix">dossier/</code> pour les documents du projet.
-            Muse ne peut consulter que les fichiers partagés dans le fil.
+            Utilisez une clé de lecture et d’écriture dédiée à ce bucket privé. Vous pouvez laisser le
+            préfixe vide dans Backblaze. Cerveau reçoit les droits de la clé sur le bucket. Le dashboard
+            utilise <code id="prefix">dossier/</code> pour les documents du projet. Muse ne peut
+            consulter que les fichiers partagés dans le fil.
           </p>
-          <label>Nom du bucket
-            <input name="bucket" maxlength="50" placeholder="mon-bucket-prive" spellcheck="false" autocapitalize="none" />
+          <label
+            >Nom du bucket
+            <input
+              name="bucket"
+              maxlength="50"
+              placeholder="mon-bucket-prive"
+              spellcheck="false"
+              autocapitalize="none"
+            />
           </label>
-          <label>Endpoint S3
-            <input name="endpoint" maxlength="160" placeholder="s3.us-west-004.backblazeb2.com"
-              spellcheck="false" autocapitalize="none" inputmode="url" />
+          <label
+            >Endpoint S3
+            <input
+              name="endpoint"
+              maxlength="160"
+              placeholder="s3.us-west-004.backblazeb2.com"
+              spellcheck="false"
+              autocapitalize="none"
+              inputmode="url"
+            />
           </label>
-          <small>Copiez l’endpoint de la page Buckets, avec ou sans https://, sans le nom du bucket.</small>
+          <small
+            >Copiez l’endpoint de la page Buckets, avec ou sans https://, sans le nom du bucket.</small
+          >
           <div class="pair">
-            <label>keyID
-              <input name="keyId" maxlength="128" placeholder="Identifiant de la clé"
-                autocomplete="off" spellcheck="false" autocapitalize="none" />
+            <label
+              >keyID
+              <input
+                name="keyId"
+                maxlength="128"
+                placeholder="Identifiant de la clé"
+                autocomplete="off"
+                spellcheck="false"
+                autocapitalize="none"
+              />
             </label>
-            <label>applicationKey
-              <input name="applicationKey" type="password" maxlength="256" placeholder="Clé d’application"
-                autocomplete="new-password" spellcheck="false" autocapitalize="none" />
+            <label
+              >applicationKey
+              <input
+                name="applicationKey"
+                type="password"
+                maxlength="256"
+                placeholder="Clé d’application"
+                autocomplete="new-password"
+                spellcheck="false"
+                autocapitalize="none"
+              />
             </label>
           </div>
           <small id="b2Hint"></small>
@@ -427,12 +492,29 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
         <button id="editProject">Modifier</button><button id="transition" class="primary"></button>
       </div>
       <section id="production">
-        <h3>Production de Muse</h3>
-        <div class="watchLine"><strong id="watchState"></strong>
-          <button id="toggleWatch" class="secondary"></button></div>
-        <small id="watchHelp"></small>
-        <button id="restartMuse" class="secondary">Copier le prompt de Muse avec token</button>
-        <small id="museFeedback" role="status"></small>
+        <h3>Travail en parallèle</h3>
+        <div class="workPanel">
+          <div class="workRole">
+            <b class="avatar A">A</b><strong>Cerveau</strong><small id="brainNow"></small>
+          </div>
+          <div id="workText"></div>
+          <small id="workNext"></small>
+        </div>
+        <div class="workPanel">
+          <div class="workRole">
+            <b class="avatar B">B</b><strong>Muse</strong><small id="watchClock"></small>
+          </div>
+          <div class="watchLine">
+            <strong id="watchState"></strong> <button id="toggleWatch" class="secondary"></button>
+          </div>
+          <small id="watchHelp"></small>
+          <button id="restartMuse" class="secondary">Copier le prompt de Muse avec token</button>
+          <small id="museFeedback" role="status"></small>
+          <small class="watchCommands"
+            >Dans le fil, envoyez <code>/muse stop</code> ou <code>/muse start</code>.</small
+          >
+        </div>
+        <div class="jobHeading"><strong>Images et vidéos</strong><small id="jobCount"></small></div>
         <div id="jobList"></div>
       </section>
       <h3>Activité</h3>
@@ -454,16 +536,23 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
     <dialog id="documents" class="sheet" aria-labelledby="documentsTitle">
       <div class="promptHeading">
         <h2 id="documentsTitle">Documents B2</h2>
-        <button data-close="documents" aria-label="Fermer"><svg><use href="#cancel" /></svg></button>
+        <button data-close="documents" aria-label="Fermer">
+          <svg><use href="#cancel" /></svg>
+        </button>
       </div>
       <p id="storageFolder"></p>
-      <label>Sous-dossier facultatif
+      <label
+        >Sous-dossier facultatif
         <input id="subfolder" maxlength="240" placeholder="Ex. documents/briefs" autocomplete="off" />
       </label>
-      <small>90 Mio par fichier. Un dépôt au même chemin crée une nouvelle version.
-        « Joindre » ajoute au brouillon un lien vers la version la plus récente.</small>
+      <small
+        >90 Mio par fichier. Un dépôt au même chemin crée une nouvelle version. « Joindre » ajoute au
+        brouillon un lien vers la version la plus récente.</small
+      >
       <input type="file" id="documentsInput" multiple hidden />
-      <button id="uploadDocs" class="primary"><svg><use href="#upload" /></svg>Ajouter des documents</button>
+      <button id="uploadDocs" class="primary">
+        <svg><use href="#upload" /></svg>Ajouter des documents
+      </button>
       <div id="uploadStatus" role="status"></div>
       <h3>Fichiers du projet</h3>
       <div id="remote"></div>
@@ -486,7 +575,13 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
           <svg><use href="#cancel" /></svg>
         </button>
       </div>
-      <textarea id="promptText" autocomplete="off" readonly spellcheck="false" aria-labelledby="promptTitle"></textarea>
+      <textarea
+        id="promptText"
+        autocomplete="off"
+        readonly
+        spellcheck="false"
+        aria-labelledby="promptTitle"
+      ></textarea>
       <div class="actions">
         <span id="copyFeedback" role="status"></span>
         <button class="primary" id="copyPrompt">Copier le prompt</button>

@@ -1583,7 +1583,9 @@ dialog .actions {
   border-color: #687970;
   box-shadow: 0 0 0 2px #0677541c;
 }
-.composeRow, #queued, .stored {
+.composeRow,
+#queued,
+.stored {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -1598,7 +1600,8 @@ dialog .actions {
   flex: 1;
   field-sizing: content;
 }
-#attach, #chooseB2 {
+#attach,
+#chooseB2 {
   padding: 11px 9px;
   color: var(--dim);
 }
@@ -1609,7 +1612,7 @@ dialog .actions {
 }
 #send:disabled {
   cursor: default;
-  opacity: .48;
+  opacity: 0.48;
 }
 #send:not(:disabled):hover {
   background: #05543e;
@@ -1629,7 +1632,8 @@ dialog .actions {
   background: #eef2ef;
   padding: 8px;
 }
-#queued button span, .stored a span {
+#queued button span,
+.stored a span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1638,7 +1642,8 @@ dialog .actions {
   width: 15px;
   height: 15px;
 }
-#sendStatus:not(:empty), #uploadStatus:not(:empty) {
+#sendStatus:not(:empty),
+#uploadStatus:not(:empty) {
   padding: 4px 8px;
   font-size: 14px;
   overflow-wrap: anywhere;
@@ -1678,18 +1683,39 @@ dialog .actions {
     padding: 5px;
     margin-top: 2px;
   }
-  .composeRow { gap: 1px; }
-  #send span { display: none; }
-  #send { padding: 10px; }
-  #attach, #chooseB2 { padding: 10px 6px; }
-  #draft { padding-inline: 5px; }
-  .filters .pick select { max-width: 139px; }
-  .stored .fileRow { flex-wrap: wrap; }
-  .stored .fileRow span { flex-basis: 100%; }
-  #history footer button { padding-block: 6px; }
+  .composeRow {
+    gap: 1px;
+  }
+  #send span {
+    display: none;
+  }
+  #send {
+    padding: 10px;
+  }
+  #attach,
+  #chooseB2 {
+    padding: 10px 6px;
+  }
+  #draft {
+    padding-inline: 5px;
+  }
+  .filters .pick select {
+    max-width: 139px;
+  }
+  .stored .fileRow {
+    flex-wrap: wrap;
+  }
+  .stored .fileRow span {
+    flex-basis: 100%;
+  }
+  #history footer button {
+    padding-block: 6px;
+  }
 }
 @media (max-height: 580px) {
-  #dash { min-height: 540px; }
+  #dash {
+    min-height: 540px;
+  }
 }
 
 #clientHelp {
@@ -1697,30 +1723,160 @@ dialog .actions {
   padding-block: 18px;
   margin-top: 18px;
 }
-#clientHelp summary, .job summary {
+#clientHelp summary,
+.job summary {
   cursor: pointer;
   font-weight: 650;
 }
 #watchBanner {
-  padding: 8px 12px;
-  font-size: 14px;
-  background: #e5ebff;
-  color: #263d88;
-  margin: -6px 0 12px;
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr) auto;
+  margin: -10px 0 18px;
+  padding: 12px 14px;
+  gap: 14px;
   text-align: left;
-  justify-content: flex-start;
+  background: #fff;
+  border: 1px solid var(--faint);
+  border-radius: 10px;
 }
-#watchBanner[data-late="true"] { background: #fff0dc; color: #80411e; }
-.watchLine, .job summary {
+#watchBanner:hover {
+  border-color: #a6a8ad;
+}
+.lane {
+  display: grid;
+  align-items: center;
+  grid-template-columns: 9px 1fr;
+  column-gap: 8px;
+  row-gap: 2px;
+}
+.lane i {
+  display: block;
+  width: 9px;
+  height: 9px;
+  border-radius: 50%;
+  background: var(--a);
+}
+.lane + .lane {
+  border-left: 1px solid var(--faint);
+  padding-left: 16px;
+}
+.lane + .lane i {
+  background: var(--b);
+  border-radius: 2px;
+}
+.lane span {
+  grid-column: 2;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  font-size: 13px;
+  font-weight: 450;
+  color: var(--dim);
+}
+#watchBanner[data-late="true"] #museSummary {
+  color: #b43a17;
+}
+.workPanel {
+  border: 1px solid var(--faint);
+  background: white;
+  border-radius: 12px;
+  padding: 15px;
+  margin-top: 12px;
+}
+.workRole,
+.jobHeading {
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  margin-bottom: 12px;
+}
+.workRole small,
+.jobHeading small {
+  margin-left: auto;
+  text-align: right;
+}
+.workRole .avatar {
+  width: 26px;
+  height: 26px;
+  font-size: 14px;
+}
+#workText,
+.jobStage {
+  font-size: 15px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+#workNext,
+.watchCommands {
+  margin-top: 8px;
+}
+.watchLine strong {
+  font-weight: 500;
+}
+.jobHeading {
+  margin: 22px 0 0;
+}
+#production {
+  scroll-margin: 20px;
+}
+.jobStage {
+  margin-top: 10px;
+  color: #29408b;
+}
+.job progress {
+  width: 100%;
+  height: 8px;
+  accent-color: var(--b);
+}
+@media (max-width: 590px), (max-height: 740px) {
+  #watchBanner {
+    gap: 7px;
+    margin: 0 0 10px;
+    padding: 7px 8px;
+    font-size: 12px;
+  }
+  .lane span {
+    font-size: 12px;
+    grid-column: 1/-1;
+  }
+  .lane + .lane {
+    padding-left: 9px;
+  }
+  .workRole {
+    flex-wrap: wrap;
+  }
+  .workRole small {
+    flex: 1;
+  }
+  .watchLine {
+    flex-wrap: wrap;
+  }
+  .projectBar {
+    margin-bottom: 10px;
+    padding-bottom: 8px;
+  }
+}
+.watchLine,
+.job summary {
   display: flex;
   justify-content: space-between;
   align-items: center;
   gap: 8px;
   font-size: 14px;
 }
-.watchLine button { flex-shrink: 0; padding: 9px; }
-#watchHelp { display: block; margin-top: 8px; }
-#jobList { margin-top: 14px; max-height: 36dvh; overflow-y: auto; }
+.watchLine button {
+  flex-shrink: 0;
+  padding: 9px;
+}
+#watchHelp {
+  display: block;
+  margin-top: 8px;
+}
+#jobList {
+  margin-top: 14px;
+  max-height: 36dvh;
+  overflow-y: auto;
+}
 #jobList .job {
   margin: 0;
   border: none;
@@ -1729,18 +1885,39 @@ dialog .actions {
   padding: 10px 0;
   overflow-wrap: anywhere;
 }
-.job summary strong { flex: 1; }
-.job summary span { color: var(--dim); font-size: 13px; }
+.job summary strong {
+  flex: 1;
+}
+.job summary span {
+  color: var(--dim);
+  font-size: 13px;
+}
 .job summary b {
   font-size: 12px;
   padding: 4px 8px;
   background: #efefed;
   border-radius: 6px;
 }
-.job .running { color: #29408b; background: #e5ebff; }
-.job .done { color: #075139; background: #d3eee2; }
-.job .failed { color: #802900; background: #ffe5d6; }
-.job p { white-space: pre-wrap; margin-top: 10px; }
+.job .running {
+  color: #29408b;
+  background: #e5ebff;
+}
+.job .done {
+  color: #075139;
+  background: #d3eee2;
+}
+.job .failed {
+  color: #802900;
+  background: #ffe5d6;
+}
+.job p {
+  white-space: pre-wrap;
+  margin-top: 10px;
+}
 
-#restartMuse { margin-top: 10px; }
-#museFeedback { display: block; }
+#restartMuse {
+  margin-top: 10px;
+}
+#museFeedback {
+  display: block;
+}

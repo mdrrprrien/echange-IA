@@ -4,7 +4,8 @@ function reject(status, error) {
   throw Response.json({ error }, { status });
 }
 const active = "state IN ('queued','running')";
-const select = `SELECT j.*, e.text AS request FROM jobs j JOIN events e
+const select = `SELECT j.*, e.text AS request, prog.percent, prog.stage FROM jobs j
+  LEFT JOIN job_progress prog ON prog.job=j.id JOIN events e
   ON e.id=j.id AND e.project=j.project WHERE j.project=?`;
 
 export class Jobs {
@@ -14,6 +15,7 @@ export class Jobs {
   }
   static migrate(sql) {
     sql.exec(`
+      CREATE TABLE IF NOT EXISTS job_progress(job INTEGER PRIMARY KEY, percent INTEGER, stage TEXT NOT NULL);
       CREATE TABLE IF NOT EXISTS muse_stops (project INTEGER PRIMARY KEY);
       CREATE TABLE IF NOT EXISTS jobs (
         id INTEGER PRIMARY KEY, project INTEGER NOT NULL, ref TEXT NOT NULL, kind TEXT NOT NULL,
@@ -28,14 +30,17 @@ export class Jobs {
   }
   setStopped(stop) {
     if (typeof stop !== "boolean") reject(400, "Indiquez stop avec un booléen.");
-    this.sql.exec(stop ? "INSERT OR IGNORE INTO muse_stops VALUES(?)" :
-      "DELETE FROM muse_stops WHERE project=?", this.project);
+    this.sql.exec(
+      stop ? "INSERT OR IGNORE INTO muse_stops VALUES(?)" : "DELETE FROM muse_stops WHERE project=?",
+      this.project,
+    );
     if (!stop) this.sql.exec("UPDATE projects SET muse=NULL WHERE id=?", this.project);
   }
   list() {
     // Au plus 24 demandes actives, puis les dernières livraisons.
-    return this.sql.exec(select + " ORDER BY (" + active + ") DESC, updated DESC, j.id DESC LIMIT 34",
-      this.project).toArray();
+    return this.sql
+      .exec(select + " ORDER BY (" + active + ") DESC, updated DESC, j.id DESC LIMIT 34", this.project)
+      .toArray();
   }
   get(id) {
     const [job] = this.sql.exec(select + " AND j.id=?", this.project, id);
@@ -43,9 +48,14 @@ export class Jobs {
     return job;
   }
   create(p, { ref, kind, brief }, publish) {
-    if (typeof ref !== "string" || !/^[a-zA-Z0-9_-]{1,60}$/.test(ref) ||
-        !["image", "video"].includes(kind) || typeof brief !== "string" ||
-        !brief.trim() || brief.length > 4000)
+    if (
+      typeof ref !== "string" ||
+      !/^[a-zA-Z0-9_-]{1,60}$/.test(ref) ||
+      !["image", "video"].includes(kind) ||
+      typeof brief !== "string" ||
+      !brief.trim() ||
+      brief.length > 4000
+    )
       reject(400, "Référence, type image ou video et brief de 1 à 4 000 caractères requis.");
     const text = "[Muse · " + ref + " · " + kind + "] " + brief.trim();
     const [old] = this.sql.exec(select + " AND ref=?", this.project, ref);
@@ -53,15 +63,44 @@ export class Jobs {
       if (old.request !== text) reject(409, "Cette référence désigne déjà une autre demande.");
       return old;
     }
-    if (!p.objective || p.mode === "plan" || !["ready","running"].includes(p.state))
+    if (!p.objective || p.mode === "plan" || !["ready", "running"].includes(p.state))
       reject(409, "Le projet ne permet pas de lancer une génération.");
-    if (this.sql.exec("SELECT count(*) AS n FROM jobs WHERE project=? AND " + active, this.project).one().n >= 24)
+    if (
+      this.sql.exec("SELECT count(*) AS n FROM jobs WHERE project=? AND " + active, this.project).one()
+        .n >= 24
+    )
       reject(429, "24 demandes actives. Suivez les livraisons avant de poursuivre.");
-    const event = publish(text, id => this.sql.exec(
-      "INSERT INTO jobs(id,project,ref,kind,state,updated) VALUES(?,?,?,?,'queued',?)",
-      id, this.project, ref, kind, Date.now(),
-    ));
+    const event = publish(text, (id) =>
+      this.sql.exec(
+        "INSERT INTO jobs(id,project,ref,kind,state,updated) VALUES(?,?,?,?,'queued',?)",
+        id,
+        this.project,
+        ref,
+        kind,
+        Date.now(),
+      ),
+    );
     return this.get(event.id);
+  }
+  active() {
+    return this.sql
+      .exec(select + " AND j.state IN ('queued','running') ORDER BY j.id ASC", this.project)
+      .toArray();
+  }
+  progress(id, { percent = null, stage }) {
+    const job = this.get(id);
+    if (this.stopped() || job.state !== "running") reject(409, "Production inactive.");
+    if (
+      typeof stage !== "string" ||
+      !stage.trim() ||
+      stage.length > 240 ||
+      (percent !== null && (!Number.isInteger(percent) || percent < 0 || percent > 99))
+    )
+      reject(400, "Précisez l’étape et, si connu, un pourcentage de 0 à 99.");
+    // Un changement de progression ne crée aucun message dans le fil.
+    this.sql.exec("INSERT OR REPLACE INTO job_progress VALUES(?,?,?)", id, percent, stage.trim());
+    this.sql.exec("UPDATE jobs SET updated=? WHERE project=? AND id=?", Date.now(), this.project, id);
+    return this.get(id);
   }
   update(p, agent, id, { state, file, detail }, publish) {
     const job = this.get(id);
@@ -70,25 +109,41 @@ export class Jobs {
     if (this.stopped() && agent === "B") reject(409, "Veille arrêtée.");
     if (state === "running" && (p.mode === "plan" || !["running", "ready"].includes(p.state)))
       reject(409, "La production est suspendue.");
-    if (!["queued", "running"].includes(job.state) ||
-        (state === "running" && job.state !== "queued") ||
-        (state === "done" && job.state !== "running"))
+    if (
+      !["queued", "running"].includes(job.state) ||
+      (state === "running" && job.state !== "queued") ||
+      (state === "done" && job.state !== "running")
+    )
       reject(409, "État déjà modifié. Relisez la demande avant toute génération.");
     if (detail != null && (typeof detail !== "string" || detail.length > 600))
       reject(400, "Détail limité à 600 caractères.");
     if (state === "done") {
       const [media] = this.sql.exec(
         "SELECT name FROM events WHERE project=? AND agent='B' AND id=? AND id>? AND name IS NOT NULL",
-        this.project, Number.isSafeInteger(file) ? file : -1, id,
+        this.project,
+        Number.isSafeInteger(file) ? file : -1,
+        id,
       );
       if (!media || /\.(mp4|mov|m4v|webm)$/i.test(media.name) !== (job.kind === "video"))
         reject(400, "Joignez l’identifiant du média correspondant envoyé par Muse dans ce projet.");
     } else file = null;
-    const label = { running: "En production", done: "Livré · fichier #" + file,
-      failed: "Échec", cancelled: "Annulé" }[state];
+    const label = {
+      running: "En production",
+      done: "Livré · fichier #" + file,
+      failed: "Échec",
+      cancelled: "Annulé",
+    }[state];
     publish("[" + job.ref + "] " + label + (detail ? " · " + detail : ""), () =>
-      this.sql.exec("UPDATE jobs SET state=?, file=?, detail=?, updated=? WHERE project=? AND id=?",
-        state, file, detail || null, Date.now(), this.project, id));
+      this.sql.exec(
+        "UPDATE jobs SET state=?, file=?, detail=?, updated=? WHERE project=? AND id=?",
+        state,
+        file,
+        detail || null,
+        Date.now(),
+        this.project,
+        id,
+      ),
+    );
     return this.get(id);
   }
 }

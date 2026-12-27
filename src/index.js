@@ -1,3 +1,4 @@
+import { watchStream } from "./watch.js";
 import page from "./ui/index.html?raw";
 import style from "./ui/style.css?raw";
 import app from "./ui/app.js?raw";
@@ -23,6 +24,7 @@ const assets = new Map([
 export default {
   async fetch(request, env, ctx) {
     const url = new URL(request.url);
+    const streaming = url.pathname === "/api/watch/stream" && request.method === "GET";
     const asset = assets.get(url.pathname);
     let response;
     try {
@@ -39,6 +41,12 @@ export default {
           { error: "Configurez les secrets ADMIN_USERNAME et ADMIN_PASSWORD du Worker." },
           { status: 503 },
         );
+      } else if (streaming) {
+        url.pathname = "/api/watch";
+        const read = () =>
+          ctx.exports.Salon.getByName("principal").fetch(url.toString(), { headers: request.headers });
+        const stream = await watchStream(read, request.signal);
+        response = new Response(stream.body, stream);
       } else {
         const upstream = await ctx.exports.Salon.getByName("principal").fetch(request);
         response = new Response(upstream.body, upstream);
@@ -48,7 +56,7 @@ export default {
       response = Response.json({ error: "Service temporairement indisponible" }, { status: 503 });
     }
     const h = response.headers;
-    h.set("Cache-Control", "no-store");
+    h.set("Cache-Control", streaming ? "no-store, no-transform" : "no-store");
     h.set(
       "Content-Security-Policy",
       "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",

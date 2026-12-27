@@ -69,10 +69,12 @@ function cursor(params, key) {
 
 function validateName(name) {
   if (
-    !name || name.length > 150 ||
+    !name ||
+    name.length > 150 ||
     /[\\/\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(name) ||
     /^\.{1,2}$/.test(name)
-  ) fail(400, "Nom de fichier invalide (150 caractères maximum).");
+  )
+    fail(400, "Nom de fichier invalide (150 caractères maximum).");
 }
 
 // Muse remet un média au fil. Son nom ne choisit jamais un chemin B2.
@@ -115,13 +117,17 @@ async function mediaStream(request, name) {
 
 // Petites pièces jointes dans SQLite, références B2 relatives au dossier de la conversation.
 async function adminMessage(request, hasBucket) {
-  let text, references = [], files = [];
+  let text,
+    references = [],
+    files = [];
   if (request.headers.get("content-type")?.startsWith("multipart/form-data;")) {
     const bytes = await readBytes(request, 5 * MiB + 128 * 1024);
     try {
-      const form = await new Response(bytes, { headers: {
-        "Content-Type": request.headers.get("content-type"),
-      } }).formData();
+      const form = await new Response(bytes, {
+        headers: {
+          "Content-Type": request.headers.get("content-type"),
+        },
+      }).formData();
       text = form.get("text") ?? "";
       files = form.getAll("file");
       references = JSON.parse(form.get("storage") ?? "[]");
@@ -133,8 +139,7 @@ async function adminMessage(request, hasBucket) {
     text = body.text ?? "";
     references = body.storage ?? [];
   }
-  if (typeof text !== "string" || text.length > 8000)
-    fail(400, "Message limité à 8 000 caractères.");
+  if (typeof text !== "string" || text.length > 8000) fail(400, "Message limité à 8 000 caractères.");
   if (!Array.isArray(references) || files.length + references.length > 5)
     fail(400, "Cinq pièces jointes maximum par message.");
   if (!text.trim() && !files.length && !references.length)
@@ -254,6 +259,7 @@ export class Salon extends DurableObject {
       const { stop } = await parse(request);
       requireSession();
       new Jobs(this.sql, id).setStopped(stop);
+      if (stop) await this.projects.wake(id, "muse_stopped");
       return json(this.projects.info(id, true));
     }
     if (path === "/admin/state" && method === "POST") {
@@ -273,7 +279,16 @@ export class Salon extends DurableObject {
     if (path === "/admin/messages" && method === "POST") {
       const parts = await adminMessage(request, !!this.projects.get(id).bucket);
       requireSession();
-      return json({ items: this.publish(id, "admin", parts) }, 201);
+      const cmd = parts.length === 1 && !parts[0].name ? parts[0].text?.toLowerCase() : "";
+      if (cmd === "/muse stop" || cmd === "/muse start") {
+        const stop = cmd === "/muse stop";
+        new Jobs(this.sql, id).setStopped(stop);
+        if (stop) await this.projects.wake(id, "muse_stopped");
+        return json({ items: [], watchStopped: stop }, 201);
+      }
+      const items = this.publish(id, "admin", parts);
+      await this.projects.wake(id, "admin");
+      return json({ items }, 201);
     }
     if (path === "/admin/storage" && (method === "GET" || method === "POST"))
       return this.projects.files(id, request, url, requireSession);
@@ -305,8 +320,10 @@ export class Salon extends DurableObject {
       const token = await unseal(this.env, id, tokenRoute[1], row.sealed);
       const fingerprint = await digest(token);
       requireSession();
-      if (!crypto.subtle.timingSafeEqual(row.hash, fingerprint) ||
-          !this.sql.exec("SELECT 1 FROM agents WHERE id=? AND hash=?", keyId, fingerprint).toArray().length)
+      if (
+        !crypto.subtle.timingSafeEqual(row.hash, fingerprint) ||
+        !this.sql.exec("SELECT 1 FROM agents WHERE id=? AND hash=?", keyId, fingerprint).toArray().length
+      )
         fail(409, "Ce token a changé. Actualisez la page.");
       return json({ token });
     }
@@ -333,7 +350,10 @@ export class Salon extends DurableObject {
     if (path === "/admin/events" && method === "GET") {
       this.projects.expire();
       const active = this.sql
-        .exec("SELECT substr(id,-1) AS id, created, sealed IS NOT NULL AS saved FROM agents WHERE project=?", id)
+        .exec(
+          "SELECT substr(id,-1) AS id, created, sealed IS NOT NULL AS saved FROM agents WHERE project=?",
+          id,
+        )
         .toArray();
       return json({
         ...this.list(url.searchParams, id),
@@ -409,7 +429,8 @@ export class Salon extends DurableObject {
     const hash = await digest(token);
     const authenticate = () => {
       const [agent] = this.sql.exec(
-        "SELECT substr(id,-1) AS id,project,sealed IS NOT NULL AS saved FROM agents WHERE hash=?", hash,
+        "SELECT substr(id,-1) AS id,project,sealed IS NOT NULL AS saved FROM agents WHERE hash=?",
+        hash,
       );
       if (!agent) fail(401, "Token invalide");
       return agent;
@@ -446,6 +467,7 @@ export class Salon extends DurableObject {
     const context = async () => ({
       project: info(),
       jobs: jobs.list(),
+      work: this.projects.work(id),
       checkpoint: this.projects.checkpoint(id),
       notes: this.projects.notes(id),
       events: this.list(new URLSearchParams("limit=10"), id),
@@ -464,14 +486,35 @@ export class Salon extends DurableObject {
       } catch (error) {
         // Une panne de B2 n’empêche pas la reprise des notes et du fil.
         if (error instanceof Response && error.status === 401) throw error;
-        bucket = { error: error instanceof Response ? (await error.json()).error : "Stockage indisponible." };
+        bucket = {
+          error: error instanceof Response ? (await error.json()).error : "Stockage indisponible.",
+        };
       }
       const state = await context();
       authenticate();
       return json({ agent, ...state, bucket });
     }
-    if (agent === "B" && !get && jobs.stopped())
-      fail(409, "Veille arrêtée par l’administrateur.");
+    const authorizeWrite = () => {
+      authenticate();
+      if (agent === "B" && jobs.stopped()) fail(409, "Veille arrêtée par l’administrateur.");
+    };
+    if (!get) authorizeWrite();
+    if (path === "/api/work") {
+      role("A");
+      if (get) return json({ work: this.projects.work(id), jobs: jobs.list() });
+      if (request.method !== "POST") fail(405, "Méthode refusée");
+      const data = await parse(request, 8192);
+      authorizeWrite();
+      return this.projects.setWork(id, data);
+    }
+    const progress = path.match(/^\/api\/jobs\/(\d+)\/progress$/);
+    if (progress && request.method === "POST") {
+      role("B");
+      const data = await parse(request);
+      authorizeWrite();
+      if (!Number.isSafeInteger(+progress[1])) fail(400, "Identifiant incorrect.");
+      return json(jobs.progress(+progress[1], data));
+    }
     const job = path.match(/^\/api\/jobs(?:\/(\d+))?$/);
     if (job) {
       const number = job[1] && Number(job[1]);
@@ -479,12 +522,16 @@ export class Salon extends DurableObject {
       if (get) return json(number ? jobs.get(number) : { items: jobs.list() });
       if (request.method !== "POST") fail(405, "Méthode refusée");
       const data = await parse(request, 32768);
-      authenticate();
+      authorizeWrite();
       const p = this.projects.get(id);
       const publish = (text, save) => this.publish(id, agent, [{ text }], save)[0];
       if (!number) role("A");
-      const result = number ? jobs.update(p, agent, number, data, publish) : jobs.create(p, data, publish);
+      const result = number
+        ? jobs.update(p, agent, number, data, publish)
+        : jobs.create(p, data, publish);
       if (agent === "A") await this.projects.activity(id);
+      else if (["done", "failed"].includes(result.state))
+        await this.projects.wake(id, result.state, result.id);
       return json(result, number ? 200 : 201);
     }
     if (path === "/api/context" && get) {
@@ -497,7 +544,7 @@ export class Salon extends DurableObject {
       if (!get && request.method !== "POST") fail(405, "Méthode refusée");
       const response = await this.projects.files(id, request, url, authenticate, path === "/api/bucket");
       if (!get) {
-        authenticate();
+        authorizeWrite();
         await this.projects.activity(id);
       }
       return response;
@@ -515,7 +562,7 @@ export class Salon extends DurableObject {
       ["/api/notes", "/api/state", "/api/seen", "/api/remind"].includes(path)
     ) {
       const data = await parse(request, path === "/api/notes" ? 400000 : 4096);
-      authenticate();
+      authorizeWrite();
       if (path === "/api/seen") {
         role("B");
         return this.projects.acknowledge(id, data.event);
@@ -550,7 +597,7 @@ export class Salon extends DurableObject {
     if (request.method !== "POST") fail(405, "Méthode refusée");
     if (path === "/api/questions") {
       const body = await parse(request, 32768);
-      authenticate();
+      authorizeWrite();
       const result = questions.create(agent, body);
       if (agent === "A") await this.projects.activity(id);
       return result;
@@ -581,11 +628,14 @@ export class Salon extends DurableObject {
         const target = new URL(request.url);
         target.search = "";
         target.searchParams.set("path", remotePath);
-        const upload = { method: "POST", body: stream, headers: new Headers({ "content-length": String(size) }) };
-        authenticate();
+        const upload = {
+          method: "POST",
+          body: stream,
+          headers: new Headers({ "content-length": String(size) }),
+        };
+        authorizeWrite();
         await this.projects.files(id, upload, target, authenticate);
-        authenticate();
-        if (jobs.stopped()) fail(409, "Veille arrêtée par l’administrateur.");
+        authorizeWrite();
         const [event] = this.publish(id, agent, [{ name, size, path: remotePath }]);
         delete event.path;
         return json(event, 201);
@@ -595,7 +645,7 @@ export class Salon extends DurableObject {
     } else fail(404, "Ressource introuvable");
 
     // Une révocation a pu intervenir pendant la lecture du corps.
-    authenticate();
+    authorizeWrite();
     const [event] = this.publish(id, agent, [{ text, name, size: bytes?.byteLength, bytes }]);
     if (agent === "A") await this.projects.activity(id);
     return json(event, 201);
@@ -606,24 +656,48 @@ export class Salon extends DurableObject {
   publish(project, agent, parts, save) {
     const time = Date.now();
     const encoder = new TextEncoder();
-    const cost = parts.reduce((sum, p) => sum + 512 + (p.bytes?.byteLength ?? 0) +
-      encoder.encode((p.text ?? "") + (p.path ?? "") + (p.name ?? "")).length, 0);
+    const cost = parts.reduce(
+      (sum, p) =>
+        sum +
+        512 +
+        (p.bytes?.byteLength ?? 0) +
+        encoder.encode((p.text ?? "") + (p.path ?? "") + (p.name ?? "")).length,
+      0,
+    );
     return this.ctx.storage.transactionSync(() => {
       const { bytes: used } = this.sql.exec("SELECT bytes FROM usage WHERE id=1").one();
       if (used + cost > 256 * MiB) fail(507, "Quota du salon atteint");
       this.sql.exec("UPDATE usage SET bytes=bytes+? WHERE id=1", cost);
       let first;
       const events = parts.map(({ text = null, name = null, size = null, bytes, path = null }) => {
-        const { id } = this.sql.exec(
-          "INSERT INTO events(project,agent,time,text,name,size,batch,path) VALUES(?,?,?,?,?,?,?,?) RETURNING id",
-          project, agent, time, text, name, size, first ?? null, path,
-        ).one();
+        const { id } = this.sql
+          .exec(
+            "INSERT INTO events(project,agent,time,text,name,size,batch,path) VALUES(?,?,?,?,?,?,?,?) RETURNING id",
+            project,
+            agent,
+            time,
+            text,
+            name,
+            size,
+            first ?? null,
+            path,
+          )
+          .one();
         if (bytes) this.sql.exec("INSERT INTO files VALUES (?,?)", id, bytes);
         if (!first && parts.length > 1) {
           first = id;
           this.sql.exec("UPDATE events SET batch=? WHERE id=?", id, id);
         }
-        return { id, agent, time, text, name, size, ...(first && { batch: first }), ...(path && { path }) };
+        return {
+          id,
+          agent,
+          time,
+          text,
+          name,
+          size,
+          ...(first && { batch: first }),
+          ...(path && { path }),
+        };
       });
       if (save) save(events[0].id);
       return events;

@@ -137,14 +137,27 @@ function updateProjects(result) {
     : "Définir l’objectif et le mode de cette conversation →";
   $("alertAction").onclick = () =>
     warning ? (warning.id !== project.id ? go(warning.id) : openInfo()) : edit(true);
-  const count = project.jobs.filter(j => ["queued", "running"].includes(j.state)).length;
   const banner = $("watchBanner");
-  banner.hidden = !project.watchStopped && !project.watchLate && !count;
+  banner.hidden = !project.objective;
   banner.dataset.late = String(project.watchLate && !project.watchStopped);
-  banner.textContent = (project.watchStopped ? "Veille de Muse arrêtée" :
-    project.watchLate ? "Muse sans contact depuis plus de 3 min" :
-    project.muse ? "Muse en veille" : "En attente de Muse") +
-    (count ? " · " + count + (count > 1 ? " demandes actives" : " demande active") : "") + " →";
+  const brain = brainSummary(project);
+  $("brainSummary").textContent = brain;
+  $("brainSummary").title = brain;
+  const active = project.jobs.filter((j) => ["queued", "running"].includes(j.state));
+  const current = active.find((j) => j.state === "running");
+  const status = project.watchStopped
+    ? "Veille arrêtée"
+    : project.watchLate
+      ? "Contact perdu"
+      : current
+        ? current.ref + (current.percent != null ? " · " + current.percent + " %" : " · En production")
+        : active.length
+          ? active.length + " en attente"
+          : project.muse
+            ? "En veille"
+            : "Non connectée";
+  $("museSummary").textContent = status;
+  $("museSummary").title = status;
   if ($("projectSheet").open) showInfo();
 }
 const form = $("brief"),
@@ -165,8 +178,7 @@ $("editor").onclose = forgetB2;
 $("testB2").onclick = async () => {
   const revision = ++b2Revision;
   const data = { existing: form.dataset.edit === "true" };
-  for (const k of ["folder", "bucket", "endpoint", "keyId", "applicationKey"])
-    data[k] = fields[k].value;
+  for (const k of ["folder", "bucket", "endpoint", "keyId", "applicationKey"]) data[k] = fields[k].value;
   $("testB2").disabled = true;
   $("b2Status").className = "";
   $("b2Status").textContent = "Vérification en cours…";
@@ -222,11 +234,61 @@ form.onsubmit = async (e) => {
     $("saveProject").disabled = false;
   }
 };
-const jobStates = { queued: "En attente", running: "En production", done: "Livré", failed: "Échec", cancelled: "Annulé" };
+const jobStates = {
+  queued: "En attente",
+  running: "En production",
+  done: "Livré",
+  failed: "Échec",
+  cancelled: "Annulé",
+};
+function brainSummary(p) {
+  if (p.state !== "running") return states[p.state];
+  if (p.alert) return "À relancer";
+  if (p.work?.waitFor.length) return "En attente de Muse";
+  if (p.work?.resumed) return "À reprendre";
+  return p.work?.task || "En cours";
+}
 function production(p) {
-  $("watchState").textContent = p.watchStopped ? "Veille arrêtée" :
-    p.watchLate ? "Sans contact depuis plus de 3 min" :
-    p.muse ? "Dernier passage à " + new Date(p.muse).toLocaleTimeString("fr-FR") : "En attente du premier passage";
+  const work = p.work;
+  $("brainNow").textContent =
+    p.state === "running" && work?.task && !work.resumed && !work.waitFor.length && !p.alert
+      ? "En cours"
+      : brainSummary(p);
+  $("workText").textContent = work?.task || "Les tâches de Cerveau apparaîtront ici.";
+  const waiting = work?.waitFor.map((id) => p.jobs.find((job) => job.id === id)?.ref || "#" + id);
+  const reasons = {
+    done: "Média disponible",
+    failed: "Échec de production",
+    admin: "Nouvelle consigne",
+    muse_stopped: "Veille arrêtée",
+    muse_late: "Muse sans contact",
+  };
+  $("workNext").textContent = work
+    ? (waiting.length
+        ? "En attente de " + waiting.join(", ") + " · "
+        : work.reason
+          ? reasons[work.reason] + " · "
+          : "") +
+      "Suite prévue — " +
+      work.next
+    : "";
+  const active = p.jobs.filter((j) => ["queued", "running"].includes(j.state));
+  const running = active.filter((j) => j.state === "running").length;
+  $("jobCount").textContent = running + " en production · " + (active.length - running) + " en attente";
+  $("watchClock").textContent = p.watchStopped
+    ? "Arrêtée"
+    : p.watchLate
+      ? "À reconnecter"
+      : !p.muse
+        ? "Non connectée"
+        : "Prochain passage prévu vers " + new Date(p.muse + 90000).toLocaleTimeString("fr-FR");
+  $("watchState").textContent = p.watchStopped
+    ? "Veille arrêtée"
+    : p.watchLate
+      ? "Sans contact depuis plus de 3 min"
+      : p.muse
+        ? "Dernier passage à " + new Date(p.muse).toLocaleTimeString("fr-FR")
+        : "En attente du premier passage";
   $("toggleWatch").textContent = p.watchStopped ? "Réactiver la veille" : "Arrêter la veille";
   $("restartMuse").hidden = p.watchStopped || (p.muse && !p.watchLate);
   $("watchHelp").textContent = p.watchStopped
@@ -236,14 +298,38 @@ function production(p) {
   const key = JSON.stringify(p.jobs);
   if (list.dataset.key === key) return;
   list.dataset.key = key;
+  const expanded = new Set([...list.querySelectorAll("details[open]")].map((d) => d.dataset.id));
   list.replaceChildren();
   if (!p.jobs.length) list.append(node("small", "Aucune demande de génération."));
   for (const j of p.jobs) {
     const row = node("details", null, "job");
+    row.dataset.id = String(j.id);
+    row.open = expanded.has(row.dataset.id);
     const head = node("summary", null);
-    head.append(node("strong", j.ref), node("span", j.kind === "video" ? "Vidéo" : "Image"),
-      node("b", jobStates[j.state], j.state));
-    row.append(head, node("p", j.request), node("small", date(j.updated) + (j.detail ? " · " + j.detail : "")));
+    head.append(
+      node("strong", j.ref),
+      node("span", j.kind === "video" ? "Vidéo" : "Image"),
+      node(
+        "b",
+        j.state === "running" && j.percent != null ? j.percent + " %" : jobStates[j.state],
+        j.state,
+      ),
+    );
+    row.append(
+      head,
+      node("p", j.request),
+      node("small", date(j.updated) + (j.detail ? " · " + j.detail : "")),
+    );
+    if (j.state === "running" && j.stage) {
+      row.append(node("div", j.stage, "jobStage"));
+      if (j.percent !== null) {
+        const meter = node("progress", null);
+        meter.max = 100;
+        meter.value = j.percent;
+        meter.setAttribute("aria-label", "Progression de " + j.ref);
+        row.append(meter);
+      }
+    }
     if (j.file) {
       const file = node("a", "Ouvrir le fichier #" + j.file, "fileRow");
       file.href = scoped("files/" + j.file);
@@ -281,17 +367,23 @@ function showInfo() {
     (p.muse ? "dernière veille le " + date(p.muse) : "En attente de la première veille");
   $("sessionInfo").hidden = !p.session;
   $("sessionInfo").textContent = p.session
-    ? "Session de Cerveau · " + p.session.minutes + " min · " + p.session.calls +
-      " appels au Worker" + (p.session.prolonged ? " · Session longue, aucune interruption imposée." : "")
+    ? "Session de Cerveau · " +
+      p.session.minutes +
+      " min · " +
+      p.session.calls +
+      " appels au Worker" +
+      (p.session.prolonged ? " · Session longue, aucune interruption imposée." : "")
     : "";
   $("restart").hidden = !p.alert;
   if (p.alert) {
     const saved = p.notes.find((n) => n.name === "REPRISE.md");
     $("restartText").textContent =
-      (p.reminded ? "Muse · " + date(p.reminded) + " — Relancez Cerveau avec son prompt habituel." :
-        "Cerveau est silencieux depuis plus de dix minutes. Vérifiez sa session avant de le relancer.") +
-      (saved ? " Dernière sauvegarde de REPRISE.md le " + date(saved.edited) + "." :
-        " Aucune note REPRISE.md. Cerveau pourra relire les échanges.");
+      (p.reminded
+        ? "Muse · " + date(p.reminded) + " — Relancez Cerveau avec son prompt habituel."
+        : "Cerveau est silencieux depuis plus de dix minutes. Vérifiez sa session avant de le relancer.") +
+      (saved
+        ? " Dernière sauvegarde de REPRISE.md le " + date(saved.edited) + "."
+        : " Aucune note REPRISE.md. Cerveau pourra relire les échanges.");
   } else $("restartFeedback").textContent = "";
   $("rootPath").textContent = p.bucket
     ? "Backblaze B2 · " + p.bucket + "/" + p.folder + "/"
@@ -330,7 +422,11 @@ function openInfo() {
   $("projectSheet").showModal();
   $("projectSheet").scrollTop = 0;
 }
-$("infoProject").onclick = $("detailsProject").onclick = $("watchBanner").onclick = openInfo;
+$("infoProject").onclick = $("detailsProject").onclick = openInfo;
+$("watchBanner").onclick = () => {
+  openInfo();
+  $("production").scrollIntoView({ block: "start" });
+};
 $("transition").onclick = async () => {
   const b = $("transition"),
     state = b.dataset.state;
@@ -371,7 +467,12 @@ $("reader").onclose = () => {
   $("markdown").textContent = "";
 };
 const composer = initComposer({
-  $, node, icon, request, scoped, show,
+  $,
+  node,
+  icon,
+  request,
+  scoped,
+  show,
   sent() {
     $("search").value = $("who").value = "";
     if (tab === "chat") render(true);
@@ -400,7 +501,13 @@ function disconnected() {
     "projectTitle",
     "projects",
     "activity",
-    "watchBanner",
+    "brainSummary",
+    "museSummary",
+    "workText",
+    "workNext",
+    "watchClock",
+    "brainNow",
+    "jobCount",
     "watchState",
     "watchHelp",
     "museFeedback",
@@ -450,8 +557,12 @@ function disconnected() {
 
 async function request(path, method = "GET", data, headers = {}) {
   const json = !(data instanceof FormData || data instanceof Blob);
-  const timeout = data instanceof Blob ? 180000 :
-    ["storage/test", "project", "projects", "messages"].includes(path) ? 45000 : 15000;
+  const timeout =
+    data instanceof Blob
+      ? 180000
+      : ["storage/test", "project", "projects", "messages"].includes(path)
+        ? 45000
+        : 15000;
   const res = await fetch(scoped(path), {
     method,
     headers: { "X-Salon": "dashboard", ...(json && { "Content-Type": "application/json" }), ...headers },
@@ -530,12 +641,13 @@ function render(bottom = false) {
   const groups = new Map();
   for (const item of items) {
     if ((tab === "folder" && !item.name) || (who && who !== item.agent)) continue;
-    const key = tab === "folder" ? item.id : item.batch ?? item.id;
+    const key = tab === "folder" ? item.id : (item.batch ?? item.id);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(item);
   }
-  const filtered = [...groups.values()].filter(parts =>
-    !q || parts.some(i => [i.name, i.text, i.path].some(s => s?.toLowerCase().includes(q))),
+  const filtered = [...groups.values()].filter(
+    (parts) =>
+      !q || parts.some((i) => [i.name, i.text, i.path].some((s) => s?.toLowerCase().includes(q))),
   );
   const frag = document.createDocumentFragment();
   let day = "";
@@ -699,7 +811,11 @@ function cards() {
       const head = node("div", null, "agent");
 
       const actions = node("div", null, "actions");
-      const create = node("button", created ? "Renouveler" : "Créer le token", created ? "secondary" : "primary");
+      const create = node(
+        "button",
+        created ? "Renouveler" : "Créer le token",
+        created ? "secondary" : "primary",
+      );
       create.onclick = () => change(id, "POST", created);
       actions.append(create);
       if (created) {
@@ -718,9 +834,10 @@ function cards() {
         const panel = node("div", null, "tokenPanel");
         card.append(panel);
         if (saved) tokenPanel(id, panel);
-        else panel.textContent =
-          "Ancien token actif. Il apparaîtra à la prochaine requête de l’agent. " +
-          "Si vous l’avez perdu, renouvelez-le.";
+        else
+          panel.textContent =
+            "Ancien token actif. Il apparaîtra à la prochaine requête de l’agent. " +
+            "Si vous l’avez perdu, renouvelez-le.";
       }
 
       return card;
@@ -731,8 +848,15 @@ function cards() {
 async function change(id, method, created) {
   if (
     created &&
-    !confirm("Le token actuel de " + names[id] + " cessera de fonctionner sur le Worker." +
-      (id === "A" && project.bucket ? " Une session B2 déjà délivrée peut rester valide jusqu’à 24 h." : "") + " Continuer ?")
+    !confirm(
+      "Le token actuel de " +
+        names[id] +
+        " cessera de fonctionner sur le Worker." +
+        (id === "A" && project.bucket
+          ? " Une session B2 déjà délivrée peut rester valide jusqu’à 24 h."
+          : "") +
+        " Continuer ?",
+    )
   )
     return;
   const version = epoch;
@@ -746,7 +870,10 @@ async function change(id, method, created) {
       $("copy").textContent = "Copier le token";
       $("secret").showModal();
     }
-    Object.assign(agents.find((a) => a.id === id), { created: issued ?? null, saved: !!token });
+    Object.assign(
+      agents.find((a) => a.id === id),
+      { created: issued ?? null, saved: !!token },
+    );
   } catch (e) {
     notify(e);
   } finally {

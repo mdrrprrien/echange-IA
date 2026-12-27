@@ -530,6 +530,60 @@ test("Veille persistante, file de production, travail en parallèle et arrêt pa
   assert.equal((await read("watch", b)).stop, false);
 });
 
+test("Seul l’admin arrête Muse et Cerveau peut avancer en parallèle puis attendre un fichier précis", async () => {
+  const cookie = await login();
+  const admin = (path, data) => call("/admin/" + path, { method: "POST", cookie, data });
+  const { id } = await (
+    await admin("projects", {
+      title: "Scène",
+      mode: "review",
+      folder: "scene",
+      objective: "Clip de 6 s",
+    })
+  ).json();
+  const suffix = "?project=" + id;
+  const issueFor = async (role) => (await (await admin("tokens/" + role + suffix, {})).json()).token;
+  const a = await issueFor("A"),
+    b = await issueFor("B");
+  const send = (token, path, data) => call("/api/" + path, { token, data, method: "POST" });
+  const read = async (token, path) => (await status(call("/api/" + path, { token }), 200)).json();
+  await status(call("/api/watch/stream", { token: a }), 403);
+  await status(send(a, "messages", { text: "/muse stop" }), 201);
+  assert.equal((await read(b, "watch")).stop, false);
+  const job = await (
+    await status(send(a, "jobs", { ref: "SC01", kind: "video", brief: "Générique" }), 201)
+  ).json();
+  const path = "jobs/" + job.id;
+  await status(send(b, path, { state: "running" }), 200);
+  await status(send(b, path + "/progress", { stage: "Encodage", percent: 100 }), 400);
+  await status(send(a, path + "/progress", { stage: "Encodage" }), 403);
+  await status(send(b, path + "/progress", { stage: "Encodage", percent: 75 }), 200);
+  const task = { task: "Monter les titres", next: "Vérifier le raccord" };
+  await status(send(a, "work", task), 200);
+  const context = await read(a, "context");
+  assert.equal(context.work.task, task.task);
+  assert.equal(context.jobs[0].percent, 75);
+  await status(call("/api/work", { token: b }), 403);
+  await status(send(b, "work", task), 403);
+  await status(send(a, "state", { state: "review" }), 409);
+  const wait = () => send(a, "work", { ...task, waitFor: [job.id] });
+  await status(wait(), 200);
+  await status(admin("messages" + suffix, { text: "/muse stop" }), 201);
+  assert.equal((await read(a, "work")).work.reason, "muse_stopped");
+  const stream = await status(call("/api/watch/stream", { token: b }), 200);
+  assert.equal(JSON.parse(await stream.text()).stop, true);
+  await status(send(b, path + "/progress", { stage: "Rendu" }), 409);
+  await status(wait(), 409);
+  await status(admin("messages" + suffix, { text: "/muse start" }), 201);
+  assert.equal((await read(b, "watch")).jobs[0].stage, "Encodage");
+  await status(wait(), 200);
+  await status(send(b, path, { state: "failed", detail: "Erreur de rendu" }), 200);
+  const work = (await read(a, "work")).work;
+  assert.deepEqual(work.waitFor, []);
+  assert.equal(work.reason, "failed");
+  await status(wait(), 409);
+});
+
 test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier configuré", async () => {
   const bindings = {
     ADMIN_USERNAME: username,

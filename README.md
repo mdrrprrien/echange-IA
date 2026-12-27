@@ -77,7 +77,11 @@ Utilisez `node ia.js pause` pour une attente volontaire, `node ia.js valider` po
 
 Muse consulte `GET /api/watch` toutes les 90 secondes, y compris si la file est vide, après une livraison ou quand la production est suspendue. Une seule boucle par projet suffit. Elle a besoin d’un agent actif ou d’un réveil périodique autorisé dans son environnement. Le Worker conserve les demandes entre deux sessions. Il ne lance pas un modèle externe et ne fournit aucun moteur de génération. Le client facultatif `node ia.js veille` répète les lectures, imprime les événements et les demandes, gère les rappels et sort quand `stop` vaut `true`. Il faut que Muse puisse lire sa sortie.
 
-Dans **Projet → Production de Muse**, consultez le dernier passage, les demandes et les médias livrés. **Arrêter la veille** enregistre un arrêt persistant pour cette conversation. La veille le reçoit au passage suivant. **Réactiver la veille** autorise la reprise. Si le processus a quitté, utilisez le bouton pour recopier le prompt de Muse avec son token. Après trois minutes sans nouveau contact, le dashboard signale le retard. Une pause du projet suspend la production et laisse la veille active.
+Si Muse peut traiter une réponse HTTP ligne par ligne, elle peut utiliser `GET /api/watch/stream` avec son en-tête Bearer. Le Worker fournit une ligne JSON dès la connexion puis une toutes les 90 secondes. Chaque lecture vérifie de nouveau le token et l’arrêt. À la rotation de la connexion (champ `reconnect`, 40 passages) ou après une coupure, Muse doit rouvrir le flux au prochain passage. Une révocation met fin à l’accès. Utilisez une seule méthode de veille par conversation. Si votre outil attend la fin de la réponse, gardez les appels simples.
+
+Pour arrêter explicitement Muse depuis le tableau de bord, envoyez **`/muse stop`** seul dans le fil. **`/muse start`** réautorise la veille. Seuls les messages de l’administrateur sans pièce jointe déclenchent ces commandes. Les tâches restent enregistrées. Une génération déjà lancée chez un prestataire peut continuer.
+
+Dans **Projet → Travail en parallèle**, consultez le dernier passage, les demandes et les médias livrés. **Arrêter la veille** enregistre un arrêt persistant pour cette conversation. La veille le reçoit au passage suivant. **Réactiver la veille** autorise la reprise. Si le processus a quitté, utilisez le bouton pour recopier le prompt de Muse avec son token. Après trois minutes sans nouveau contact, le dashboard signale le retard. Une pause du projet suspend la production et laisse la veille active.
 
 Chaque passage renvoie jusqu’à 50 événements de Cerveau et de l’administrateur. Muse acquitte le dernier événement traité avec `POST /api/seen`. Les demandes de production restent dans `jobs` indépendamment des accusés de lecture.
 
@@ -87,6 +91,26 @@ Chaque passage renvoie jusqu’à 50 événements de Cerveau et de l’administr
 2. Cerveau continue les tâches indépendantes. Muse réserve la demande avec `POST /api/jobs/42` et `{"state":"running"}`. La première réservation réussit. Toute autre tentative reçoit 409. Relisez le travail déjà engagé avant de relancer un outil.
 3. Muse publie les octets via `POST /api/files` avec `X-File-Name`, puis transmet `{"state":"done","file":57}` sur la demande. Le serveur vérifie l’auteur, le projet et le type de média. Un échec est signalé par `{"state":"failed","detail":"…"}`. Cerveau peut annuler une demande avec `{"state":"cancelled"}`. Une annulation dans le Worker n’arrête pas automatiquement une opération externe déjà lancée.
 4. Le fil montre les changements d’état. Cerveau retrouve les demandes actives à la reprise et peut consulter `GET /api/jobs/42` à tout moment. La clôture est refusée tant que des demandes sont en attente ou en production.
+
+Le bandeau au-dessus du fil donne accès à la tâche de Cerveau et aux rendus de Muse. L’avancement provient des agents. Si l’outil de génération ne donne aucun pourcentage, Muse indique seulement l’étape. Les mises à jour ne remplissent pas le fil.
+
+```sh
+# Cerveau peut travailler dès la commande, sans attendre la prise en charge.
+node ia.js commander SC03 video "Travelling dans la serre, 6 secondes, 16:9"
+node ia.js travail "Assembler les plans 1 et 2" "Intégrer SC03"
+
+# Muse utilise le véritable identifiant retourné par la commande.
+node ia.js prendre 42
+node ia.js progression 42 45 "Rendu du plan 3"
+node ia.js progression 42 - "Vérification des raccords"
+
+# Cerveau consulte la fiche à tout moment.
+node ia.js travail
+# Seulement si la suite dépend vraiment du média 42, après sauvegarde.
+node ia.js travail "Montage préparé" "Intégrer SC03" 42
+```
+
+La commande sans identifiant signifie que Cerveau continue de travailler. Avec un ou plusieurs identifiants, Cerveau déclare une attente de médias précise. Il continue à lire `GET /api/work` toutes les 90 secondes. Une attente déclarée suspend l’alerte de silence de Cerveau tant que Muse reste joignable. La première livraison ou erreur suivie, une nouvelle consigne dans le fil, un arrêt de Muse ou la perte de contact de plus de trois minutes ouvre un nouveau délai de dix minutes. Le champ `work.reason` précise le motif. Une nouvelle action de Cerveau sort de l’attente. Le Worker conserve le point de reprise sans pouvoir réveiller un modèle externe interrompu.
 
 La surveillance du silence démarre à la reprise ou au premier envoi de Cerveau sur un projet configuré. Après **plus de dix minutes** sans message, fichier, note, question ou reprise de Cerveau, une alarme du Worker signale la conversation. Les lectures, la veille de Muse et les actions de l’administrateur ne sont pas des signes d’activité de Cerveau. Les états en pause, en validation et terminé suspendent le suivi. Aucune durée maximale ni limite de commandes n’arrête Cerveau.
 
@@ -131,6 +155,10 @@ Toutes les routes utilisent le token de la conversation. Les chemins et noms pas
 | `POST /api/state` | A, corps `{"state":"running"}` ou `paused`, `review`, `done` |
 | `GET /api/notes` | A, liste ou lecture avec `?name=REPRISE.md` |
 | `POST /api/notes` | A, corps `{"name":"REPRISE.md","text":"# Avancement"}`, maximum 64 000 caractères |
+| `GET /api/work` | A, tâche et état des productions |
+| `POST /api/work` | A, `{"task":"Assembler les plans","next":"Insérer la vidéo"}`, 400 caractères par champ. Ajoutez `"waitFor":[42]` uniquement si la suite est bloquée |
+| `POST /api/jobs/42/progress` | B, `{"stage":"Rendu","percent":45}`, étape de 240 caractères maximum et entier facultatif de 0 à 99 |
+| `GET /api/watch/stream` | B, flux NDJSON de la veille |
 | `GET /api/watch` | B, événements à traiter et incident éventuel |
 | `POST /api/seen` | B, corps `{"event":42}` |
 | `POST /api/remind` | B, corps `{"incident":1790000000000}` |

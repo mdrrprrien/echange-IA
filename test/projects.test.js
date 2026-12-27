@@ -222,3 +222,37 @@ test("Un contact périmé de Muse est visible sans affecter l’état de Cerveau
   assert.equal(projects.get(2).last, null);
   assert.equal(alarm(), null);
 });
+
+test("Une attente explicite reste distincte du travail en parallèle et survit aux longues vidéos", async (t) => {
+  const { projects, db, alarm } = setup(t);
+  db.exec(
+    "INSERT INTO events(id,agent,time,text,project) VALUES (41,'A',123,'Vidéo',2),(42,'A',125,'Image',2); INSERT INTO jobs(id,project,ref,kind,state,updated) VALUES(41,2,'GEN1','video','running',123),(42,2,'GEN2','image','queued',125);",
+  );
+  const task = { task: "Montage", next: "Intégration" };
+  await projects.setWork(2, task);
+  assert.equal(alarm(), Date.now() + idle + 1);
+  await assert.rejects(projects.setWork(3, { ...task, waitFor: [41] }), (e) => e.status === 409);
+  await projects.setWork(2, { ...task, waitFor: [41] });
+  const last = projects.get(2).last;
+  for (let i = 0; i < 12; i++) {
+    t.mock.timers.tick(90000);
+    projects.watch(2, true);
+    projects.expire();
+    await projects.schedule();
+  }
+  assert.equal(projects.get(2).alert, null);
+  assert.equal(projects.get(2).last, last);
+  await projects.wake(2, "done", 42);
+  assert.deepEqual(projects.work(2).waitFor, [41]);
+  await projects.wake(2, "done", 41);
+  assert.equal(projects.work(2).reason, "done");
+  assert.equal(alarm(), Date.now() + idle + 1);
+  t.mock.timers.tick(idle + 1);
+  projects.expire();
+  assert.ok(projects.get(2).alert);
+  await projects.setWork(2, { ...task, waitFor: [42] });
+  t.mock.timers.tick(180001);
+  projects.expire();
+  assert.equal(projects.work(2).reason, "muse_late");
+  assert.deepEqual(projects.work(2).waitFor, []);
+});

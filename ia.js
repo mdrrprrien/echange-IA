@@ -10,7 +10,7 @@ async function main() {
   const { ECHANGE_URL, ECHANGE_TOKEN } = process.env;
   if (!cmd || cmd === "--help") {
     console.log(
-      'node ia.js moi | lire [après_id] | suivre [après_id] | dire "texte" | envoyer fichier | recevoir id destination | statut | demander "question" | choix "question" option1 option2 … | comparer "question" id1 id2 … | questions | reponse id | attendre id | projet | contexte | reprendre | pause | valider | terminer | notes | note nom.md | sauver fichier.md | missions | veille | vu id | relancer incident | productions [id] | commander ref image|video "brief" | prendre id | livrer id fichier_id | echec id "motif" | annuler id | dossier [curseur] | deposer fichier [chemin] | retirer chemin destination',
+      'node ia.js moi | lire [après_id] | suivre [après_id] | dire "texte" | envoyer fichier | recevoir id destination | statut | demander "question" | choix "question" option1 option2 … | comparer "question" id1 id2 … | questions | reponse id | attendre id | projet | contexte | reprendre | pause | valider | terminer | notes | note nom.md | sauver fichier.md | missions | veille | vu id | relancer incident | travail ["tâche" "suite" [id…]] | progression id pourcentage|- "étape" | productions [id] | commander ref image|video "brief" | prendre id | livrer id fichier_id | echec id "motif" | annuler id | dossier [curseur] | deposer fichier [chemin] | retirer chemin destination',
     );
     return;
   }
@@ -83,12 +83,27 @@ async function main() {
     });
     return print({ name, edited });
   }
+  if (cmd === "travail") {
+    if (!value) return print(await get("work"));
+    if (!target) throw Error("Indiquez la tâche en cours et la suite prévue.");
+    return print(await post("work", { task: value, next: target, waitFor: rest.map(Number) }));
+  }
+  if (cmd === "progression" && /^\d+$/.test(value) && target && rest.length)
+    return print(
+      await post("jobs/" + value + "/progress", {
+        stage: rest.join(" "),
+        percent: target === "-" ? null : Number(target),
+      }),
+    );
   if (cmd === "productions" && (!value || /^\d+$/.test(value)))
     return print(await get("jobs" + (value ? "/" + value : "")));
   if (cmd === "commander" && value && target && rest.length)
     return print(await post("jobs", { ref: value, kind: target, brief: rest.join(" ") }));
   const actions = new Map([
-    ["prendre", "running"], ["livrer", "done"], ["echec", "failed"], ["annuler", "cancelled"],
+    ["prendre", "running"],
+    ["livrer", "done"],
+    ["echec", "failed"],
+    ["annuler", "cancelled"],
   ]);
   if (actions.has(cmd) && /^\d+$/.test(value)) {
     const data = { state: actions.get(cmd) };
@@ -98,8 +113,12 @@ async function main() {
   }
   if (cmd === "missions" || cmd === "veille") {
     do {
+      const start = Date.now();
+      let interval = 90000;
       try {
         const data = await get("watch");
+        if (Number.isFinite(data.pollSeconds))
+          interval = Math.max(60000, Math.min(120000, data.pollSeconds * 1000));
         if (data.stop) return print(data);
         if (cmd === "veille" && data.reminder) {
           const { incident, message } = data.reminder;
@@ -113,7 +132,7 @@ async function main() {
         console.error("Veille interrompue, nouvel essai dans 90 secondes.", error.message);
       }
       if (cmd === "missions") return;
-      await sleep(90000);
+      await sleep(Math.max(1000, interval - (Date.now() - start)));
     } while (true);
   }
   if (cmd === "vu" && value) return print(await post("seen", { event: Number(value) }));
