@@ -490,6 +490,84 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
   });
 });
 
+test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des clés", async () => {
+  const host = "s3.eu-central-003.backblazeb2.com";
+  const config = {
+    bucket: "studio-prive", endpoint: host, keyId: "test-id", applicationKey: "test-secret",
+    folder: "studio", title: "Studio", mode: "auto", objective: "Produire un film",
+  };
+  let authCount = 0, signedCount = 0, lastKey;
+  const mock = async (request) => {
+    const url = new URL(request.url);
+    const auth = request.headers.get("Authorization");
+    const reply = (data) => new Response(JSON.stringify(data));
+    if (url.pathname.endsWith("/b2_authorize_account")) {
+      authCount++;
+      lastKey = atob(auth.slice(6));
+      if (!["test-id:test-secret", "test-new:test-replacement"].includes(lastKey))
+        return new Response("Non autorisé", { status: 401 });
+      return reply({
+        accountId: "account", authorizationToken: "temporary",
+        apiInfo: { storageApi: {
+          s3ApiUrl: "https://" + host,
+          apiUrl: "https://api001.backblazeb2.com",
+          allowed: {
+            namePrefix: "studio/",
+            buckets: [{ name: config.bucket, id: "only" }],
+            capabilities: ["listBuckets", "readFiles", "listFiles", "writeFiles"],
+          },
+        } },
+      });
+    }
+    if (url.pathname.endsWith("/b2_list_buckets"))
+      return reply({ buckets: [{ bucketId: "only", bucketType: "allPrivate" }] });
+    if (url.hostname === host) {
+      signedCount++;
+      assert.equal(request.method, "GET");
+      assert.match(auth, /^AWS4-HMAC-SHA256 Credential=test-(id|new)\/\d+\/eu-central-003\/s3\/aws4_request/);
+      if (url.searchParams.get("list-type") === "2") {
+        assert.equal(url.searchParams.get("prefix"), "studio/");
+        assert.equal(url.searchParams.get("max-keys"), "1");
+        return new Response("<ListBucketResult/>");
+      }
+      assert.equal(url.pathname, "/studio-prive/studio/images/%C3%A9t%C3%A9.png");
+      return new Response("image");
+    }
+    return new Response("Inattendu", { status: 400 });
+  };
+  await mf.setOptions(options({ ADMIN_USERNAME: username, ADMIN_PASSWORD: password }, mock));
+  const cookie = await login();
+  const post = (path, data) => call("/admin/" + path, { cookie, method: "POST", data });
+  const testConnection = (patch) => post("storage/test", { ...config, ...patch });
+  await status(call("/admin/storage/test", { method: "POST", data: config }), 401);
+  for (const endpoint of ["http://" + host, host + "/autre", host + ".example.org", "https://a@" + host])
+    await status(testConnection({ endpoint }), 400);
+  await status(testConnection({ applicationKey: "" }), 400);
+  assert.equal(authCount, 0);
+  await status(testConnection({ endpoint: "s3.us-west-004.backblazeb2.com" }), 409);
+  await status(testConnection({ folder: "autre" }), 409);
+  assert.equal(signedCount, 0);
+  const probe = await status(testConnection({ endpoint: "https://" + host + "/" }), 200);
+  assert.deepEqual(await probe.json(), { ok: true });
+  assert.equal(signedCount, 1);
+  const { id } = await (await status(post("projects", config), 201)).json();
+  const admin = await (await call("/admin/events?project=" + id, { cookie })).json();
+  assert.equal(admin.project.endpoint, "https://" + host);
+  assert.doesNotMatch(JSON.stringify(admin), /test-id|test-secret|credentials|applicationKey|keyId/);
+  const { token } = await (await post("tokens/A?project=" + id, {})).json();
+  const ctx = await (await call("/api/context", { token })).text();
+  assert.doesNotMatch(ctx, /studio-prive|backblazeb2|test-id|test-secret|credentials|applicationKey|keyId/);
+  const edit = (patch) => post("project?project=" + id, { ...config, ...patch });
+  await status(edit({ title: "Autre titre", keyId: "", applicationKey: "" }), 200);
+  await status(edit({ applicationKey: "incorrect" }), 409);
+  const read = () => call("/api/storage?path=images%2F%C3%A9t%C3%A9.png", { token });
+  assert.equal(await (await status(read(), 200)).text(), "image");
+  assert.equal(lastKey, "test-id:test-secret");
+  await status(edit({ keyId: "test-new", applicationKey: "test-replacement" }), 200);
+  await status(read(), 200);
+  assert.equal(lastKey, "test-new:test-replacement");
+});
+
 test("Seul le dashboard authentifié peut relire le token courant du bon rôle et projet", async () => {
   const cookie = await login();
   const a = await issue(cookie, "A");

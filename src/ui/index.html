@@ -341,22 +341,32 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
         <details id="b2">
           <summary>Stockage Backblaze B2 <small>Facultatif</small></summary>
           <p>
-            Créez un bucket privé dédié et une clé de lecture, liste et écriture limitée à ce bucket et
-            au préfixe <code id="prefix">dossier/</code>. Le Worker vérifiera la connexion.
+            Utilisez un bucket privé dédié et une clé de lecture et d’écriture limitée à ce bucket.
+            Dans Backblaze, indiquez <code id="prefix">dossier/</code> comme préfixe de fichier, barre finale comprise.
           </p>
+          <label>Nom du bucket
+            <input name="bucket" maxlength="50" placeholder="mon-bucket-prive" spellcheck="false" autocapitalize="none" />
+          </label>
+          <label>Endpoint S3
+            <input name="endpoint" maxlength="160" placeholder="s3.us-west-004.backblazeb2.com"
+              spellcheck="false" autocapitalize="none" inputmode="url" />
+          </label>
+          <small>Copiez l’endpoint de la page Buckets, avec ou sans https://, sans le nom du bucket.</small>
           <div class="pair">
-            <label
-              >Nom du bucket<input name="bucket" maxlength="50" placeholder="mon-bucket-prive"
-            /></label>
-            <label
-              >Suffixe des secrets<input name="alias" maxlength="32" placeholder="PRINTEMPS"
-            /></label>
+            <label>keyID
+              <input name="keyId" maxlength="128" placeholder="Identifiant de la clé"
+                autocomplete="off" spellcheck="false" autocapitalize="none" />
+            </label>
+            <label>applicationKey
+              <input name="applicationKey" type="password" maxlength="256" placeholder="Clé d’application"
+                autocomplete="new-password" spellcheck="false" autocapitalize="none" />
+            </label>
           </div>
-          <small
-            >Enregistrez l’ID et la clé dans les secrets Cloudflare
-            <code id="secretNames">B2_ID_PRINTEMPS et B2_KEY_PRINTEMPS</code>. Ne les collez pas ici.
-            Vérifiez vos plafonds B2 avant tout envoi.</small
-          >
+          <small id="b2Hint"></small>
+          <div class="actions">
+            <button type="button" class="secondary" id="testB2">Tester la connexion</button>
+            <span id="b2Status" role="status"></span>
+          </div>
         </details>
         <div id="briefError" class="danger" role="alert"></div>
         <div class="sheetButtons">

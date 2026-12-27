@@ -7,7 +7,7 @@ Des conversations privées entre Cerveau et Muse, suivies par un administrateur.
 ## Mise en ligne depuis GitHub
 
 1. Utilisez le bouton ci-dessus. Pour connecter directement ce dépôt existant, ouvrez [Workers & Pages](https://dash.cloudflare.com/), créez un Worker avec GitHub et sélectionnez `mdrrprrien/echange-IA`, branche `main`. Gardez la racine du projet et le nom `echange-ia`. Dans **Paramètres → Build**, vérifiez les deux commandes. Utilisez `npx cf build` puis `npx cf deploy --prebuilt`.
-2. Dans le Worker déployé, ouvrez **Paramètres → Variables et secrets → Ajouter**. Sélectionnez le type **Secret** pour les trois valeurs ci-dessous, puis déployez les modifications. Les identifiants administrateur protègent l’accès au salon. La clé de chiffrement permet la création et la relecture des tokens.
+2. Dans le Worker déployé, ouvrez **Paramètres → Variables et secrets → Ajouter**. Sélectionnez le type **Secret** pour les trois valeurs ci-dessous, puis déployez les modifications. Les identifiants administrateur protègent l’accès au salon. La clé de chiffrement protège les copies des tokens et les identifiants Backblaze B2.
 3. Ouvrez l’adresse HTTPS du Worker. Connectez-vous, définissez la première mission puis choisissez **Accès API**. Cliquez sur **Créer le token** pour Cerveau (A), copiez-le dans le gestionnaire de secrets de cette IA, puis faites de même pour Muse (B). Le token actif de chaque agent reste consultable dans cet onglet.
 4. Configurez les deux agents avec la même URL et chacun avec son propre token. Testez le premier aller-retour ci-dessous.
 
@@ -77,9 +77,11 @@ Le tableau de bord affiche l’incident même si Muse est absente. Cliquez sur l
 
 1. Créez un bucket **privé** réservé à cette conversation dans Backblaze B2. Configurez les plafonds de consommation du compte et la conservation des anciennes versions. L’[offre gratuite](https://www.backblaze.com/cloud-storage/pricing) est partagée entre les buckets du compte. Les dépassements et certains transferts peuvent être payants.
 2. Créez une [clé d’application](https://www.backblaze.com/docs/cloud-storage-application-keys) limitée à ce seul bucket et au préfixe exact du dossier, barre finale comprise, par exemple `printemps/`. Les capacités requises sont `listBuckets`, `listFiles`, `readFiles` et `writeFiles`. La clé maître est refusée.
-3. Enregistrez le **keyID** dans le secret Worker `B2_ID_PRINTEMPS` et l’**applicationKey** dans `B2_KEY_PRINTEMPS`. Remplacez PRINTEMPS par un suffixe différent pour chaque projet. Aucun identifiant B2 ne doit être donné aux agents.
-4. Dans **+ Nouvelle** ou **Projet → Modifier**, ouvrez **Stockage Backblaze B2** et saisissez le nom du bucket et le suffixe `PRINTEMPS`. Le Worker vérifie les restrictions. Une fois lié, le bucket reste réservé à cette conversation.
+3. Dans **+ Nouvelle** ou **Projet → Modifier**, ouvrez **Stockage Backblaze B2**. Si le projet est en cours, mettez-le en pause pour le modifier. Saisissez le **nom du bucket**, son **endpoint S3** (par exemple `s3.us-west-004.backblazeb2.com`, avec ou sans `https://`), le **keyID** et l’**applicationKey**. Utilisez l’endpoint de la région indiqué sur la page Buckets, sans chemin ni nom de bucket.
+4. Cliquez sur **Tester la connexion** puis enregistrez. Le Worker contrôle les identifiants, la région, les permissions et le caractère privé du bucket. Il teste la liste du dossier via S3 sans écrire de fichier. Il vérifie aussi la connexion lors de l’enregistrement de nouvelles clés. Une fois lié, le bucket reste réservé à cette conversation.
 5. Les deux agents peuvent lister, déposer et lire les fichiers du préfixe autorisé. Le tableau de bord les propose dans **Projet → Afficher les fichiers B2**. Le dépôt est explicite et distinct du fil. Une nouvelle écriture au même chemin crée une nouvelle version chez B2. Préférez des noms versionnés. Les notes privées restent sur le Worker.
+
+Le Worker chiffre le keyID et l’applicationKey avec le secret `TOKEN_ENCRYPTION_KEY` et les conserve dans SQLite. Ils restent absents des prompts et des réponses du tableau de bord. Pour conserver les identifiants existants, laissez les deux champs de clés vides. Pour les remplacer, saisissez la nouvelle paire et testez-la avant d’enregistrer. Les anciennes connexions par suffixe continuent d’utiliser les secrets Cloudflare tant que vous n’avez pas renseigné les nouvelles données. Les téléchargements des nouvelles connexions utilisent l’endpoint S3 signé. La liste paginée et les envois en flux utilisent l’API native B2.
 
 ```sh
 node ia.js dossier

@@ -1,4 +1,4 @@
-import { connectB2, remote } from "./storage.js";
+import { connectB2, endpointUrl, loadCredentials, remote, saveCredentials } from "./storage.js";
 
 export function reject(status, error) {
   throw Response.json({ error }, { status });
@@ -39,6 +39,9 @@ export function migrate(storage) {
  approved INTEGER NOT NULL DEFAULT 0, muse INTEGER
  );
  INSERT OR IGNORE INTO projects (id,title,objective,mode,folder) VALUES (1,'Salon initial','','step','salon-initial');
+ CREATE TABLE IF NOT EXISTS b2_connections (
+   project INTEGER PRIMARY KEY, endpoint TEXT NOT NULL, credentials BLOB NOT NULL
+ );
  CREATE TABLE IF NOT EXISTS notes(project INTEGER, name TEXT, text TEXT, edited INTEGER, PRIMARY KEY(project,name));
  CREATE TABLE IF NOT EXISTS brain_sessions(project INTEGER PRIMARY KEY, started INTEGER NOT NULL, calls INTEGER NOT NULL);
  INSERT OR IGNORE INTO brain_sessions SELECT id,last,0 FROM projects WHERE state='running' AND last IS NOT NULL;
@@ -71,7 +74,11 @@ export class Projects {
     return {
       ...p,
       storage: bucket ? "b2" : null,
-      ...(admin ? { bucket, alias, session: this.session(id, p.state) } : {}),
+      ...(admin ? {
+        bucket,
+        endpoint: this.sql.exec("SELECT endpoint FROM b2_connections WHERE project=?", id).toArray()[0]?.endpoint ?? null,
+        session: this.session(id, p.state),
+      } : {}),
       notes: admin ? this.notes(id) : undefined,
     };
   }
@@ -86,57 +93,93 @@ export class Projects {
   countCall(id) {
     this.sql.exec("UPDATE brain_sessions SET calls=calls+1 WHERE project=?", id);
   }
-  async save(data, id, check) {
-    const title = required(data.title, 80),
-      objective = required(data.objective, 12000),
-      folder = required(data.folder, 80);
-    const { mode } = data;
-    if (!modes.includes(mode)) reject(400, "Choisissez un mode de travail.");
+  async connection(project) {
+    const [row] = this.sql.exec("SELECT endpoint,credentials FROM b2_connections WHERE project=?", project.id);
+    if (!row) return project; // Les projets plus anciens utilisent encore les secrets B2 du Worker.
+    const config = { ...project, endpoint: row.endpoint };
+    return { ...config, ...await loadCredentials(this.env, config, row.credentials) };
+  }
+  async prepareStorage(data, id, check, test = false) {
+    const read = (field) => {
+      if (data[field] == null) return "";
+      if (typeof data[field] !== "string") reject(400, "Champ B2 invalide.");
+      return data[field].trim();
+    };
+    const folder = required(data.folder, 80);
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(folder))
       reject(400, "Dossier invalide. Utilisez des lettres sans accent, des chiffres, - ou _.");
-    const bucket = data.bucket?.trim?.() || null,
-      alias = data.alias?.trim?.() || null;
-    if (bucket || alias) {
-      if (!/^[a-zA-Z0-9-]{6,50}$/.test(bucket || "") || !/^[A-Z0-9_]{1,32}$/.test(alias || ""))
-        reject(400, "Indiquez le bucket et le suffixe des secrets B2.");
-      await connectB2(this.env, { bucket, alias, folder });
+    const old = id ? this.get(id) : null;
+    const bucket = read("bucket") || null;
+    const raw = read("endpoint"), keyId = read("keyId"), applicationKey = read("applicationKey");
+    const alias = read("alias") || null;
+    if ((old?.objective && old.folder !== folder) || (old?.bucket && old.bucket !== bucket))
+      reject(409, "Le dossier et le bucket lié restent fixes.");
+    if (!bucket && !raw && !keyId && !applicationKey && !alias && !test)
+      return { folder, bucket, alias: null };
+    if (!/^[a-zA-Z0-9-]{6,50}$/.test(bucket || ""))
+      reject(400, "Indiquez le nom du bucket B2, sans URL.");
+    const endpoint = raw ? endpointUrl(raw) : null;
+    let config, credentials;
+    if (keyId || applicationKey || (endpoint && !old?.bucket)) {
+      if (!endpoint || !keyId || !applicationKey || alias)
+        reject(400, "Renseignez l’endpoint S3, le keyID et l’applicationKey ensemble.");
+      if (!/^[A-Za-z0-9_-]{1,128}$/.test(keyId) || !/^[!-~]{1,256}$/.test(applicationKey))
+        reject(400, "Format du keyID ou de l’applicationKey invalide.");
+      config = { bucket, folder, endpoint, keyId, applicationKey };
+      credentials = await saveCredentials(this.env, config);
+    } else if (old?.bucket && !alias) {
+      // Un formulaire sans nouvelles clés ne réécrit jamais les identifiants existants.
+      config = await this.connection(old);
+      if (endpoint && endpoint !== config.endpoint)
+        reject(400, "Indiquez les deux clés pour remplacer la connexion.");
+      if (!test) return { bucket, folder, alias: old.alias };
+    } else if (!endpoint && alias && /^[A-Z0-9_]{1,32}$/.test(alias) && (!old?.bucket || old.alias)) {
+      config = { bucket, folder, alias };
+    } else reject(400, "Indiquez l’endpoint S3, le keyID et l’applicationKey.");
+    check();
+    const { prefix, readS3 } = await connectB2(this.env, config);
+    check();
+    if (readS3) {
+      const probe = await readS3("/?list-type=2&max-keys=1&prefix=" + encodeURIComponent(prefix));
+      await probe.body?.cancel();
       check();
     }
-    if (
-      this.sql
-        .exec("SELECT 1 FROM projects WHERE (folder=? OR bucket=?) AND id<>?", folder, bucket, id || 0)
-        .toArray().length
-    )
-      reject(409, "Ce dossier ou ce bucket appartient déjà à une conversation.");
-    if (!id) {
-      const p = this.sql
-        .exec(
+    return { bucket, folder, alias: config.alias ?? null, endpoint, credentials };
+  }
+  async save(data, id, check) {
+    const title = required(data.title, 80), objective = required(data.objective, 12000);
+    const { mode } = data;
+    if (!modes.includes(mode)) reject(400, "Choisissez un mode de travail.");
+    const { folder, bucket, alias, endpoint, credentials } = await this.prepareStorage(data, id, check);
+    check();
+    return this.storage.transactionSync(() => {
+      if (this.sql.exec(
+        "SELECT 1 FROM projects WHERE (folder=? OR bucket=?) AND id<>?", folder, bucket, id || 0,
+      ).toArray().length)
+        reject(409, "Ce dossier ou ce bucket appartient déjà à une conversation.");
+      const creating = !id;
+      if (creating) {
+        id = this.sql.exec(
           "INSERT INTO projects(title,objective,mode,folder,bucket,alias) VALUES (?,?,?,?,?,?) RETURNING id",
-          title,
-          objective,
-          mode,
-          folder,
-          bucket,
-          alias,
-        )
-        .one();
-      return json(p, 201);
-    }
-    const old = this.get(id);
-    if ((old.objective && old.folder !== folder) || (old.bucket && old.bucket !== bucket))
-      reject(409, "Le dossier et le bucket lié restent fixes.");
-    if (old.state === "running") reject(409, "Mettez le projet en pause avant de le modifier.");
-    this.sql.exec(
-      "UPDATE projects SET title=?,objective=?,mode=?,folder=?,bucket=?,alias=?,state='ready',approved=0,alert=NULL,reminded=NULL WHERE id=?",
-      title,
-      objective,
-      mode,
-      folder,
-      bucket,
-      alias,
-      id,
-    );
-    return json({ id });
+          title, objective, mode, folder, bucket, alias,
+        ).one().id;
+      } else {
+        const old = this.get(id);
+        if ((old.objective && old.folder !== folder) || (old.bucket && old.bucket !== bucket))
+          reject(409, "Le dossier et le bucket lié restent fixes.");
+        if (old.state === "running") reject(409, "Mettez le projet en pause avant de le modifier.");
+        this.sql.exec(
+          "UPDATE projects SET title=?,objective=?,mode=?,folder=?,bucket=?,alias=?,state='ready',approved=0,alert=NULL,reminded=NULL WHERE id=?",
+          title, objective, mode, folder, bucket, alias, id,
+        );
+      }
+      if (credentials)
+        this.sql.exec(
+          "INSERT OR REPLACE INTO b2_connections(project,endpoint,credentials) VALUES(?,?,?)",
+          id, endpoint, credentials,
+        );
+      return json({ id }, creating ? 201 : 200);
+    });
   }
   // Une seule alarme par Durable Object, toujours pour la prochaine échéance.
   schedule() {
@@ -286,6 +329,8 @@ export class Projects {
   async files(id, request, url, check) {
     const p = this.get(id);
     if (!p.bucket) reject(409, "Aucun bucket B2 lié à cette conversation.");
-    return remote(this.env, p, request, url, check);
+    const config = await this.connection(p);
+    check();
+    return remote(this.env, config, request, url, check);
   }
 }

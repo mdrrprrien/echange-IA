@@ -164,6 +164,13 @@ export class Salon extends DurableObject {
     }
     if (path === "/admin/notes" && method === "GET")
       return this.projects.note(id, url.searchParams.get("name"));
+    if (path === "/admin/storage/test" && method === "POST") {
+      const data = await parse(request);
+      requireSession();
+      await this.projects.prepareStorage(data, data.existing === true ? id : null, requireSession, true);
+      requireSession();
+      return json({ ok: true });
+    }
     if (path === "/admin/storage" && method === "GET")
       return this.projects.files(id, request, url, requireSession);
     if (path === "/admin/status" && method === "POST") {

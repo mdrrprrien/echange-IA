@@ -1419,6 +1419,17 @@ dialog .actions {
   display: inline;
   margin-left: 6px;
 }
+#b2 .actions {
+  margin-top: 14px;
+}
+#b2Status {
+  flex: 1 1 180px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+#b2Status:not(.danger) {
+  color: var(--green);
+}
 .sheetButtons {
   justify-content: flex-end;
   margin-top: 18px;

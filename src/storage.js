@@ -1,3 +1,6 @@
+import { AwsClient } from "aws4fetch";
+import { seal, unseal } from "./tokens.js";
+
 // Les agents ne voient ni les URL d’envoi B2, ni les clés, ni les jetons temporaires.
 function error(message, status = 400) {
   throw Response.json({ error: message }, { status });
@@ -39,6 +42,8 @@ async function send(address, opts) {
   }
   if (!response.ok) {
     response.body?.cancel().catch(() => {});
+    if (response.status === 401 && url.pathname.endsWith("/b2_authorize_account"))
+      error("Backblaze a refusé le keyID ou l’applicationKey. Vérifiez la paire et sa date d’expiration.", 409);
     if (response.status === 404) error("Objet B2 introuvable.", 404);
     error(
       "Backblaze B2 a refusé la requête (" +
@@ -49,17 +54,39 @@ async function send(address, opts) {
   }
   return response;
 }
-export async function connectB2(env, { bucket, alias, folder }) {
-  const key = env["B2_KEY_" + alias],
-    id = env["B2_ID_" + alias];
+// Seuls les endpoints régionaux Backblaze sont acceptés, sans bucket ni chemin.
+export function endpointUrl(value) {
+  const match = /^(?:https:\/\/)?(s3\.[a-z0-9-]+\.backblazeb2\.com)\/?$/i.exec(value.trim());
+  if (!match) error("Endpoint S3 attendu, par exemple s3.us-west-004.backblazeb2.com.");
+  return "https://" + match[1].toLowerCase();
+}
+
+export function credentialScope({ bucket, folder, endpoint }) {
+  return JSON.stringify([bucket, folder, endpoint]);
+}
+
+export async function saveCredentials(env, config) {
+  const { keyId, applicationKey } = config;
+  return seal(env, credentialScope(config), "B2", JSON.stringify({ keyId, applicationKey }));
+}
+
+export async function loadCredentials(env, config, stored) {
+  return JSON.parse(await unseal(env, credentialScope(config), "B2", stored));
+}
+
+export async function connectB2(env, { bucket, alias, folder, endpoint, keyId, applicationKey }) {
+  const key = alias ? env["B2_KEY_" + alias] : applicationKey;
+  const id = alias ? env["B2_ID_" + alias] : keyId;
   if (!key || !id)
-    error("Secrets B2_ID_" + alias + " et B2_KEY_" + alias + " requis dans le Worker.", 409);
+    error("Renseignez le keyID et l’applicationKey Backblaze du projet.", 409);
   const auth = await (
     await send("https://api.backblazeb2.com/b2api/v4/b2_authorize_account", {
       headers: { Authorization: "Basic " + btoa(id + ":" + key) },
     })
   ).json();
-  const { allowed, apiUrl, downloadUrl } = auth.apiInfo.storageApi;
+  const { allowed, apiUrl, downloadUrl, s3ApiUrl } = auth.apiInfo.storageApi;
+  if (endpoint && (!s3ApiUrl || endpointUrl(s3ApiUrl) !== endpoint))
+    error("L’endpoint S3 ne correspond pas à la région de cette clé Backblaze.", 409);
   const prefix = folder + "/";
   if (
     allowed.buckets?.length !== 1 ||
@@ -88,7 +115,18 @@ export async function connectB2(env, { bucket, alias, folder }) {
   const info = await call("list_buckets", { accountId: auth.accountId });
   if (!info.buckets.some((b) => b.bucketId === bucketId && b.bucketType === "allPrivate"))
     error("Un bucket B2 privé est obligatoire.", 409);
-  return { prefix, headers, call, downloadUrl };
+  // Aucune signature n’est envoyée avant le contrôle de l’hôte, du bucket et du préfixe.
+  const s3 = endpoint && new AwsClient({
+    service: "s3",
+    region: new URL(endpoint).hostname.split(".")[1],
+    accessKeyId: id,
+    secretAccessKey: key,
+  });
+  const readS3 = s3 && (async (suffix) => {
+    const signed = await s3.sign(endpoint + "/" + bucket + suffix);
+    return send(signed.url, { headers: signed.headers });
+  });
+  return { prefix, headers, call, downloadUrl, readS3 };
 }
 export async function remote(env, project, request, url, check) {
   const query = url.searchParams;
@@ -108,7 +146,7 @@ export async function remote(env, project, request, url, check) {
       error("Chemin, taille et empreinte SHA-1 requis.");
     if (size > 90 * 1024 * 1024) error("Limite B2 de 90 Mio par fichier.", 413);
   }
-  const { prefix, headers, call, downloadUrl } = await connectB2(env, project);
+  const { prefix, headers, call, downloadUrl, readS3 } = await connectB2(env, project);
   check();
   if (!path) {
     const data = await call("list_file_names", {
@@ -129,7 +167,9 @@ export async function remote(env, project, request, url, check) {
   }
   const name = encode(prefix + path);
   if (request.method === "GET") {
-    const file = await send(downloadUrl + "/file/" + project.bucket + "/" + name, { headers });
+    const file = readS3
+      ? await readS3("/" + name)
+      : await send(downloadUrl + "/file/" + project.bucket + "/" + name, { headers });
     check();
     return new Response(file.body, {
       headers: {

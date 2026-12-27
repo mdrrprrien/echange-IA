@@ -138,12 +138,40 @@ function updateProjects(result) {
 }
 const form = $("brief"),
   fields = form.elements;
+let b2Revision = 0;
 function b2Hint() {
+  ++b2Revision;
   $("prefix").textContent = (fields.folder.value.trim() || "dossier") + "/";
-  const suffix = fields.alias.value.toUpperCase().trim() || "PRINTEMPS";
-  $("secretNames").textContent = "B2_ID_" + suffix + " et B2_KEY_" + suffix;
+  $("b2Status").textContent = "";
+  $("testB2").disabled = false;
 }
-fields.folder.oninput = fields.alias.oninput = b2Hint;
+fields.folder.oninput = $("b2").oninput = b2Hint;
+function forgetB2() {
+  fields.keyId.value = fields.applicationKey.value = "";
+  b2Hint();
+}
+$("editor").onclose = forgetB2;
+$("testB2").onclick = async () => {
+  const revision = ++b2Revision;
+  const data = { existing: form.dataset.edit === "true" };
+  for (const k of ["folder", "bucket", "endpoint", "keyId", "applicationKey"])
+    data[k] = fields[k].value;
+  $("testB2").disabled = true;
+  $("b2Status").className = "";
+  $("b2Status").textContent = "Vérification en cours…";
+  $("briefError").textContent = "";
+  try {
+    await request("storage/test", "POST", data);
+    if (revision !== b2Revision) return;
+    $("b2Status").textContent = "Connexion vérifiée. Aucun fichier créé.";
+  } catch (e) {
+    if (revision !== b2Revision) return;
+    $("b2Status").className = "danger";
+    $("b2Status").textContent = e.message;
+  } finally {
+    if (revision === b2Revision) $("testB2").disabled = false;
+  }
+};
 function edit(existing) {
   $("projectSheet").close();
   form.reset();
@@ -151,11 +179,15 @@ function edit(existing) {
   $("briefError").textContent = "";
   $("editorTitle").textContent = existing ? "Objectif du projet" : "Nouvelle conversation";
   $("saveProject").textContent = existing ? "Enregistrer" : "Créer la conversation";
-  for (const k of ["title", "objective", "folder", "mode", "bucket", "alias"])
+  for (const k of ["title", "objective", "folder", "mode", "bucket", "endpoint"])
     fields[k].value = existing ? (project[k] ?? "") : "";
   fields.folder.readOnly = existing && !!project.objective;
   fields.bucket.readOnly = existing && !!project.bucket;
   $("b2").open = !!fields.bucket.value;
+  $("b2Hint").textContent = fields.bucket.readOnly
+    ? (project.endpoint ? "Clés enregistrées. " : "Connexion existante via les secrets Cloudflare. ") +
+      "Laissez les deux clés vides pour les conserver. Pour les remplacer, renseignez l’endpoint et les deux clés."
+    : "Les clés sont chiffrées à l’enregistrement et restent invisibles aux agents. Vérifiez vos plafonds B2.";
   b2Hint();
   $("editor").showModal();
   $("editor").scrollTop = 0;
@@ -166,11 +198,12 @@ form.onsubmit = async (e) => {
   e.preventDefault();
   const existing = form.dataset.edit === "true";
   const data = Object.fromEntries(new FormData(form));
-  data.alias = data.alias.toUpperCase();
+  if ([data.bucket, data.endpoint, data.keyId, data.applicationKey].some(Boolean)) $("b2").open = true;
   $("saveProject").disabled = true;
   $("briefError").textContent = "";
   try {
     const result = await request(existing ? "project" : "projects", "POST", data);
+    forgetB2();
     go(result.id, true);
   } catch (e) {
     $("briefError").textContent = e.message;
@@ -313,8 +346,8 @@ $("browse").onclick = () => browse();
 function disconnected() {
   for (const d of document.querySelectorAll("dialog[open]")) d.close();
   form.reset();
-  for (const field of ["title", "objective", "folder", "alias", "bucket"]) fields[field].value = "";
-  b2Hint();
+  for (const field of ["title", "objective", "folder", "endpoint", "bucket"]) fields[field].value = "";
+  forgetB2();
   $("briefError").textContent = "";
   project = null;
   projectKey = "";
@@ -377,7 +410,7 @@ async function request(path, method = "GET", data) {
     method,
     headers: { "X-Salon": "dashboard", "Content-Type": "application/json" },
     body: data ? JSON.stringify(data) : undefined,
-    signal: AbortSignal.timeout(15000),
+    signal: AbortSignal.timeout(["storage/test", "project", "projects"].includes(path) ? 45000 : 15000),
   });
   const result = await res.json();
   if (res.status === 401 && path !== "login") {
