@@ -309,3 +309,29 @@ test("Les productions antérieures à Twin restent chez Muse après mise à jour
   assert.equal(p.jobs[0].assignee, "B");
   assert.equal(p.jobs[0].state, "running");
 });
+
+test("Le partage migre les projets existants et conserve les données liées au dossier", (t) => {
+  const { db, storage, projects } = setup(t);
+  const oldSchema = db.prepare("SELECT sql FROM sqlite_master WHERE name='projects'").get().sql
+    .replace("bucket TEXT COLLATE NOCASE", "bucket TEXT UNIQUE COLLATE NOCASE");
+  db.exec(`
+    ALTER TABLE projects RENAME TO sample;
+    ${oldSchema};
+    INSERT INTO projects SELECT * FROM sample;
+    DROP TABLE sample;
+    UPDATE projects SET bucket='atelier', state='running', muse=51, twin=52, twinSeen=7,
+      twinStopped=1, approved=1, seen=3, last=48 WHERE id=2;
+    INSERT INTO b2_connections VALUES(2,'https://s3.test',x'0102');
+    INSERT INTO notes VALUES(2,'REPRISE.md','Poursuivre',123);
+  `);
+  const original = projects.get(2);
+  assert.throws(() => db.exec("UPDATE projects SET bucket='atelier' WHERE id=3"), /UNIQUE/);
+  migrate(storage);
+  db.exec("UPDATE projects SET bucket='atelier' WHERE id=3");
+  migrate(storage);
+  assert.deepEqual(projects.get(2), original);
+  assert.equal(projects.sharedBucket(2, "ATELIER"), true);
+  assert.equal(projects.checkpoint(2).text, "Poursuivre");
+  assert.equal(db.prepare("SELECT hex(credentials) AS data FROM b2_connections WHERE project=2").get().data, "0102");
+  assert.throws(() => db.exec("UPDATE projects SET folder='LUNE' WHERE id=3"), /UNIQUE/);
+});

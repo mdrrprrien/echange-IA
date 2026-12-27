@@ -198,9 +198,11 @@ $("testB2").onclick = async () => {
   $("b2Status").textContent = "Vérification en cours…";
   $("briefError").textContent = "";
   try {
-    await request("storage/test", "POST", data);
+    const result = await request("storage/test", "POST", data);
     if (revision !== b2Revision) return;
-    $("b2Status").textContent = "Connexion vérifiée. Aucun fichier créé.";
+    $("b2Status").textContent = result.shared
+      ? "Connexion vérifiée. Cette conversation utilisera le bucket partagé dans " + data.folder.trim() + "/"
+      : "Connexion vérifiée. Aucun fichier créé.";
   } catch (e) {
     if (revision !== b2Revision) return;
     $("b2Status").className = "danger";

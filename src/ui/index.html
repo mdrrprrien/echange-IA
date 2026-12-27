@@ -235,8 +235,9 @@
             <h2>Tokens et prompts</h2>
             <p>
               Copiez le prompt avec token dans les instructions privées de chaque agent. Le premier appel
-              HTTP suffit pour démarrer, sans installation ni dossier monté. Cerveau peut accéder à tout
-              le bucket autorisé par la clé. Muse et Twin peuvent échanger des médias dans le fil sans parcourir le stockage.
+              HTTP suffit pour démarrer, sans installation ni dossier monté. Sur un bucket partagé,
+              le Worker limite Cerveau au dossier du projet. Muse et Twin peuvent échanger des médias
+              dans le fil sans parcourir le stockage.
             </p>
             <div id="cards"></div>
             <h2>Prompts sans token</h2>
@@ -424,10 +425,10 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
         <details id="b2">
           <summary>Stockage Backblaze B2 <small>Facultatif</small></summary>
           <p>
-            Utilisez une clé de lecture et d’écriture dédiée à ce bucket privé. Vous pouvez laisser le
-            préfixe vide dans Backblaze. Cerveau reçoit les droits de la clé sur le bucket. Le dashboard
-            utilise <code id="prefix">dossier/</code> pour les documents du projet. Muse et Twin ne peuvent
-            consulter que les fichiers partagés dans le fil.
+            Vous pouvez réutiliser un bucket privé dans plusieurs conversations. Choisissez un dossier
+            racine différent pour chacune. La clé B2 doit permettre de lire et d’écrire dans
+            <code id="prefix">dossier/</code>. Sur un bucket partagé, le Worker limite chaque conversation
+            à son dossier. Une session B2 directe déjà délivrée peut rester valide jusqu’à 24 h.
           </p>
           <label
             >Nom du bucket

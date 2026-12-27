@@ -185,9 +185,9 @@ export async function remote(env, project, request, url, check, wholeBucket = fa
   }
   const { prefix: folder, headers, call, downloadUrl, readS3, access } = await connectB2(env, project);
   const prefix = wholeBucket ? "" : folder;
-  const scope = wholeBucket ? access.keyPrefix : prefix;
+  const scope = wholeBucket && !project.shared ? access.keyPrefix : folder;
   if ((path && !(prefix + path).startsWith(scope)) || (cursor && !(prefix + cursor).startsWith(scope)))
-    error("Ce chemin dépasse le préfixe autorisé par la clé B2.", 403);
+    error("Ce chemin dépasse le dossier autorisé sur B2.", 403);
   check();
   if (!path) {
     const data = await call("list_file_names", {

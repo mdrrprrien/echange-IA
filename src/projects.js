@@ -14,6 +14,17 @@ function required(s, max, label) {
   return s.trim();
 }
 
+const projectTable = `
+ CREATE TABLE IF NOT EXISTS projects (
+ id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, objective TEXT NOT NULL,
+ mode TEXT NOT NULL, folder TEXT NOT NULL UNIQUE COLLATE NOCASE,
+ bucket TEXT COLLATE NOCASE, alias TEXT, state TEXT NOT NULL DEFAULT 'ready',
+ last INTEGER, alert INTEGER, reminded INTEGER, seen INTEGER NOT NULL DEFAULT 0,
+ approved INTEGER NOT NULL DEFAULT 0, muse INTEGER,
+ twin INTEGER, twinSeen INTEGER NOT NULL DEFAULT 0, twinStopped INTEGER NOT NULL DEFAULT 0
+ );
+`;
+
 export function migrate(storage) {
   const sql = storage.sql;
   storage.transactionSync(() => {
@@ -44,13 +55,7 @@ export function migrate(storage) {
  CREATE INDEX IF NOT EXISTS project_questions ON questions(project,id);
  CREATE INDEX IF NOT EXISTS project_pending ON questions(project,agent,id) WHERE answered IS NULL;
  CREATE UNIQUE INDEX IF NOT EXISTS agent_token ON agents(hash);
- CREATE TABLE IF NOT EXISTS projects (
- id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, objective TEXT NOT NULL,
- mode TEXT NOT NULL, folder TEXT NOT NULL UNIQUE COLLATE NOCASE,
- bucket TEXT UNIQUE COLLATE NOCASE, alias TEXT, state TEXT NOT NULL DEFAULT 'ready',
- last INTEGER, alert INTEGER, reminded INTEGER, seen INTEGER NOT NULL DEFAULT 0,
- approved INTEGER NOT NULL DEFAULT 0, muse INTEGER
- );
+ ${projectTable}
  INSERT OR IGNORE INTO projects (id,title,objective,mode,folder) VALUES (1,'Salon initial','','step','salon-initial');
  CREATE TABLE IF NOT EXISTS b2_connections (
    project INTEGER PRIMARY KEY, endpoint TEXT NOT NULL, credentials BLOB NOT NULL
@@ -72,6 +77,22 @@ export function migrate(storage) {
             " INTEGER" +
             (name === "twin" ? "" : " NOT NULL DEFAULT 0"),
         );
+    // SQLite ne permet pas de retirer une contrainte UNIQUE de colonne en place.
+    // Conserver les identifiants référencés par les messages, tokens et clés chiffrées.
+    const schema = sql
+      .exec("SELECT sql FROM sqlite_master WHERE type='table' AND name='projects'")
+      .one();
+    if (/\bbucket\s+TEXT\s+UNIQUE\b/i.test(schema.sql)) {
+      const fields = `id,title,objective,mode,folder,bucket,alias,state,last,alert,reminded,seen,
+        approved,muse,twin,twinSeen,twinStopped`;
+      sql.exec(`
+        ALTER TABLE projects RENAME TO projects_before_sharing;
+        ${projectTable}
+        INSERT INTO projects (${fields}) SELECT ${fields} FROM projects_before_sharing;
+        DROP TABLE projects_before_sharing;
+      `);
+    }
+    sql.exec("CREATE INDEX IF NOT EXISTS projects_bucket ON projects(bucket)");
   });
 }
 
@@ -148,6 +169,12 @@ export class Projects {
     const config = { ...project, endpoint: row.endpoint };
     return { ...config, ...(await loadCredentials(this.env, config, row.credentials)) };
   }
+  checkFolder(id, folder) {
+    if (
+      this.sql.exec("SELECT 1 FROM projects WHERE folder=? AND id<>?", folder, id || 0).toArray().length
+    )
+      reject(409, "Ce dossier appartient déjà à une conversation. Choisissez un autre dossier racine.");
+  }
   async prepareStorage(data, id, check, test = false) {
     const read = (field) => {
       if (data[field] == null) return "";
@@ -157,6 +184,7 @@ export class Projects {
     const folder = required(data.folder, 80, "Dossier racine");
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(folder))
       reject(400, "Dossier invalide. Utilisez des lettres sans accent, des chiffres, - ou _.");
+    if (test) this.checkFolder(id, folder);
     const old = id ? this.get(id) : null;
     const bucket = read("bucket") || null;
     const raw = read("endpoint"),
@@ -205,12 +233,7 @@ export class Projects {
     const { folder, bucket, alias, endpoint, credentials } = await this.prepareStorage(data, id, check);
     check();
     return this.storage.transactionSync(() => {
-      if (
-        this.sql
-          .exec("SELECT 1 FROM projects WHERE (folder=? OR bucket=?) AND id<>?", folder, bucket, id || 0)
-          .toArray().length
-      )
-        reject(409, "Ce dossier ou ce bucket appartient déjà à une conversation.");
+      this.checkFolder(id, folder);
       const creating = !id;
       if (creating) {
         id = this.sql
@@ -519,6 +542,11 @@ export class Projects {
     this.sql.exec("UPDATE projects SET reminded=? WHERE id=?", Date.now(), id);
     return json({ sent: true, channel: "dashboard" });
   }
+  sharedBucket(id, bucket) {
+    return !!this.sql
+      .exec("SELECT 1 FROM projects WHERE bucket=? AND id<>? LIMIT 1", bucket, id)
+      .toArray().length;
+  }
   async brainAccess(id, check) {
     const p = this.get(id);
     if (!p.bucket) return null;
@@ -526,6 +554,16 @@ export class Projects {
     check();
     const { access } = await connectB2(this.env, config);
     check();
+    // Même la première conversation doit perdre l’accès global dès le partage.
+    if (this.sharedBucket(id, p.bucket)) {
+      return {
+        ...access,
+        shared: true,
+        keyPrefix: access.projectPrefix,
+        native: null,
+        capabilities: ["listFiles", "readFiles", "writeFiles"],
+      };
+    }
     return access;
   }
   async files(id, request, url, check, wholeBucket = false, preview = null) {
@@ -533,6 +571,14 @@ export class Projects {
     if (!p.bucket) reject(409, "Aucun bucket B2 lié à cette conversation.");
     const config = await this.connection(p);
     check();
-    return remote(this.env, config, request, url, check, wholeBucket, preview);
+    if (!wholeBucket) return remote(this.env, config, request, url, check, false, preview);
+    const shared = this.sharedBucket(id, p.bucket);
+    // Une seconde conversation peut être créée pendant une requête réseau.
+    const guard = () => {
+      check();
+      if (!shared && this.sharedBucket(id, p.bucket))
+        reject(409, "Le bucket vient d’être partagé. Réessayez depuis le dossier du projet.");
+    };
+    return remote(this.env, { ...config, shared }, request, url, guard, true, preview);
   }
 }

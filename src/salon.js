@@ -282,9 +282,12 @@ export class Salon extends DurableObject {
     if (path === "/admin/storage/test" && method === "POST") {
       const data = await parse(request);
       requireSession();
-      await this.projects.prepareStorage(data, data.existing === true ? id : null, requireSession, true);
+      const current = data.existing === true ? id : null;
+      const { bucket } = await this.projects.prepareStorage(data, current, requireSession, true);
       requireSession();
-      return json({ ok: true });
+      return json(
+        this.projects.sharedBucket(current ?? 0, bucket) ? { ok: true, shared: true } : { ok: true },
+      );
     }
     if (path === "/admin/messages" && method === "POST") {
       const parts = await adminMessage(request, !!this.projects.get(id).bucket);
@@ -503,6 +506,8 @@ export class Salon extends DurableObject {
         authenticate();
         return json({ agent, project: info(), watch });
       }
+      const state = await context();
+      authenticate();
       let bucket = null;
       try {
         bucket = await this.projects.brainAccess(id, authenticate);
@@ -513,7 +518,6 @@ export class Salon extends DurableObject {
           error: error instanceof Response ? (await error.json()).error : "Stockage indisponible.",
         };
       }
-      const state = await context();
       authenticate();
       return json({ agent, ...state, bucket });
     }

@@ -913,6 +913,39 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
   assert.equal(audio.path,undefined);
   assert.match(saved.name, /^archives\/twin\/[0-9a-f-]+\/prise.wav$/);
   assert.equal((await feed(twin)).at(-1).path,undefined);
+
+  // Le bucket déjà utilisé par Cerveau devient partagé avec un deuxième projet.
+  extra = [];
+  const create = folder => call("/admin/projects", { cookie, method: "POST", data: { ...data, folder } });
+  const { id: other } = await (await status(create("extra"), 201)).json();
+  const second = (await (await status(call("/admin/tokens/A?project=" + other, {
+    cookie, method: "POST",
+  }), 201)).json()).token;
+  const duplicate = await status(create("ARCHIVES"), 409);
+  assert.match((await duplicate.json()).error, /^Ce dossier appartient/);
+  for (const [key, project, prefix, own, foreign] of [
+    [token, id, "archives/", "archives/doc.txt", "extra/other.txt"],
+    [second, other, "extra/", "extra/other.txt", "archives/doc.txt"],
+  ]) {
+    const access = (await (await status(call("/api/start?role=A&project=" + project, {
+      method: "POST", token: key,
+    }), 200)).json()).bucket;
+    assert.equal(access.native, null);
+    assert.equal(access.keyPrefix, prefix);
+    assert.equal(access.shared, true);
+    const root = async query => call("/api/bucket" + query, { token: key });
+    const listing = await (await status(root(""), 200)).json();
+    assert.deepEqual(listing.items.map(item => item.path), [own]);
+    await status(root("?path=" + foreign), 403);
+    await status(root("?cursor=" + foreign), 403);
+    const send = path => call("/api/bucket?path=" + path, { token: key, method: "POST", body: "abc" });
+    await status(send(foreign), 403);
+    await status(send(own), 201);
+    assert.equal(saved.name, own);
+    const relative = await (await status(call("/api/storage", { token: key }), 200)).json();
+    assert.deepEqual(relative.items.map(item => item.path), [own.slice(prefix.length)]);
+  }
+  await status(call("/api/files/" + delivered.id, { token: second }), 404);
 });
 
 test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des clés", async () => {
@@ -951,7 +984,7 @@ test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des cl�
       assert.equal(request.method, "GET");
       assert.match(auth, /^AWS4-HMAC-SHA256 Credential=test-(id|new)\/\d+\/eu-central-003\/s3\/aws4_request/);
       if (url.searchParams.get("list-type") === "2") {
-        assert.equal(url.searchParams.get("prefix"), "studio/");
+        assert.ok(["studio/", "studio-b/"].includes(url.searchParams.get("prefix")));
         assert.equal(url.searchParams.get("max-keys"), "1");
         return new Response("<ListBucketResult/>");
       }
@@ -1027,6 +1060,24 @@ test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des cl�
   assert.equal(sound.headers.get("Content-Type"), "audio/wav");
   assert.equal(sound.headers.get("Content-Range"), "bytes 92-94/95");
   assert.equal(await sound.text(), "fin");
+
+  // Deux configurations chiffrées indépendantes pour un seul bucket.
+  const second = { ...config, title: "Studio B", folder: "studio-b" };
+  const conflict = await status(testConnection({ folder: "STUDIO" }), 409);
+  assert.match((await conflict.json()).error, /^Ce dossier appartient/);
+  const sharedTest = await status(testConnection(second), 200);
+  assert.equal((await sharedTest.json()).shared, true);
+  const added = await (await status(post("projects", second), 201)).json();
+  const other = (await (await post("tokens/A?project=" + added.id, {})).json()).token;
+  await status(post("project?project=" + added.id, { ...second, keyId: "", applicationKey: "" }), 200);
+  const otherStart = await status(call("/api/start?role=A", { token: other, method: "POST" }), 200);
+  assert.equal((await otherStart.json()).bucket.keyPrefix, "studio-b/");
+  assert.equal(lastKey, "test-id:test-secret");
+  assert.equal((await (await status(start(), 200)).json()).bucket.native, null);
+  assert.equal(lastKey, "test-new:test-replacement");
+  await status(call("/api/bucket?path=studio-b%2Fson.wav", { token }), 403);
+  await status(call("/api/bucket?path=studio%2Fson.wav", { token: other }), 403);
+  assert.equal(await (await status(read(), 200)).text(), "image");
 });
 
 test("Seul le dashboard authentifié peut relire le token courant du bon rôle et projet", async () => {
@@ -1094,6 +1145,8 @@ test("Un token de l’ancien salon devient consultable à sa prochaine utilisati
           const hash = await crypto.subtle.digest("SHA-256", await req.arrayBuffer());
           const sql = this.ctx.storage.sql;
           sql.exec("CREATE TABLE agents (id TEXT PRIMARY KEY, hash BLOB, created INTEGER)");
+          sql.exec("CREATE TABLE projects(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, objective TEXT NOT NULL, mode TEXT NOT NULL, folder TEXT NOT NULL UNIQUE COLLATE NOCASE, bucket TEXT UNIQUE COLLATE NOCASE, alias TEXT, state TEXT NOT NULL DEFAULT 'ready', last INTEGER, alert INTEGER, reminded INTEGER, seen INTEGER NOT NULL DEFAULT 0, approved INTEGER NOT NULL DEFAULT 0, muse INTEGER)");
+          sql.exec("INSERT INTO projects(id,title,objective,mode,folder,bucket,alias) VALUES(1,'Projet historique','Créer un film','auto','film','ancien-test','TEST')");
           sql.exec("INSERT INTO agents VALUES ('A', ?, 123)", hash);
           return new Response("OK");
         }
@@ -1115,6 +1168,9 @@ test("Un token de l’ancien salon devient consultable à sa prochaine utilisati
   const use = (value) => legacy.dispatchFetch(origin + "/api/me", {
     headers: { Authorization: "Bearer " + value },
   });
+  const history = await (await status(legacy.dispatchFetch(origin + "/admin/events", { headers }), 200)).json();
+  assert.equal(history.project.title, "Projet historique");
+  assert.equal(history.project.bucket, "ancien-test");
   await status(read(), 409);
   await status(use("ia_" + "0".repeat(64)), 401);
   await status(read(), 409);
