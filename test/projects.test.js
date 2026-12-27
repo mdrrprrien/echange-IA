@@ -16,7 +16,7 @@ function setup(t) {
     CREATE TABLE questions(id INTEGER PRIMARY KEY,agent TEXT,answered INTEGER);
     INSERT INTO questions VALUES (5,'A',NULL);
   `);
-  let alarm;
+  let alarm = null;
   const storage = {
     transactionSync: (fn) => fn(),
     setAlarm: (ms) => {
@@ -210,4 +210,15 @@ test("B2 impose le dossier du projet même avec une clé couvrant le bucket enti
   allowed.capabilities.push("writeFiles");
   allowed.buckets.push({ name: "autre", id: "bucket2" });
   await assert.rejects(connectB2(env, p), (e) => e.status === 409);
+});
+
+test("Un contact périmé de Muse est visible sans affecter l’état de Cerveau", async (t) => {
+  const { projects, alarm } = setup(t);
+  await projects.watch(2, true).json();
+  assert.equal(projects.info(2, true).watchLate, false);
+  t.mock.timers.tick(180001);
+  assert.equal(projects.info(2, true).watchLate, true);
+  assert.equal(projects.info(3, true).watchLate, false);
+  assert.equal(projects.get(2).last, null);
+  assert.equal(alarm(), null);
 });

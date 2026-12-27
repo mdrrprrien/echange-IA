@@ -11,7 +11,7 @@ function clean(value, max) {
     reject("Texte attendu, de 1 à " + max + " caractères.");
   return value.trim();
 }
-function mediaType(data) {
+export function mediaType(data) {
   const b = new Uint8Array(data);
   const has = (pos, ...bytes) => bytes.every((v, i) => b[pos + i] === v);
   if (b.length >= 33 && has(0, 137, 80, 78, 71, 13, 10, 26, 10) && has(12, 73, 72, 68, 82))

@@ -1,3 +1,4 @@
+import { Jobs } from "./jobs.js";
 import { connectB2, endpointUrl, loadCredentials, remote, saveCredentials } from "./storage.js";
 
 export function reject(status, error) {
@@ -15,6 +16,7 @@ function required(s, max, label) {
 export function migrate(storage) {
   const sql = storage.sql;
   storage.transactionSync(() => {
+    Jobs.migrate(sql);
     for (const table of ["events", "questions", "agents"]) {
       if (
         !sql
@@ -78,6 +80,9 @@ export class Projects {
     const { alias, bucket, ...p } = this.get(id);
     return {
       ...p,
+      watchStopped: new Jobs(this.sql, id).stopped(),
+      ...(admin ? { jobs: new Jobs(this.sql, id).list(),
+        watchLate: !!p.muse && Date.now() - p.muse > 180000 } : {}),
       storage: bucket ? "b2" : null,
       ...(admin ? {
         bucket,
@@ -234,6 +239,8 @@ export class Projects {
           !admin && state === "review" && p.state === "running" && p.mode === "review" && !approved;
         const finish = !admin && state === "done" && p.state === "running";
         if (!pause && !submit && !finish) reject(409, "Transition impossible.");
+        if (finish && this.sql.exec("SELECT 1 FROM jobs WHERE project=? AND state IN ('queued','running') LIMIT 1", id).toArray().length)
+          reject(409, "Attendez la livraison ou annulez les demandes Muse restantes.");
         if (finish && p.mode === "review" && !approved) reject(409, "Validation finale requise.");
       }
       this.sql.exec("DELETE FROM brain_sessions WHERE project=?", id);
@@ -293,10 +300,12 @@ export class Projects {
   watch(id, available) {
     this.expire();
     const p = this.get(id);
+    const jobs = new Jobs(this.sql, id);
+    if (jobs.stopped()) return json({ project: id, stop: true, items: [], jobs: [], more: false, reminder: null });
     this.sql.exec("UPDATE projects SET muse=? WHERE id=?", Date.now(), id);
     const items = this.sql
       .exec(
-        "SELECT id,agent,time,text,name,size,batch,path FROM events WHERE project=? AND agent IN ('A','admin') AND id>? ORDER BY id LIMIT 51",
+        "SELECT id,agent,time,text,name,size,batch FROM events WHERE project=? AND agent IN ('A','admin') AND id>? ORDER BY id LIMIT 51",
         id,
         p.seen,
       )
@@ -304,6 +313,10 @@ export class Projects {
     return json({
       project: id,
       state: p.state,
+      stop: false,
+      pollSeconds: 90,
+      mode: p.mode,
+      jobs: jobs.list().filter(job => ["queued", "running"].includes(job.state)),
       items: items.slice(0, 50),
       more: items.length > 50,
       reminder:
@@ -332,11 +345,20 @@ export class Projects {
     this.sql.exec("UPDATE projects SET reminded=? WHERE id=?", Date.now(), id);
     return json({ sent: true, channel: "dashboard" });
   }
-  async files(id, request, url, check) {
+  async brainAccess(id, check) {
+    const p = this.get(id);
+    if (!p.bucket) return null;
+    const config = await this.connection(p);
+    check();
+    const { access } = await connectB2(this.env, config);
+    check();
+    return access;
+  }
+  async files(id, request, url, check, wholeBucket = false) {
     const p = this.get(id);
     if (!p.bucket) reject(409, "Aucun bucket B2 lié à cette conversation.");
     const config = await this.connection(p);
     check();
-    return remote(this.env, config, request, url, check);
+    return remote(this.env, config, request, url, check, wholeBucket);
   }
 }

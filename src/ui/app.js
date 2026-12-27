@@ -137,6 +137,14 @@ function updateProjects(result) {
     : "Définir l’objectif et le mode de cette conversation →";
   $("alertAction").onclick = () =>
     warning ? (warning.id !== project.id ? go(warning.id) : openInfo()) : edit(true);
+  const count = project.jobs.filter(j => ["queued", "running"].includes(j.state)).length;
+  const banner = $("watchBanner");
+  banner.hidden = !project.watchStopped && !project.watchLate && !count;
+  banner.dataset.late = String(project.watchLate && !project.watchStopped);
+  banner.textContent = (project.watchStopped ? "Veille de Muse arrêtée" :
+    project.watchLate ? "Muse sans contact depuis plus de 3 min" :
+    project.muse ? "Muse en veille" : "En attente de Muse") +
+    (count ? " · " + count + (count > 1 ? " demandes actives" : " demande active") : "") + " →";
   if ($("projectSheet").open) showInfo();
 }
 const form = $("brief"),
@@ -214,8 +222,54 @@ form.onsubmit = async (e) => {
     $("saveProject").disabled = false;
   }
 };
+const jobStates = { queued: "En attente", running: "En production", done: "Livré", failed: "Échec", cancelled: "Annulé" };
+function production(p) {
+  $("watchState").textContent = p.watchStopped ? "Veille arrêtée" :
+    p.watchLate ? "Sans contact depuis plus de 3 min" :
+    p.muse ? "Dernier passage à " + new Date(p.muse).toLocaleTimeString("fr-FR") : "En attente du premier passage";
+  $("toggleWatch").textContent = p.watchStopped ? "Réactiver la veille" : "Arrêter la veille";
+  $("restartMuse").hidden = p.watchStopped || (p.muse && !p.watchLate);
+  $("watchHelp").textContent = p.watchStopped
+    ? "Les demandes sont conservées. Après réactivation, relancez Muse si sa session est terminée."
+    : "Muse vérifie les demandes toutes les 90 secondes quand son agent fonctionne. L’arrêt est transmis au prochain passage.";
+  const list = $("jobList");
+  const key = JSON.stringify(p.jobs);
+  if (list.dataset.key === key) return;
+  list.dataset.key = key;
+  list.replaceChildren();
+  if (!p.jobs.length) list.append(node("small", "Aucune demande de génération."));
+  for (const j of p.jobs) {
+    const row = node("details", null, "job");
+    const head = node("summary", null);
+    head.append(node("strong", j.ref), node("span", j.kind === "video" ? "Vidéo" : "Image"),
+      node("b", jobStates[j.state], j.state));
+    row.append(head, node("p", j.request), node("small", date(j.updated) + (j.detail ? " · " + j.detail : "")));
+    if (j.file) {
+      const file = node("a", "Ouvrir le fichier #" + j.file, "fileRow");
+      file.href = scoped("files/" + j.file);
+      file.append(icon("download"));
+      row.append(file);
+    }
+    list.append(row);
+  }
+}
+$("toggleWatch").onclick = async () => {
+  const button = $("toggleWatch");
+  button.disabled = true;
+  $("projectError").textContent = "";
+  try {
+    project = await request("muse", "POST", { stop: !project.watchStopped });
+    showInfo();
+    await sync();
+  } catch (e) {
+    $("projectError").textContent = e.message;
+  } finally {
+    button.disabled = false;
+  }
+};
 function showInfo() {
   const p = project;
+  production(p);
   $("projectTitle").textContent = p.title;
   $("projectState").textContent =
     labels[p.mode] + " · " + states[p.state] + (p.approved ? " · Version autorisée" : "");
@@ -270,12 +324,13 @@ function showInfo() {
   }
 }
 function openInfo() {
+  $("museFeedback").textContent = "";
   $("projectError").textContent = "";
   showInfo();
   $("projectSheet").showModal();
   $("projectSheet").scrollTop = 0;
 }
-$("infoProject").onclick = $("detailsProject").onclick = openInfo;
+$("infoProject").onclick = $("detailsProject").onclick = $("watchBanner").onclick = openInfo;
 $("transition").onclick = async () => {
   const b = $("transition"),
     state = b.dataset.state;
@@ -334,6 +389,7 @@ function disconnected() {
   project = null;
   projectKey = "";
   $("notebook").removeAttribute("data-key");
+  $("jobList").removeAttribute("data-key");
   for (const id of [
     "mission",
     "noteTitle",
@@ -344,6 +400,11 @@ function disconnected() {
     "projectTitle",
     "projects",
     "activity",
+    "watchBanner",
+    "watchState",
+    "watchHelp",
+    "museFeedback",
+    "jobList",
     "sessionInfo",
     "restartText",
     "restartFeedback",
@@ -523,8 +584,19 @@ function previewPrompt(id, token = null) {
   $("promptText").scrollTop = 0;
 }
 
-$("restartPrompt").onclick = () => copyInstructions("A");
-async function copyInstructions(id, token = null) {
+async function copyForRestart(id, feedback) {
+  const version = epoch;
+  try {
+    const { token } = await request("tokens/" + id);
+    if (version === epoch && !document.hidden && $("projectSheet").open)
+      await copyInstructions(id, token, feedback);
+  } catch (e) {
+    if (version === epoch) $(feedback).textContent = e.message + " Vérifiez Accès API.";
+  }
+}
+$("restartPrompt").onclick = () => copyForRestart("A", "restartFeedback");
+$("restartMuse").onclick = () => copyForRestart("B", "museFeedback");
+async function copyInstructions(id, token = null, feedback = "restartFeedback") {
   const version = epoch;
   const dialog = $("promptDialog");
   const inDialog = dialog.open;
@@ -533,7 +605,7 @@ async function copyInstructions(id, token = null) {
     if (version !== epoch) return;
     const message = "Prompt de " + names[id] + (token ? " copié avec token." : " copié.");
     if (inDialog) $("copyFeedback").textContent = message;
-    else if ($("projectSheet").open) $("restartFeedback").textContent = message;
+    else if ($("projectSheet").open) $(feedback).textContent = message;
     else notify({ message });
   } catch {
     if (version !== epoch || (inDialog && !dialog.open)) return;
@@ -564,7 +636,7 @@ $("promptDialog").onclose = () => {
   $("copyFeedback").textContent = "";
 };
 
-// Les valeurs en clair ne vivent que dans la vue Accès API, jamais dans le flux de synchronisation.
+// Les tokens ne transitent jamais dans le flux de synchronisation.
 function clearTokens() {
   $("cards").replaceChildren();
   $("secret").close();
@@ -647,7 +719,7 @@ function cards() {
         card.append(panel);
         if (saved) tokenPanel(id, panel);
         else panel.textContent =
-          "Ancien token actif. Il apparaîtra à la prochaine requête de l’agent (node ia.js moi). " +
+          "Ancien token actif. Il apparaîtra à la prochaine requête de l’agent. " +
           "Si vous l’avez perdu, renouvelez-le.";
       }
 
@@ -659,7 +731,8 @@ function cards() {
 async function change(id, method, created) {
   if (
     created &&
-    !confirm("Le token actuel de " + names[id] + " cessera immédiatement de fonctionner. Continuer ?")
+    !confirm("Le token actuel de " + names[id] + " cessera de fonctionner sur le Worker." +
+      (id === "A" && project.bucket ? " Une session B2 déjà délivrée peut rester valide jusqu’à 24 h." : "") + " Continuer ?")
   )
     return;
   const version = epoch;

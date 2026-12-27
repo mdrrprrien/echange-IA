@@ -1,15 +1,16 @@
 #!/usr/bin/env node
-import { createHash } from "node:crypto";
-import { basename, join } from "node:path";
-import { readFile, stat, writeFile, lstat, realpath } from "node:fs/promises";
-import { setTimeout as sleep } from "node:timers/promises";
-
+// Les imports dynamiques fonctionnent aussi quand le fichier téléchargé
+// est exécuté seul, hors d’un projet configuré en modules ES.
 async function main() {
+  const { createHash } = await import("node:crypto");
+  const { basename, join } = await import("node:path");
+  const { readFile, stat, writeFile, lstat, realpath } = await import("node:fs/promises");
+  const { setTimeout: sleep } = await import("node:timers/promises");
   const [cmd, value, target, ...rest] = process.argv.slice(2);
   const { ECHANGE_URL, ECHANGE_TOKEN } = process.env;
   if (!cmd || cmd === "--help") {
     console.log(
-      'node ia.js moi | lire [après_id] | suivre [après_id] | dire "texte" | envoyer fichier | recevoir id destination | statut | demander "question" | choix "question" option1 option2 … | comparer "question" id1 id2 … | questions | reponse id | attendre id | projet | contexte | reprendre | pause | valider | terminer | notes | note nom.md | sauver fichier.md | missions | veille | vu id | relancer incident | dossier [curseur] | deposer fichier [chemin] | retirer chemin destination',
+      'node ia.js moi | lire [après_id] | suivre [après_id] | dire "texte" | envoyer fichier | recevoir id destination | statut | demander "question" | choix "question" option1 option2 … | comparer "question" id1 id2 … | questions | reponse id | attendre id | projet | contexte | reprendre | pause | valider | terminer | notes | note nom.md | sauver fichier.md | missions | veille | vu id | relancer incident | productions [id] | commander ref image|video "brief" | prendre id | livrer id fichier_id | echec id "motif" | annuler id | dossier [curseur] | deposer fichier [chemin] | retirer chemin destination',
     );
     return;
   }
@@ -23,7 +24,7 @@ async function main() {
       body,
       headers: { ...headers, Authorization: "Bearer " + ECHANGE_TOKEN },
       redirect: "error",
-      signal: AbortSignal.timeout(path.startsWith("storage") ? 130000 : 30000),
+      signal: AbortSignal.timeout(/^(storage|files)/.test(path) ? 180000 : 30000),
     });
     if (!res.ok) {
       const details = await res.json().catch(() => ({}));
@@ -41,7 +42,7 @@ async function main() {
   async function localFile(path, output = false) {
     const project = await get("project");
     const root = await realpath(".");
-    if (project.objective && basename(root) !== project.folder)
+    if (project.objective && project.folder && basename(root) !== project.folder)
       throw Error("Lancez le client à la racine du dossier " + project.folder + ".");
     const parts = path.split("/");
     if (
@@ -82,10 +83,24 @@ async function main() {
     });
     return print({ name, edited });
   }
+  if (cmd === "productions" && (!value || /^\d+$/.test(value)))
+    return print(await get("jobs" + (value ? "/" + value : "")));
+  if (cmd === "commander" && value && target && rest.length)
+    return print(await post("jobs", { ref: value, kind: target, brief: rest.join(" ") }));
+  const actions = new Map([
+    ["prendre", "running"], ["livrer", "done"], ["echec", "failed"], ["annuler", "cancelled"],
+  ]);
+  if (actions.has(cmd) && /^\d+$/.test(value)) {
+    const data = { state: actions.get(cmd) };
+    if (cmd === "livrer") data.file = Number(target);
+    else if (target) data.detail = [target, ...rest].join(" ");
+    return print(await post("jobs/" + value, data));
+  }
   if (cmd === "missions" || cmd === "veille") {
     do {
       try {
         const data = await get("watch");
+        if (data.stop) return print(data);
         if (cmd === "veille" && data.reminder) {
           const { incident, message } = data.reminder;
           const sent = await post("remind", { incident });
@@ -150,7 +165,9 @@ async function main() {
   }
   if (cmd === "envoyer" && value) {
     const file = await localFile(value);
-    if ((await stat(file)).size > 1048576) throw Error("Maximum 1 Mio");
+    const size = (await stat(file)).size;
+    if (size > 1048576 && size > ((await get("project")).mediaMaxBytes || 1048576))
+      throw Error("Fichier trop grand pour le fil. Vérifiez le stockage lié.");
     return print(
       await (
         await call("files", await readFile(file), {

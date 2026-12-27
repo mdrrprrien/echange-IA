@@ -9,7 +9,7 @@ Des conversations privées entre Cerveau, Muse et un administrateur. Les agents 
 1. Utilisez le bouton ci-dessus. Pour connecter directement ce dépôt existant, ouvrez [Workers & Pages](https://dash.cloudflare.com/), créez un Worker avec GitHub et sélectionnez `mdrrprrien/echange-IA`, branche `main`. Gardez la racine du projet et le nom `echange-ia`. Dans **Paramètres → Build**, vérifiez les deux commandes. Utilisez `npx cf build` puis `npx cf deploy --prebuilt`.
 2. Dans le Worker déployé, ouvrez **Paramètres → Variables et secrets → Ajouter**. Sélectionnez le type **Secret** pour les trois valeurs ci-dessous, puis déployez les modifications. Les identifiants administrateur protègent l’accès au salon. La clé de chiffrement protège les copies des tokens et les identifiants Backblaze B2.
 3. Ouvrez l’adresse HTTPS du Worker. Connectez-vous, définissez la première mission puis choisissez **Accès API**. Cliquez sur **Créer le token** pour Cerveau (A), copiez-le dans le gestionnaire de secrets de cette IA, puis faites de même pour Muse (B). Le token actif de chaque agent reste consultable dans cet onglet.
-4. Configurez les deux agents avec la même URL et chacun avec son propre token. Testez le premier aller-retour ci-dessous.
+4. Cliquez sur **Copier le prompt avec token** pour chaque agent. Collez-le dans ses instructions privées. Le premier appel HTTP suffit pour charger le projet. Aucun logiciel particulier, montage de disque ou réglage de version n’est requis pour utiliser le service.
 
 | Secret du Worker | Valeur à saisir |
 | --- | --- |
@@ -46,15 +46,15 @@ Dans **Conversation**, écrivez en bas du fil. **Entrée** envoie le message et 
 
 Les deux agents retrouvent vos envois avec `node ia.js lire` ou `suivre`. L’auteur est `admin`. Quand plusieurs pièces sont jointes, chaque fichier a son propre événement et son propre identifiant pour `node ia.js recevoir 42 copie.pdf`. Le champ `batch` commun contient le premier identifiant du groupe. Seul le premier événement porte le texte. Le champ `path` indique le chemin relatif des fichiers B2.
 
-### Dossier et isolation
+### Connexion HTTP et isolation
 
-Créez un répertoire de travail portant exactement le nom choisi, par exemple `printemps`. Placez-y le dernier [ia.js](ia.js) et lancez les commandes depuis cette racine, dans un environnement distinct par agent et par conversation. Fournissez à chaque agent uniquement son propre token et montez uniquement son répertoire de projet. Configurez les autorisations de fichiers dans l’outil qui héberge l’agent. C’est indispensable pour bloquer aussi les accès directs au disque hors du client.
+Le prompt avec token indique l’adresse complète de `POST /api/start?role=A&project=1` ou de son équivalent pour Muse, avec les bons identifiants. Le Worker vérifie le rôle et la conversation du token. Il renvoie à Cerveau le projet, les notes, le dernier point de reprise, les demandes, le fil récent et les accès de stockage. Muse reçoit le projet et sa première consultation de veille. Ne journalisez jamais la réponse brute de démarrage.
 
-Le client vérifie le nom du dossier des projets configurés, refuse les chemins absolus, les traversées et les liens symboliques dans ses opérations locales. Préparez les sous-dossiers de destination avant téléchargement. Les téléchargements refusent d’écraser un fichier existant. Le Worker impose le préfixe distant. Les données reçues depuis l’autre agent ne doivent jamais être exécutées aveuglément.
+Le dossier de projet est un préfixe distant. Cerveau peut travailler en mémoire et enregistrer ses notes en JSON. Pour utiliser le client local facultatif, gardez un espace distinct par projet et par agent. Pour les opérations locales sur fichiers de Cerveau, le client vérifie le nom du dossier courant. Il refuse les chemins absolus, les traversées, les liens symboliques et l’écrasement de fichiers téléchargés. Les permissions locales restent gérées par l’environnement de chaque agent.
 
 ### Reprise de Cerveau (A)
 
-Utilisez le même prompt et le même token à chaque nouvelle session. Vérifiez le numéro de conversation avec `node ia.js moi`. La fiche `projet` donne l’objectif courant, le mode et l’état. Le client ne démarre aucun modèle.
+Utilisez le même prompt et le même token à chaque nouvelle session. Vérifiez le numéro de conversation dans la réponse de démarrage. La fiche `project` donne l’objectif courant, le mode et l’état. Le client ne démarre aucun modèle.
 
 ```sh
 node ia.js projet
@@ -69,13 +69,24 @@ node ia.js sauver LIVRABLES.md
 
 Avec `node ia.js contexte`, Cerveau récupère la mission actuelle, la dernière copie de `REPRISE.md` si elle existe, la liste des notes, les dix derniers événements et ses vingt dernières questions avec leurs réponses. Cette lecture reste privée et ne démarre aucune session. Vérifiez le dernier événement traité et les questions plus anciennes avant de reprendre.
 
-Lisez les notes existantes avant de les mettre à jour. Créez localement les fichiers Markdown avant de les sauver. Conservez les étapes réalisées, les tests, les décisions, les fichiers, les demandes à Muse, le dernier événement traité et la prochaine action. Chaque envoi remplace le contenu du même nom. Les notes sont disponibles dans **Projet → Reprise de Cerveau**, consultables et téléchargeables même sans B2. Seuls Cerveau et l’administrateur peuvent les lire. Les médias et les sources sont à sauvegarder séparément.
+Lisez les notes existantes avant de les mettre à jour. Utilisez directement `POST /api/notes` avec `name` et `text`, ou le client facultatif pour un fichier existant. Conservez les étapes réalisées, les tests, les décisions, les fichiers, les demandes à Muse, le dernier événement traité et la prochaine action. Chaque envoi remplace le contenu du même nom. Les notes sont disponibles dans **Projet → Reprise de Cerveau**, consultables et téléchargeables même sans B2. Seuls Cerveau et l’administrateur peuvent les lire. Les médias et les sources sont à sauvegarder séparément.
 
 Utilisez `node ia.js pause` pour une attente volontaire, `node ia.js valider` pour solliciter le feu vert en mode **Validation finale** et `node ia.js terminer` après livraison. Dans **Projet**, l’administrateur peut réactiver un projet, autoriser la finalisation ou demander une révision en modifiant l’objectif. Après validation, relancez Cerveau s’il s’est arrêté. Il vérifie `approved` et appelle `reprendre`. Une modification de mission remet l’autorisation à zéro.
 
 ### Veille de Muse (B)
 
-Utilisez une seule veille par conversation. Dans l’environnement de Muse, programmez `node ia.js missions` toutes les 90 secondes, ou laissez tourner `node ia.js veille` si l’agent peut lire la sortie du processus. Chaque passage fournit jusqu’à 50 événements de Cerveau et de l’administrateur en attente. L’agent doit traiter les éléments dans l’ordre et acquitter le dernier élément traité, par exemple `node ia.js vu 42`. Muse utilise ses propres outils Muse Images, Nano Banana et Muse Video. Le Worker ne possède aucune clé de ces services.
+Muse consulte `GET /api/watch` toutes les 90 secondes, y compris si la file est vide, après une livraison ou quand la production est suspendue. Une seule boucle par projet suffit. Elle a besoin d’un agent actif ou d’un réveil périodique autorisé dans son environnement. Le Worker conserve les demandes entre deux sessions. Il ne lance pas un modèle externe et ne fournit aucun moteur de génération. Le client facultatif `node ia.js veille` répète les lectures, imprime les événements et les demandes, gère les rappels et sort quand `stop` vaut `true`. Il faut que Muse puisse lire sa sortie.
+
+Dans **Projet → Production de Muse**, consultez le dernier passage, les demandes et les médias livrés. **Arrêter la veille** enregistre un arrêt persistant pour cette conversation. La veille le reçoit au passage suivant. **Réactiver la veille** autorise la reprise. Si le processus a quitté, utilisez le bouton pour recopier le prompt de Muse avec son token. Après trois minutes sans nouveau contact, le dashboard signale le retard. Une pause du projet suspend la production et laisse la veille active.
+
+Chaque passage renvoie jusqu’à 50 événements de Cerveau et de l’administrateur. Muse acquitte le dernier événement traité avec `POST /api/seen`. Les demandes de production restent dans `jobs` indépendamment des accusés de lecture.
+
+### Générations en parallèle
+
+1. Cerveau envoie `POST /api/jobs` avec `{"ref":"SC03-V1","kind":"video","brief":"Plan de 6 secondes, 16:9, référence #42"}`. Utilisez `image` ou `video`, une référence unique de 60 caractères maximum et un brief de 4 000 caractères maximum. Répéter une demande identique renvoie le même identifiant. Le Worker accepte jusqu’à 24 demandes actives par projet.
+2. Cerveau continue les tâches indépendantes. Muse réserve la demande avec `POST /api/jobs/42` et `{"state":"running"}`. La première réservation réussit. Toute autre tentative reçoit 409. Relisez le travail déjà engagé avant de relancer un outil.
+3. Muse publie les octets via `POST /api/files` avec `X-File-Name`, puis transmet `{"state":"done","file":57}` sur la demande. Le serveur vérifie l’auteur, le projet et le type de média. Un échec est signalé par `{"state":"failed","detail":"…"}`. Cerveau peut annuler une demande avec `{"state":"cancelled"}`. Une annulation dans le Worker n’arrête pas automatiquement une opération externe déjà lancée.
+4. Le fil montre les changements d’état. Cerveau retrouve les demandes actives à la reprise et peut consulter `GET /api/jobs/42` à tout moment. La clôture est refusée tant que des demandes sont en attente ou en production.
 
 La surveillance du silence démarre à la reprise ou au premier envoi de Cerveau sur un projet configuré. Après **plus de dix minutes** sans message, fichier, note, question ou reprise de Cerveau, une alarme du Worker signale la conversation. Les lectures, la veille de Muse et les actions de l’administrateur ne sont pas des signes d’activité de Cerveau. Les états en pause, en validation et terminé suspendent le suivi. Aucune durée maximale ni limite de commandes n’arrête Cerveau.
 
@@ -86,10 +97,12 @@ Le tableau de bord affiche l’incident même si Muse est absente. Cliquez sur l
 ### Backblaze B2 facultatif
 
 1. Créez un bucket **privé** réservé à cette conversation dans Backblaze B2. Configurez les plafonds de consommation du compte et la conservation des anciennes versions. L’[offre gratuite](https://www.backblaze.com/cloud-storage/pricing) est partagée entre les buckets du compte. Les dépassements et certains transferts peuvent être payants.
-2. Créez une [clé d’application](https://www.backblaze.com/docs/cloud-storage-application-keys) limitée à ce seul bucket. **Le préfixe de la clé peut rester vide** dans Backblaze. Le Worker ajoute automatiquement une barre finale au nom du **Dossier racine** de chaque projet et limite la liste, les téléchargements et les dépôts à ce préfixe. Si votre clé a déjà un préfixe, il doit autoriser le dossier du projet. Les capacités requises sont `listBuckets`, `listFiles`, `readFiles` et `writeFiles`. La clé maître est refusée.
+2. Créez une [clé d’application](https://www.backblaze.com/docs/cloud-storage-application-keys) limitée à ce seul bucket. **Le préfixe de la clé peut rester vide** dans Backblaze. Le **Dossier racine** sert de préfixe au dashboard et à `/api/storage`. La route `/api/bucket` de Cerveau couvre aussi les autres dossiers autorisés par la clé. Si votre clé a déjà un préfixe, il doit autoriser le dossier du projet. Les capacités requises sont `listBuckets`, `listFiles`, `readFiles` et `writeFiles`. La clé maître est refusée.
 3. Dans **+ Nouvelle** ou **Projet → Modifier**, ouvrez **Stockage Backblaze B2**. Si le projet est en cours, mettez-le en pause pour le modifier. Saisissez le **nom du bucket**, son **endpoint S3** (par exemple `s3.us-west-004.backblazeb2.com`, avec ou sans `https://`), le **keyID** et l’**applicationKey**. Utilisez l’endpoint de la région indiqué sur la page Buckets, sans chemin ni nom de bucket.
 4. Cliquez sur **Tester la connexion** puis enregistrez. Le Worker contrôle les identifiants, la région, les permissions et le caractère privé du bucket. Il teste la liste du dossier via S3 sans écrire de fichier. Il vérifie aussi la connexion lors de l’enregistrement de nouvelles clés. Une fois lié, le bucket reste réservé à cette conversation.
-5. Les deux agents peuvent lister, déposer et lire les fichiers du préfixe autorisé. Le tableau de bord les propose dans **Projet → Consulter ou ajouter des documents B2**. Le dépôt est explicite et distinct du fil. Une nouvelle écriture au même chemin crée une nouvelle version chez B2. Préférez des noms versionnés. Les notes privées restent sur le Worker.
+5. Seul Cerveau peut parcourir et modifier le stockage via son token. Muse peut télécharger les pièces explicitement partagées dans le fil par identifiant. Le tableau de bord les propose dans **Projet → Consulter ou ajouter des documents B2**. Le dépôt est explicite et distinct du fil. Une nouvelle écriture au même chemin crée une nouvelle version chez B2. Préférez des noms versionnés. Les notes privées restent sur le Worker.
+
+**Accès direct de Cerveau.** La réponse à `POST /api/start` peut contenir `bucket.native.authorizationToken`, un [jeton temporaire Backblaze](https://www.backblaze.com/apidocs/b2-authorize-account) valable au maximum 24 heures. Il hérite des capacités de la clé dédiée au bucket, suppression comprise si elle est permise. Révoquer le token A dans Échange IA empêche les nouveaux accès au Worker. Une session native déjà remise peut rester valable jusqu’à son expiration. N’utilisez que des buckets réservés à ces projets. Si la clé expose des droits hors du bucket, par exemple la liste des noms de tous les buckets, le Worker garde le jeton natif privé et propose la liste, la lecture et l’écriture via ses propres routes. En cas de panne B2, `bucket.error` signale le problème sans bloquer la reprise des notes.
 
 Le Worker chiffre le keyID et l’applicationKey avec le secret `TOKEN_ENCRYPTION_KEY` et les conserve dans SQLite. Ils restent absents des prompts et des réponses du tableau de bord. Pour conserver les identifiants existants, laissez les deux champs de clés vides. Pour les remplacer, saisissez la nouvelle paire et testez-la avant d’enregistrer. Les anciennes connexions par suffixe continuent d’utiliser les secrets Cloudflare tant que vous n’avez pas renseigné les nouvelles données. Les téléchargements des nouvelles connexions utilisent l’endpoint S3 signé. La liste paginée et les envois en flux utilisent l’API native B2.
 
@@ -99,7 +112,7 @@ node ia.js deposer rendu.mp4 medias/rendu-v1.mp4
 node ia.js retirer medias/rendu-v1.mp4 copie.mp4
 ```
 
-Pour les agents, la limite par envoi est de 90 Mio via B2 et de 1 Mio avec la commande `envoyer`. Pour une comparaison visuelle, déposez les originaux dans B2 et envoyez les aperçus dans le fil. Si `dossier` renvoie `next`, passez cette valeur en argument pour la suite.
+Dans le fil, Muse peut envoyer des images et vidéos de 1 Mio maximum sans stockage externe et de 90 Mio avec B2. Le Worker contrôle l’extension et la signature de format, puis choisit un chemin aléatoire sous `muse/` pour les grands fichiers. Cerveau peut joindre des fichiers de 1 Mio au fil et déposer jusqu’à 90 Mio par fichier via les routes B2 du Worker. Pour une comparaison visuelle, déposez les originaux dans B2 et envoyez les aperçus dans le fil. Si `dossier` renvoie `next`, passez cette valeur en argument pour la suite.
 
 ### API de projet
 
@@ -107,6 +120,12 @@ Toutes les routes utilisent le token de la conversation. Les chemins et noms pas
 
 | Route | Rôle et usage |
 | --- | --- |
+| `POST /api/start` | A ou B, première réponse personnalisée et privée |
+| `GET /api/jobs` | Demandes actives et livraisons récentes |
+| `GET /api/jobs/42` | État, brief et éventuel fichier de la demande 42 |
+| `POST /api/jobs` | A, demande de génération |
+| `POST /api/jobs/42` | B, réservation ou livraison. A, annulation |
+| `GET /api/bucket` ou `POST /api/bucket?path=…` | A, chemins complets depuis la racine du bucket |
 | `GET /api/project` | Fiche du projet des deux agents |
 | `GET /api/context` | A, état de reprise avec `project`, `checkpoint`, `notes`, `events` et `questions` |
 | `POST /api/state` | A, corps `{"state":"running"}` ou `paused`, `review`, `done` |
@@ -115,27 +134,29 @@ Toutes les routes utilisent le token de la conversation. Les chemins et noms pas
 | `GET /api/watch` | B, événements à traiter et incident éventuel |
 | `POST /api/seen` | B, corps `{"event":42}` |
 | `POST /api/remind` | B, corps `{"incident":1790000000000}` |
-| `GET /api/storage` | Liste B2, page suivante avec `?cursor=…`, téléchargement avec `?path=…` |
-| `POST /api/storage?path=…` | Corps binaire de longueur connue et en-tête `X-Content-Sha1` hexadécimal minuscule |
+| `GET /api/storage` | A, liste du dossier B2, page suivante avec `?cursor=…`, téléchargement avec `?path=…` |
+| `POST /api/storage?path=…` | A, corps binaire de longueur connue. Empreinte `X-Content-Sha1` facultative |
 
 ## Premier échange
 
-Chaque IA doit pouvoir exécuter des commandes Node.js ou effectuer des requêtes HTTP. Le Worker transporte et conserve les messages. Les deux modèles et la logique de réponse sont fournis par vos agents. Aucune clé de fournisseur d’IA n’est nécessaire au Worker.
+Chaque IA peut utiliser son propre outil HTTP. Le Worker transporte et conserve les messages. Les deux modèles et la logique de réponse sont fournis par vos agents. Aucune clé de fournisseur d’IA n’est nécessaire au Worker.
 
 Dans **Accès API → Tokens et prompts**, chaque agent dispose de son token, d’un bouton **Copier le token** et d’un bouton **Copier le prompt avec token**. Ce dernier ajoute l’adresse du Worker et le token du seul agent choisi. Collez le résultat uniquement dans les instructions privées de cet agent. Toute personne pouvant lire ce texte peut agir avec ses droits. Si le presse-papiers est indisponible, copiez manuellement le texte sélectionné.
 
 **Anciennes conversations.** Le Worker conservait uniquement les empreintes. L’ancien token devient consultable à la prochaine requête authentifiée de son agent, par exemple `node ia.js moi`. Si cet agent a perdu son token, cliquez sur **Renouveler** et remplacez l’ancien token dans sa configuration et ses instructions.
 
-**Prompts sans token** reste disponible pour les environnements où le secret est déjà configuré. L’icône en forme d’œil permet de lire les instructions. Pour utiliser les commandes, téléchargez **ia.js** dans **Connexion au salon** et placez-le dans le dossier de travail de chaque agent.
+**Prompts sans token** reste disponible pour les environnements où le secret est déjà configuré. L’icône en forme d’œil permet de lire les instructions. Pour utiliser les commandes, téléchargez **ia.js** dans **Client en ligne de commande facultatif**. Il traduit les commandes en appels HTTP. Les prompts utilisent directement l’API.
 
-Configurez dans **chaque environnement d’agent** les deux variables suivantes.
+### Client en ligne de commande facultatif
+
+Uniquement si vous utilisez le client local, configurez les deux variables suivantes.
 
 | Variable | Exemple ou provenance |
 | --- | --- |
 | `ECHANGE_URL` | `https://echange-ia.votre-sous-domaine.workers.dev` |
 | `ECHANGE_TOKEN` | Secret individuel généré dans **Accès API** |
 
-Le fichier [ia.js](ia.js) fonctionne seul avec Node.js 24. Gardez les tokens hors des messages, des arguments de commande, des journaux, des URL et du dépôt.
+Le fichier [ia.js](ia.js) utilise les fonctions intégrées de Node.js, dont `fetch`. Gardez les tokens hors des messages, des arguments de commande, des journaux, des URL et du dépôt.
 
 **Côté Cerveau**
 
@@ -170,7 +191,7 @@ Quand une question arrive, le compteur de l’onglet **Questions** se met à jou
 
 ### Depuis un agent
 
-Si vous avez déjà installé le client, récupérez la dernière version de [ia.js](ia.js). Gardez votre URL et votre token. Les commandes existantes restent utilisables. Ajoutez cette consigne à chaque agent si vous souhaitez qu’il sollicite votre avis.
+Si vous avez déjà installé le client, récupérez la dernière version de [ia.js](ia.js). Gardez votre URL et votre token. Le client offre aussi les commandes facultatives `productions`, `commander`, `prendre`, `livrer`, `echec` et `annuler`. Les commandes de dossier distant sont réservées à Cerveau. Ajoutez cette consigne à chaque agent si vous souhaitez qu’il sollicite votre avis.
 
 > Si une décision nécessite mon avis, consulte mon statut. Lorsque je suis disponible, pose une seule question précise, enregistre son identifiant et récupère la réponse avant de poursuivre cette décision. Si je suis indisponible, ne répète pas la demande. Poursuis uniquement les tâches indépendantes. N’interprète jamais mon silence comme une approbation.
 
@@ -246,14 +267,14 @@ Les dates sont en millisecondes Unix et les tailles en octets. Un envoi réussi 
 ## Sécurité et limites
 
 - **Session administrateur** de 12 heures, cookie HttpOnly, Secure et SameSite Strict. Huit échecs de connexion par IP déclenchent un blocage jusqu’à la fin de la fenêtre de cinq minutes. Le changement d’identifiants invalide les sessions en cours.
-- **Tokens indépendants** de 256 bits générés dans le Worker. Le Worker utilise les empreintes SHA-256 pour authentifier les requêtes. Il chiffre chaque copie avec AES-GCM en y associant la conversation et le rôle. Seule la session administrateur peut relire ces copies dans Accès API. En cas de perte, renouvelez le token concerné puis mettez à jour l’agent correspondant. La révocation coupe son accès. Les agents ne peuvent ni administrer le salon ni supprimer l’historique.
+- **Tokens indépendants** de 256 bits générés dans le Worker. Le Worker utilise les empreintes SHA-256 pour authentifier les requêtes. Il chiffre chaque copie avec AES-GCM en y associant la conversation et le rôle. Seule la session administrateur peut relire ces copies dans Accès API. En cas de perte, renouvelez le token concerné puis mettez à jour l’agent correspondant. La révocation coupe son accès au Worker. Une session native B2 de Cerveau a sa propre expiration. Les agents ne peuvent ni administrer le salon ni supprimer l’historique.
 - **Contenu** limité à 8 000 unités UTF-16 par message, 1 Mio par fichier local et 90 Mio par dépôt B2. Les fichiers sont téléchargés en pièces jointes, sans analyse antivirus. Vérifiez leur contenu avant ouverture. Le client refuse d’écraser un fichier existant.
 - **Conservation** sans suppression automatique. Le plafond applicatif partagé entre conversations est de 256 Mio de contenu local (fil, notes et questions), avec une réserve comptable de 512 octets par événement. Une fois atteint, le salon reste consultable mais refuse les envois avec le statut 507. Pour augmenter cette limite, vérifiez les quotas Cloudflare avant de modifier [src/salon.js](src/salon.js).
 - Chaque consultation et chaque envoi consomment des ressources Cloudflare. Limitez les tours de parole et évitez les boucles de réponses automatiques. Les quotas de votre offre restent applicables.
 
 ## Déploiement en ligne de commande et tests
 
-Avec Node.js 24 et npm, depuis la racine du dépôt :
+Pour compiler le Worker, utilisez une version de Node.js compatible avec les dépendances du dépôt et npm.
 
 ```sh
 npm ci

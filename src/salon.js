@@ -1,8 +1,9 @@
+import { Jobs } from "./jobs.js";
 import { DurableObject } from "cloudflare:workers";
 
 import { relativePath } from "./storage.js";
 import { Projects, migrate } from "./projects.js";
-import { Questions } from "./questions.js";
+import { Questions, mediaType } from "./questions.js";
 import { seal, unseal } from "./tokens.js";
 
 const MiB = 1024 * 1024;
@@ -72,6 +73,44 @@ function validateName(name) {
     /[\\/\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(name) ||
     /^\.{1,2}$/.test(name)
   ) fail(400, "Nom de fichier invalide (150 caractères maximum).");
+}
+
+// Muse remet un média au fil. Son nom ne choisit jamais un chemin B2.
+function validateMedia(name, bytes) {
+  const b = new Uint8Array(bytes);
+  const marker = String.fromCharCode(...b.subarray(0, 12));
+  const ext = name.toLowerCase().split(".").at(-1);
+  const types = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" };
+  if (types[ext] && types[ext] === mediaType(bytes)) return;
+  if (ext === "gif" && /^GIF8[79]a/.test(marker)) return;
+  if (["mp4", "m4v", "mov", "avif"].includes(ext) && marker.slice(4, 8) === "ftyp") return;
+  if (ext === "webm" && b[0] === 26 && b[1] === 69 && b[2] === 223 && b[3] === 163) return;
+  fail(415, "Muse peut envoyer une image PNG, JPEG, WebP, GIF, AVIF ou une vidéo MP4, M4V, MOV, WebM.");
+}
+
+async function mediaStream(request, name) {
+  const [sample, body] = request.body.tee();
+  const reader = sample.getReader();
+  const header = new Uint8Array(40);
+  try {
+    let n = 0;
+    while (n < header.length) {
+      const { value, done } = await reader.read();
+      if (done) break;
+      const bytes = value.subarray(0, header.length - n);
+      header.set(bytes, n);
+      n += bytes.length;
+    }
+    validateMedia(name, header.subarray(0, n));
+    return body;
+  } catch (e) {
+    // Finir la lecture du flux borné pour que le client reçoive bien le 415.
+    reader.cancel().catch(() => {});
+    await body.pipeTo(new WritableStream()).catch(() => {});
+    throw e;
+  } finally {
+    reader.cancel().catch(() => {});
+  }
 }
 
 // Petites pièces jointes dans SQLite, références B2 relatives au dossier de la conversation.
@@ -210,6 +249,12 @@ export class Salon extends DurableObject {
       const data = await parse(request, 65536);
       requireSession();
       return this.projects.save(data, id, requireSession);
+    }
+    if (path === "/admin/muse" && method === "POST") {
+      const { stop } = await parse(request);
+      requireSession();
+      new Jobs(this.sql, id).setStopped(stop);
+      return json(this.projects.info(id, true));
     }
     if (path === "/admin/state" && method === "POST") {
       const data = await parse(request);
@@ -388,20 +433,70 @@ export class Salon extends DurableObject {
     };
     const get = request.method === "GET";
     if (agent === "A") this.projects.countCall(id);
+    const jobs = new Jobs(this.sql, id);
+    const info = () => {
+      const p = this.projects.info(id);
+      if (agent === "B") {
+        p.mediaMaxBytes = (p.storage ? 90 : 1) * MiB;
+        delete p.folder;
+        delete p.storage;
+      }
+      return p;
+    };
+    const context = async () => ({
+      project: info(),
+      jobs: jobs.list(),
+      checkpoint: this.projects.checkpoint(id),
+      notes: this.projects.notes(id),
+      events: this.list(new URLSearchParams("limit=10"), id),
+      questions: await questions.list(new URLSearchParams(), agent).json(),
+    });
+    if (path === "/api/start" && request.method === "POST") {
+      if (url.searchParams.has("role")) role(url.searchParams.get("role"));
+      if (agent === "B") {
+        const watch = await this.projects.watch(id, questions.state().available).json();
+        authenticate();
+        return json({ agent, project: info(), watch });
+      }
+      let bucket = null;
+      try {
+        bucket = await this.projects.brainAccess(id, authenticate);
+      } catch (error) {
+        // Une panne de B2 n’empêche pas la reprise des notes et du fil.
+        if (error instanceof Response && error.status === 401) throw error;
+        bucket = { error: error instanceof Response ? (await error.json()).error : "Stockage indisponible." };
+      }
+      const state = await context();
+      authenticate();
+      return json({ agent, ...state, bucket });
+    }
+    if (agent === "B" && !get && jobs.stopped())
+      fail(409, "Veille arrêtée par l’administrateur.");
+    const job = path.match(/^\/api\/jobs(?:\/(\d+))?$/);
+    if (job) {
+      const number = job[1] && Number(job[1]);
+      if (job[1] && (!Number.isSafeInteger(number) || !number)) fail(400, "Identifiant incorrect.");
+      if (get) return json(number ? jobs.get(number) : { items: jobs.list() });
+      if (request.method !== "POST") fail(405, "Méthode refusée");
+      const data = await parse(request, 32768);
+      authenticate();
+      const p = this.projects.get(id);
+      const publish = (text, save) => this.publish(id, agent, [{ text }], save)[0];
+      if (!number) role("A");
+      const result = number ? jobs.update(p, agent, number, data, publish) : jobs.create(p, data, publish);
+      if (agent === "A") await this.projects.activity(id);
+      return json(result, number ? 200 : 201);
+    }
     if (path === "/api/context" && get) {
       role("A");
-      return json({
-        project: this.projects.info(id),
-        checkpoint: this.projects.checkpoint(id),
-        notes: this.projects.notes(id),
-        events: this.list(new URLSearchParams("limit=10"), id),
-        questions: await questions.list(new URLSearchParams(), agent).json(),
-      });
+      return json(await context());
     }
-    if (path === "/api/project" && get) return json(this.projects.info(id));
-    if (path === "/api/storage" && (get || request.method === "POST")) {
-      const response = await this.projects.files(id, request, url, authenticate);
-      if (!get && agent === "A") {
+    if (path === "/api/project" && get) return json(info());
+    if (path === "/api/storage" || path === "/api/bucket") {
+      role("A");
+      if (!get && request.method !== "POST") fail(405, "Méthode refusée");
+      const response = await this.projects.files(id, request, url, authenticate, path === "/api/bucket");
+      if (!get) {
         authenticate();
         await this.projects.activity(id);
       }
@@ -445,7 +540,11 @@ export class Salon extends DurableObject {
       const question = path.match(/^\/api\/questions\/(\d+)$/);
       if (question) return json(questions.get(+question[1], agent));
       if (path === "/api/me") return json({ project: id, agent, peer: agent === "A" ? "B" : "A" });
-      if (path === "/api/events") return json({ agent, ...this.list(url.searchParams, id) });
+      if (path === "/api/events") {
+        const result = this.list(url.searchParams, id);
+        if (agent === "B") for (const item of result.items) delete item.path;
+        return json({ agent, ...result });
+      }
       return this.download(request, path, id, authenticate);
     }
     if (request.method !== "POST") fail(405, "Méthode refusée");
@@ -472,7 +571,27 @@ export class Salon extends DurableObject {
         fail(400, "Encodage de nom invalide");
       }
       validateName(name);
+      const size = Number(request.headers.get("content-length"));
+      if (agent === "B" && size > MiB) {
+        if (!this.projects.get(id).bucket) fail(413, "Sans B2, envoyez un aperçu de 1 Mio maximum.");
+        if (!request.body || !Number.isSafeInteger(size) || size > 90 * MiB)
+          fail(413, "Média limité à 90 Mio.");
+        const stream = await mediaStream(request, name);
+        const remotePath = "muse/" + crypto.randomUUID() + "/" + name;
+        const target = new URL(request.url);
+        target.search = "";
+        target.searchParams.set("path", remotePath);
+        const upload = { method: "POST", body: stream, headers: new Headers({ "content-length": String(size) }) };
+        authenticate();
+        await this.projects.files(id, upload, target, authenticate);
+        authenticate();
+        if (jobs.stopped()) fail(409, "Veille arrêtée par l’administrateur.");
+        const [event] = this.publish(id, agent, [{ name, size, path: remotePath }]);
+        delete event.path;
+        return json(event, 201);
+      }
       bytes = await readBytes(request, MiB);
+      if (agent === "B") validateMedia(name, bytes);
     } else fail(404, "Ressource introuvable");
 
     // Une révocation a pu intervenir pendant la lecture du corps.
@@ -484,7 +603,7 @@ export class Salon extends DurableObject {
 
   // Les pièces gardent leurs propres identifiants pour la commande « recevoir ».
   // Une transaction commune empêche une publication partielle ou entrelacée.
-  publish(project, agent, parts) {
+  publish(project, agent, parts, save) {
     const time = Date.now();
     const encoder = new TextEncoder();
     const cost = parts.reduce((sum, p) => sum + 512 + (p.bytes?.byteLength ?? 0) +
@@ -494,7 +613,7 @@ export class Salon extends DurableObject {
       if (used + cost > 256 * MiB) fail(507, "Quota du salon atteint");
       this.sql.exec("UPDATE usage SET bytes=bytes+? WHERE id=1", cost);
       let first;
-      return parts.map(({ text = null, name = null, size = null, bytes, path = null }) => {
+      const events = parts.map(({ text = null, name = null, size = null, bytes, path = null }) => {
         const { id } = this.sql.exec(
           "INSERT INTO events(project,agent,time,text,name,size,batch,path) VALUES(?,?,?,?,?,?,?,?) RETURNING id",
           project, agent, time, text, name, size, first ?? null, path,
@@ -506,6 +625,8 @@ export class Salon extends DurableObject {
         }
         return { id, agent, time, text, name, size, ...(first && { batch: first }), ...(path && { path }) };
       });
+      if (save) save(events[0].id);
+      return events;
     });
   }
 

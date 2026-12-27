@@ -1691,3 +1691,56 @@ dialog .actions {
 @media (max-height: 580px) {
   #dash { min-height: 540px; }
 }
+
+#clientHelp {
+  border-top: 1px solid var(--faint);
+  padding-block: 18px;
+  margin-top: 18px;
+}
+#clientHelp summary, .job summary {
+  cursor: pointer;
+  font-weight: 650;
+}
+#watchBanner {
+  padding: 8px 12px;
+  font-size: 14px;
+  background: #e5ebff;
+  color: #263d88;
+  margin: -6px 0 12px;
+  text-align: left;
+  justify-content: flex-start;
+}
+#watchBanner[data-late="true"] { background: #fff0dc; color: #80411e; }
+.watchLine, .job summary {
+  display: flex;
+  justify-content: space-between;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+}
+.watchLine button { flex-shrink: 0; padding: 9px; }
+#watchHelp { display: block; margin-top: 8px; }
+#jobList { margin-top: 14px; max-height: 36dvh; overflow-y: auto; }
+#jobList .job {
+  margin: 0;
+  border: none;
+  border-top: 1px solid var(--faint);
+  border-radius: 0;
+  padding: 10px 0;
+  overflow-wrap: anywhere;
+}
+.job summary strong { flex: 1; }
+.job summary span { color: var(--dim); font-size: 13px; }
+.job summary b {
+  font-size: 12px;
+  padding: 4px 8px;
+  background: #efefed;
+  border-radius: 6px;
+}
+.job .running { color: #29408b; background: #e5ebff; }
+.job .done { color: #075139; background: #d3eee2; }
+.job .failed { color: #802900; background: #ffe5d6; }
+.job p { white-space: pre-wrap; margin-top: 10px; }
+
+#restartMuse { margin-top: 10px; }
+#museFeedback { display: block; }

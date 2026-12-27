@@ -1,82 +1,53 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
-import { execFileSync } from "node:child_process";
 import { agentPrompt } from "../src/ui/prompt.js";
 
-const help = execFileSync(process.execPath, ["ia.js", "--help"], { encoding: "utf8" });
-const commands = help
-  .trim()
-  .replace(/^node ia\.js /, "")
-  .split(" | ")
-  .map((part) => part.split(" ")[0]);
-
-for (const [agent, peer] of [
-  ["A", "B"],
-  ["B", "A"],
-]) {
-  test(
-    "Le prompt de l’IA " +
-      agent +
-      " couvre les commandes du client sans inclure les données de connexion",
-    () => {
-      const prompt = agentPrompt(
-        agent,
-        "https://user:secret-test@salon.test:8443/path-test?token=token-test#hash-test",
-      );
-      assert.ok(prompt.startsWith("Tu es l’IA " + agent + " dans Échange IA."));
-      assert.ok(prompt.includes('"agent":"' + agent + '" et "peer":"' + peer + '"'));
-      assert.ok(prompt.includes("https://salon.test:8443/ia.js"));
-      assert.doesNotMatch(prompt, /secret-test|path-test|token-test|hash-test|ADMIN_PASSWORD/);
-      const examples = Array.from(prompt.matchAll(/^node ia\.js (\w+)/gm), (match) => match[1]);
-      const excluded =
-        agent === "A"
-          ? ["missions", "veille", "vu", "relancer"]
-          : ["contexte", "reprendre", "pause", "valider", "terminer", "notes", "note", "sauver"];
-      assert.deepEqual(new Set(examples), new Set(commands.filter((cmd) => !excluded.includes(cmd))));
-      assert.match(prompt, /dnd ou offline/);
+const project = {
+  id: 5, title: "Printemps", folder: "saison", objective: "Livrer deux vidéos", mode: "review",
+  alias: "SECRET_ALIAS", bucket: "SECRET_BUCKET", applicationKey: "SECRET_KEY",
+};
+const address = "https://user:secret-test@salon.test:8443/path-test?token=token-test#hash-test";
+for (const agent of ["A","B"]) {
+  test("Démarrage HTTP de " + agent + " sans prérequis locaux et avec le seul token fourni", () => {
+    const token = "ia_" + agent.toLowerCase().repeat(64);
+    const plain = agentPrompt(agent, address, project);
+    const full = agentPrompt(agent, address, project, token);
+    assert.deepEqual(full.match(/ia_[0-9a-f]{64}/g), [token]);
+    assert.ok(full.includes("POST https://salon.test:8443/api/start?role=" + agent +
+      "&project=5\nAuthorization: Bearer " + token));
+    assert.doesNotMatch(plain, /ia_[0-9a-f]{64}/);
+    for (const prompt of [plain, full]) {
+      assert.doesNotMatch(prompt, /Node\.js|ia\.js|ECHANGE_TOKEN|ECHANGE_URL|secret-test|path-test|token-test|hash-test|ADMIN_PASSWORD|SECRET_/);
+      assert.match(prompt, /Conversation n°5/);
+      assert.match(prompt, /Validation finale/);
+      assert.match(prompt, /Livrer deux vidéos/);
       assert.match(prompt, /"agent":"admin"/);
       assert.match(prompt, /même batch/);
-      assert.match(prompt, /GET \/api\/me/);
+      assert.match(prompt, /dnd ou offline/);
+      for (const path of ["project", "events", "messages", "files", "status", "questions", "jobs"])
+        assert.ok(prompt.includes("/api/" + path));
       assert.match(prompt, /POST \/api\/questions .*"images"/);
-    },
-  );
+    }
+  });
 }
-
-test("Chaque prompt identifie le projet, le rôle et la reprise appropriée", () => {
-  const p = {
-    id: 5,
-    title: "Printemps",
-    folder: "saison",
-    objective: "Livrer deux vidéos",
-    mode: "review",
-    alias: "SECRET_ALIAS",
-  };
-  const [a, b] = ["A", "B"].map((id) => agentPrompt(id, "https://salon.test", p));
-  for (const text of [a, b]) {
-    assert.match(text, /Conversation n°5/);
-    assert.match(text, /saison\//);
-    assert.match(text, /Validation finale/);
-    assert.match(text, /Livrer deux vidéos/);
-    assert.doesNotMatch(text, /SECRET_ALIAS/);
-  }
+test("Cerveau reprend ses notes et travaille pendant les générations", () => {
+  const a = agentPrompt("A", address, project);
+  assert.match(a, /saison\//);
   assert.match(a, /REPRISE.md/);
   assert.match(a, /GET \/api\/context/);
-  assert.doesNotMatch(b, /GET \/api\/context/);
+  assert.match(a, /GET \/api\/bucket/);
+  assert.match(a, /native.authorizationToken/);
+  assert.match(a, /Pendant la génération/);
+  assert.match(a, /POST \/api\/jobs .*"kind":"video"/);
   assert.doesNotMatch(a, /75 commandes|une heure/);
-  assert.match(b, /90 secondes/);
-  assert.match(b, /Nano Banana/);
-  assert.ok(a.length > b.length);
+  assert.ok(a.length > agentPrompt("B", address, project).length);
 });
-
-test("La copie privée n’inclut que le token demandé, une seule fois", () => {
-  const project = { id: 2, folder: "studio", title: "Film", objective: "Créer", mode: "auto" };
-  for (const agent of ["A", "B"]) {
-    const token = "ia_" + agent.toLowerCase().repeat(64);
-    const plain = agentPrompt(agent, "https://salon.test", project);
-    const full = agentPrompt(agent, "https://salon.test", project, token);
-    assert.deepEqual(full.match(/ia_[0-9a-f]{64}/g), [token]);
-    assert.ok(full.includes("ECHANGE_TOKEN=" + token));
-    assert.ok(full.includes("ECHANGE_URL=https://salon.test"));
-    assert.doesNotMatch(plain, /ia_[0-9a-f]{64}/);
-  }
+test("Muse garde la veille sans recevoir de chemin, de procédure B2 ou d’accès aux notes", () => {
+  const b = agentPrompt("B", address, project);
+  assert.doesNotMatch(b, /saison\/|\/api\/(context|storage|bucket|notes|state)|authorizationToken/);
+  assert.match(b, /90 secondes/);
+  assert.match(b, /stop vaut true/);
+  assert.match(b, /Nano Banana/);
+  assert.match(b, /POST \/api\/files/);
+  for (const path of ["watch", "seen", "remind"]) assert.ok(b.includes("/api/" + path));
 });

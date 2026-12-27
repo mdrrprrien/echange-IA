@@ -1,7 +1,7 @@
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
-import { randomBytes } from "node:crypto";
+import { createHash, randomBytes } from "node:crypto";
 import { Miniflare, Response, convertV4MiniflareOptions } from "miniflare";
 
 const origin = "https://salon.test";
@@ -333,8 +333,8 @@ test("Chaque conversation isole les accès, les fichiers, les notes et les répo
       call("/api/files", {
         method: "POST",
         token: b,
-        headers: { "X-File-Name": "clip.txt" },
-        body: "binaire",
+        headers: { "X-File-Name": "clip.mp4" },
+        body: "0000ftypisom",
       }),
       201,
     )
@@ -481,6 +481,55 @@ test("Accès, validation et rejet intégral des messages invalides sans bucket",
   assert.deepEqual(after.items, before.items);
 });
 
+test("Veille persistante, file de production, travail en parallèle et arrêt par projet", async () => {
+  const cookie = await login();
+  const post = (path, token, data) => call("/api/" + path, { method: "POST", token, data });
+  const read = async (path, token) => (await status(call("/api/" + path, { token }), 200)).json();
+  const admin = (path, data) => call("/admin/" + path, { method: "POST", cookie, data });
+  const { id } = await (await status(admin("projects", {
+    title: "Production", mode: "auto", folder: "cinema", objective: "Animer le générique",
+  }), 201)).json();
+  const suffix = "?project=" + id;
+  const issueFor = async role => (await (await admin("tokens/" + role + suffix)).json()).token;
+  const a = await issueFor("A"), b = await issueFor("B"), other = await issue(cookie, "B");
+  const start = await (await status(post("start?role=A", a), 200)).json();
+  assert.equal(start.bucket, null);
+  assert.deepEqual(start.jobs, []);
+  const brief = { ref: "GEN-1", kind: "video", brief: "Panoramique, 5 s" };
+  await status(post("jobs", b, brief), 403);
+  const job = await (await status(post("jobs", a, brief), 201)).json();
+  const path = "jobs/" + job.id;
+  assert.equal((await (await post("jobs", a, brief)).json()).id, job.id);
+  await status(post("jobs", a, { ...brief, brief: "Autre" }), 409);
+  await status(call("/api/" + path, { token: other }), 404);
+  assert.equal((await read("watch", b)).pollSeconds, 90);
+  await status(post("seen", b, { event: job.id }), 200);
+  assert.equal((await read("watch", b)).jobs[0].state, "queued");
+  await status(post(path, a, { state: "running" }), 403);
+  await status(post(path, b, { state: "running" }), 200);
+  await status(post(path, b, { state: "running" }), 409);
+  await status(post("notes", a, { name: "REPRISE.md", text: "Montage en cours" }), 200);
+  assert.equal((await read("context", a)).jobs[0].state, "running");
+  await status(post("state", a, { state: "done" }), 409);
+  await status(call("/admin/muse" + suffix, { token: b, method: "POST", data: { stop: true } }), 401);
+  await status(admin("muse" + suffix, { stop: true }), 200);
+  assert.equal((await read("watch", b)).stop, true);
+  assert.equal((await read("watch", other)).stop, false);
+  assert.equal((await (await post("start", b)).json()).watch.stop, true);
+  await status(post(path, b, { state: "failed" }), 409);
+  await status(admin("muse" + suffix, { stop: false }), 200);
+  assert.equal((await read("watch", b)).jobs[0].state, "running");
+  await status(post(path, b, { state: "done", file: job.id }), 400);
+  const upload = await status(call("/api/files", { token: b, method: "POST",
+    headers: { "X-File-Name": "generique.mp4" }, body: "0000ftypisom" }), 201);
+  const file = (await upload.json()).id;
+  await status(post(path, b, { state: "done", file }), 200);
+  assert.equal((await read(path, a)).file, file);
+  assert.deepEqual((await read("watch", b)).jobs, []);
+  await status(post("state", a, { state: "done" }), 200);
+  assert.equal((await read("watch", b)).stop, false);
+});
+
 test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier configuré", async () => {
   const bindings = {
     ADMIN_USERNAME: username,
@@ -488,7 +537,7 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
     B2_ID_DOC: "fake-id",
     B2_KEY_DOC: "fake-key",
   };
-  let saved;
+  let saved, extra = [];
   const mock = async (request) => {
     const url = new URL(request.url);
     const reply = (data) =>
@@ -504,7 +553,7 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
             allowed: {
               namePrefix: null,
               buckets: [{ name: "archive-test", id: "only" }],
-              capabilities: ["listBuckets", "readFiles", "listFiles", "writeFiles"],
+              capabilities: ["listBuckets", "readFiles", "listFiles", "writeFiles", ...extra],
             },
           },
         },
@@ -516,16 +565,25 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
         uploadUrl: "https://pod-1.backblaze.com/upload",
         authorizationToken: "upload-token",
       });
+    if (url.pathname.endsWith("/b2_list_file_names")) {
+      const { prefix } = await request.json();
+      return reply({ files: ["archives/doc.txt", "extra/other.txt"].filter(fileName => fileName.startsWith(prefix))
+        .map(fileName => ({ fileName, contentLength: 3 })) });
+    }
     if (url.pathname === "/upload") {
+      const raw = Buffer.from(await request.arrayBuffer());
+      const trailer = request.headers.get("X-Bz-Content-Sha1") === "hex_digits_at_end";
+      const contentSha1 = createHash("sha1").update(trailer ? raw.subarray(0, -40) : raw).digest("hex");
+      if (trailer) assert.equal(raw.subarray(-40).toString(), contentSha1);
       saved = {
         name: request.headers.get("X-Bz-File-Name"),
         length: request.headers.get("Content-Length"),
-        bytes: await request.text(),
+        bytes: raw.toString(),
         token: request.headers.get("Authorization"),
       };
       return reply({
         fileName: decodeURIComponent(saved.name),
-        contentSha1: request.headers.get("X-Bz-Content-Sha1"),
+        contentSha1,
       });
     }
     return new Response("Mock inconnu", { status: 404 });
@@ -544,7 +602,7 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
     await status(call("/admin/projects", { cookie, method: "POST", data }), 201)
   ).json();
   const { token } = await (
-    await status(call("/admin/tokens/B?project=" + id, { cookie, method: "POST" }), 201)
+    await status(call("/admin/tokens/A?project=" + id, { cookie, method: "POST" }), 201)
   ).json();
   const info = await (await call("/api/project", { token })).json();
   assert.equal(info.storage, "b2");
@@ -574,6 +632,46 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
   await status(upload("docs/note.txt", { cookie }), 201);
   assert.equal(saved.name, "archives/docs/note.txt");
   assert.deepEqual((await (await call("/api/events", { token })).json()).items, []);
+  const b = (await (await call("/admin/tokens/B?project=" + id, { cookie, method: "POST" })).json()).token;
+  const start = (key, role) => call("/api/start?project=" + id + "&role=" + role, { method: "POST", token: key });
+  await status(start(b, "A"), 403);
+  const aStart = await status(start(token, "A"), 200);
+  assert.equal(aStart.headers.get("cache-control"), "no-store");
+  const brain = await aStart.json();
+  assert.equal(brain.bucket.native.authorizationToken, "temporary");
+  assert.equal(brain.bucket.bucket, "archive-test");
+  assert.equal(brain.bucket.keyPrefix, "");
+  assert.doesNotMatch(JSON.stringify(brain), /fake-key|fake-id/);
+  const muse = await (await status(start(b, "B"), 200)).json();
+  assert.doesNotMatch(JSON.stringify(muse), /temporary|archive-test|archives|fake-key/);
+  assert.equal(muse.project.mediaMaxBytes, 90 * 1048576);
+  for (const path of ["bucket", "storage"]) {
+    await status(call("/api/" + path, { token: b }), 403);
+    await status(call("/api/" + path + "?path=x", { token: b, method: "POST", body: "abc" }), 403);
+  }
+  assert.deepEqual((await (await call("/api/bucket", { token })).json()).items.map(x=>x.path),
+    ["archives/doc.txt", "extra/other.txt"]);
+  assert.deepEqual((await (await call("/api/storage", { token })).json()).items.map(x=>x.path), ["doc.txt"]);
+  await status(call("/api/bucket?path=extra/test.txt", { token, method: "POST", body: "abc" }), 201);
+  assert.equal(saved.name, "extra/test.txt");
+  assert.equal(saved.length, "43");
+  extra = ["listAllBucketNames"];
+  assert.equal((await (await start(token, "A")).json()).bucket.native, null);
+  const media = (name, body) => call("/api/files?path=extra/test.txt", {
+    token: b, body, method: "POST", headers: { "X-File-Name": name },
+  });
+  await status(media("f.txt", "texte"), 415);
+  await status(media("bad.mp4", Buffer.alloc(1048577)), 415);
+  const video = Buffer.alloc(1048577);
+  video.write("ftypisom", 4);
+  const delivered = await (await status(media("clip.mp4", video), 201)).json();
+  assert.match(saved.name, /^archives\/muse\/[0-9a-f-]+\/clip.mp4$/);
+  assert.equal(saved.length, String(video.length + 40));
+  assert.equal(delivered.path, undefined);
+  assert.equal(delivered.size, video.length);
+  const feed = async key => (await (await call("/api/events", { token:key })).json()).items;
+  assert.equal((await feed(b)).at(-1).path, undefined);
+  assert.equal("archives/" + (await feed(token)).at(-1).path, saved.name);
 });
 
 test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des clés", async () => {
@@ -647,6 +745,18 @@ test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des cl�
   const { token } = await (await post("tokens/A?project=" + id, {})).json();
   const ctx = await (await call("/api/context", { token })).text();
   assert.doesNotMatch(ctx, /studio-prive|backblazeb2|test-id|test-secret|credentials|applicationKey|keyId/);
+  const start = () => call("/api/start?role=A&project=" + id, { token, method: "POST" });
+  namePrefix = "studio/";
+  const access = (await (await status(start(), 200)).json()).bucket;
+  assert.equal(access.native.authorizationToken, "temporary");
+  assert.equal(access.keyPrefix, "studio/");
+  await status(call("/api/bucket?path=autre%2Ffichier", { token }), 403);
+  namePrefix = "ailleurs/";
+  const degraded = await (await status(start(), 200)).json();
+  assert.ok(degraded.bucket.error);
+  assert.equal(degraded.project.id, id);
+  assert.doesNotMatch(JSON.stringify(degraded), /temporary|test-secret/);
+  namePrefix = null;
   const edit = (patch) => post("project?project=" + id, { ...config, ...patch });
   await status(edit({ title: "Autre titre", keyId: "", applicationKey: "" }), 200);
   await status(edit({ applicationKey: "incorrect" }), 409);

@@ -131,6 +131,7 @@
             </button>
           </div>
           <div id="alertLine" role="status" hidden><button id="alertAction"></button></div>
+          <button id="watchBanner" hidden></button>
           <div class="heading">
             <h1 id="title">Conversation</h1>
             <span id="live" role="status">Synchronisation</span>
@@ -209,29 +210,30 @@
           <section id="access" class="scroller" hidden>
             <h2>Tokens et prompts</h2>
             <p>
-              Chaque token donne accès à cette conversation. Collez le prompt avec token uniquement
-              dans les instructions privées de l’agent concerné.
+              Copiez le prompt avec token dans les instructions privées de chaque agent.
+              Le premier appel HTTP suffit pour démarrer, sans installation ni dossier monté.
+              Cerveau peut accéder à tout le bucket autorisé par la clé. Muse reçoit les pièces
+              du fil et peut envoyer ses images et vidéos sans parcourir le stockage.
             </p>
             <div id="cards"></div>
             <h2>Prompts sans token</h2>
             <p>Si le token est déjà configuré dans l’environnement de l’agent, copiez ses instructions seules.</p>
             <div id="prompts"></div>
-            <h2>Connexion au salon</h2>
-            <p>
-              Définissez <code>ECHANGE_URL</code> et enregistrez le token de chaque IA dans son secret
-              <code>ECHANGE_TOKEN</code>.
-            </p>
+            <h2>Connexion directe</h2>
+            <p>Les deux prompts utilisent <code>POST /api/start</code> avec le token individuel.
+              La réponse privée de Cerveau peut contenir un accès temporaire Backblaze.
+              Révoquer le token du Worker ne coupe pas une session B2 déjà délivrée.</p>
             <div class="address">
               <code id="address"></code><button id="copyUrl">Copier l’URL</button>
             </div>
-            <a class="client" href="/ia.js" download="ia.js"
-              ><svg><use href="#download" /></svg>Télécharger ia.js</a
-            >
-            <h2>Commandes</h2>
-            <p>
-              Exemples à adapter. Placez <code>ia.js</code> dans <code id="clientRoot"></code> avec
-              Node.js 24. Utilisez un environnement isolé par agent et par conversation.
-            </p>
+            <details id="clientHelp">
+              <summary>Client en ligne de commande facultatif · ia.js</summary>
+              <p>Ce script traduit des commandes en requêtes HTTP. Les prompts fonctionnent sans lui.
+                Pour utiliser ce raccourci avec Node.js, définissez <code>ECHANGE_URL</code> et
+                <code>ECHANGE_TOKEN</code> dans un environnement privé. Pour les fichiers locaux de
+                Cerveau, lancez le script depuis <code id="clientRoot"></code>.</p>
+              <a class="client" href="/ia.js" download="ia.js"
+                ><svg><use href="#download" /></svg>Télécharger ia.js</a>
             <pre>
 node ia.js moi
 node ia.js projet
@@ -250,6 +252,10 @@ node ia.js attendre 7
 
 # Cerveau
 node ia.js contexte
+node ia.js commander SC03-V1 video "Plan de 6 s dans la serre"
+node ia.js productions
+node ia.js productions 42
+node ia.js annuler 42
 node ia.js reprendre
 node ia.js notes
 node ia.js note REPRISE.md
@@ -261,13 +267,18 @@ node ia.js terminer
 # Muse
 node ia.js missions
 node ia.js veille
+node ia.js prendre 42
+node ia.js envoyer plan.mp4
+node ia.js livrer 42 57
+node ia.js echec 42 "Cause de l’échec"
 node ia.js vu 42
 node ia.js relancer 1790000000000
 
-# Dossier B2
+# Dossier B2 de Cerveau
 node ia.js dossier
 node ia.js deposer clip.mp4 medias/clip.mp4
 node ia.js retirer medias/clip.mp4 copie.mp4</pre>
+            </details>
           </section>
         </main>
         <aside>
@@ -341,8 +352,7 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
           ></textarea>
         </label>
         <small
-          >Les deux IA verront cet objectif. Gardez les secrets à part. Seul le dossier indiqué est
-          autorisé, son nom sera définitif.</small
+          >Les deux IA verront cet objectif. Gardez les secrets à part. Le nom du dossier de travail distant est définitif.</small
         >
         <fieldset>
           <legend>Jusqu’où Cerveau doit-il aller ?</legend>
@@ -369,8 +379,9 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
           <summary>Stockage Backblaze B2 <small>Facultatif</small></summary>
           <p>
             Utilisez une clé de lecture et d’écriture dédiée à ce bucket privé. Vous pouvez laisser
-            le préfixe vide dans Backblaze. Le Worker applique automatiquement le préfixe
-            <code id="prefix">dossier/</code> à partir du dossier racine de cette conversation.
+            le préfixe vide dans Backblaze. Cerveau reçoit les droits de la clé sur le bucket.
+            Le dashboard utilise <code id="prefix">dossier/</code> pour les documents du projet.
+            Muse ne peut consulter que les fichiers partagés dans le fil.
           </p>
           <label>Nom du bucket
             <input name="bucket" maxlength="50" placeholder="mon-bucket-prive" spellcheck="false" autocapitalize="none" />
@@ -415,12 +426,21 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
       <div class="sheetButtons">
         <button id="editProject">Modifier</button><button id="transition" class="primary"></button>
       </div>
+      <section id="production">
+        <h3>Production de Muse</h3>
+        <div class="watchLine"><strong id="watchState"></strong>
+          <button id="toggleWatch" class="secondary"></button></div>
+        <small id="watchHelp"></small>
+        <button id="restartMuse" class="secondary">Copier le prompt de Muse avec token</button>
+        <small id="museFeedback" role="status"></small>
+        <div id="jobList"></div>
+      </section>
       <h3>Activité</h3>
       <div id="activity"></div>
       <small id="sessionInfo" hidden></small>
       <div id="restart" hidden>
         <p id="restartText"></p>
-        <button id="restartPrompt" class="secondary">Copier le prompt de Cerveau</button>
+        <button id="restartPrompt" class="secondary">Copier le prompt de Cerveau avec token</button>
         <small id="restartFeedback" role="status"></small>
       </div>
       <h3>Reprise de Cerveau</h3>

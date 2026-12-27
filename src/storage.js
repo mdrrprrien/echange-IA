@@ -1,7 +1,7 @@
 import { AwsClient } from "aws4fetch";
 import { seal, unseal } from "./tokens.js";
 
-// Les agents ne voient ni les URL d’envoi B2, ni les clés, ni les jetons temporaires.
+// Seul le démarrage de Cerveau peut exposer une session native B2 temporaire.
 function error(message, status = 400) {
   throw Response.json({ error: message }, { status });
 }
@@ -87,7 +87,7 @@ export async function connectB2(env, { bucket, alias, folder, endpoint, keyId, a
   const { allowed, apiUrl, downloadUrl, s3ApiUrl } = auth.apiInfo.storageApi;
   if (endpoint && (!s3ApiUrl || endpointUrl(s3ApiUrl) !== endpoint))
     error("L’endpoint S3 ne correspond pas à la région de cette clé Backblaze.", 409);
-  // Le dossier du projet reste la racine effective, même si la clé couvre tout le bucket.
+  // Racine par défaut du tableau de bord et de /api/storage.
   const prefix = folder + "/";
   if (allowed.buckets?.length !== 1)
     error("Utilisez une clé dédiée à un seul bucket. Elle peut couvrir tous ses dossiers.", 409);
@@ -127,9 +127,45 @@ export async function connectB2(env, { bucket, alias, folder, endpoint, keyId, a
     const signed = await s3.sign(endpoint + "/" + bucket + suffix);
     return send(signed.url, { headers: signed.headers });
   });
-  return { prefix, headers, call, downloadUrl, readS3 };
+  // Une session native hérite de TOUS les droits de la clé. Ne pas déléguer
+  // les permissions sur les autres buckets, les clés du compte ou les groupes.
+  const scoped = allowed.capabilities.every(c => [
+    "listBuckets", "readBuckets", "listFiles", "readFiles", "writeFiles", "deleteFiles",
+    "shareFiles", "readBucketEncryption", "readBucketNotifications", "readBucketRetentions",
+    "readFileRetentions", "readFileLegalHolds", "writeFileRetentions", "writeFileLegalHolds",
+    "writeBucketEncryption", "writeBucketNotifications", "writeBucketRetentions",
+    "readBucketReplications", "writeBucketReplications", "writeBuckets", "bypassGovernance",
+  ].includes(c)) && !auth.apiInfo.groupsApi?.capabilities?.length;
+  const keyPrefix = allowed.namePrefix || "";
+  const access = {
+    bucket, bucketId, keyPrefix, projectPrefix: prefix, capabilities: allowed.capabilities,
+    native: scoped ? { apiUrl, downloadUrl, authorizationToken: auth.authorizationToken } : null,
+    root: "/api/bucket", project: "/api/storage",
+  };
+  return { prefix, headers, call, downloadUrl, readS3, access };
 }
-export async function remote(env, project, request, url, check) {
+
+// B2 accepte l’empreinte en fin de flux. Les agents peuvent poster les octets
+// tels quels, y compris les vidéos, sans calcul préalable ni copie intégrale.
+async function appendChecksum(body, output) {
+  const digest = new crypto.DigestStream("SHA-1");
+  const hashWriter = digest.getWriter(), writer = output.getWriter();
+  try {
+    for await (const chunk of body) {
+      await hashWriter.write(chunk);
+      await writer.write(chunk);
+    }
+    await hashWriter.close();
+    const hash = Array.from(new Uint8Array(await digest.digest), b => b.toString(16).padStart(2, "0")).join("");
+    await writer.write(new TextEncoder().encode(hash));
+    await writer.close();
+    return hash;
+  } catch (e) {
+    await Promise.allSettled([writer.abort(e), hashWriter.abort(e)]);
+    throw e;
+  }
+}
+export async function remote(env, project, request, url, check, wholeBucket = false) {
   const query = url.searchParams;
   const path = query.has("path") ? relativePath(query.get("path")) : null;
   const cursor = query.has("cursor") ? relativePath(query.get("cursor")) : null;
@@ -141,29 +177,32 @@ export async function remote(env, project, request, url, check) {
       !request.body ||
       !Number.isSafeInteger(size) ||
       size <= 0 ||
-      !sha ||
-      !/^[a-f0-9]{40}$/.test(sha)
+      (sha !== null && !/^[a-f0-9]{40}$/.test(sha))
     )
-      error("Chemin, taille et empreinte SHA-1 requis.");
+      error("Chemin et taille requis. Vérifiez aussi l’empreinte SHA-1 si vous la fournissez.");
     if (size > 90 * 1024 * 1024) error("Limite B2 de 90 Mio par fichier.", 413);
   }
-  const { prefix, headers, call, downloadUrl, readS3 } = await connectB2(env, project);
+  const { prefix: folder, headers, call, downloadUrl, readS3, access } = await connectB2(env, project);
+  const prefix = wholeBucket ? "" : folder;
+  const scope = wholeBucket ? access.keyPrefix : prefix;
+  if ((path && !(prefix + path).startsWith(scope)) || (cursor && !(prefix + cursor).startsWith(scope)))
+    error("Ce chemin dépasse le préfixe autorisé par la clé B2.", 403);
   check();
   if (!path) {
     const data = await call("list_file_names", {
-      prefix,
+      prefix: scope,
       maxFileCount: 100,
       ...(cursor ? { startFileName: prefix + cursor } : {}),
     });
     check();
     const items = data.files
-      .filter((f) => f.fileName.startsWith(prefix) && !f.fileName.endsWith("/"))
+      .filter((f) => f.fileName.startsWith(scope) && !f.fileName.endsWith("/"))
       .map((f) => ({
         path: f.fileName.slice(prefix.length),
         size: f.contentLength,
         edited: f.uploadTimestamp,
       }));
-    const next = data.nextFileName?.startsWith(prefix) ? data.nextFileName.slice(prefix.length) : null;
+    const next = data.nextFileName?.startsWith(scope) ? data.nextFileName.slice(prefix.length) : null;
     return Response.json({ items, next });
   }
   const name = encode(prefix + path);
@@ -183,22 +222,22 @@ export async function remote(env, project, request, url, check) {
   }
   const upload = await call("get_upload_url");
   check();
-  const stream = new FixedLengthStream(size);
-  const [result] = await Promise.all([
+  const stream = new FixedLengthStream(size + (sha ? 0 : 40));
+  const [result, computed] = await Promise.all([
     send(upload.uploadUrl, {
       method: "POST",
       headers: {
         Authorization: upload.authorizationToken,
         "X-Bz-File-Name": name,
-        "X-Bz-Content-Sha1": sha,
+        "X-Bz-Content-Sha1": sha || "hex_digits_at_end",
         "Content-Type": "application/octet-stream",
       },
       body: stream.readable,
     }),
-    request.body.pipeTo(stream.writable),
+    sha ? request.body.pipeTo(stream.writable) : appendChecksum(request.body, stream.writable),
   ]);
   const file = await result.json();
-  if (file.fileName !== prefix + path || file.contentSha1 !== sha)
+  if (file.fileName !== prefix + path || file.contentSha1 !== (sha || computed))
     error("Vérification B2 impossible.", 502);
   return Response.json({ path, size }, { status: 201 });
 }
