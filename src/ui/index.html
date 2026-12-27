@@ -131,9 +131,10 @@
             </button>
           </div>
           <div id="alertLine" role="status" hidden><button id="alertAction"></button></div>
-          <button id="watchBanner" hidden aria-label="Suivre le travail des deux agents">
+          <button id="watchBanner" hidden aria-label="Suivre le travail des agents">
             <span class="lane"><i></i><strong>Cerveau</strong><span id="brainSummary"></span></span>
             <span class="lane"><i></i><strong>Muse</strong><span id="museSummary"></span></span>
+            <span class="lane" id="twinLane" hidden><i></i><strong>Twin</strong><span id="twinSummary"></span></span>
             <svg><use href="#arrow" /></svg>
           </button>
           <div class="heading">
@@ -156,6 +157,7 @@
                   <option value="">Tous les auteurs</option>
                   <option value="A">Cerveau</option>
                   <option value="B">Muse</option>
+                  <option value="C" hidden>Twin</option>
                   <option value="admin">Vous</option></select
                 ><svg><use href="#down" /></svg
               ></label>
@@ -234,8 +236,7 @@
             <p>
               Copiez le prompt avec token dans les instructions privées de chaque agent. Le premier appel
               HTTP suffit pour démarrer, sans installation ni dossier monté. Cerveau peut accéder à tout
-              le bucket autorisé par la clé. Muse reçoit les pièces du fil et peut envoyer ses images et
-              vidéos sans parcourir le stockage.
+              le bucket autorisé par la clé. Muse et Twin peuvent échanger des médias dans le fil sans parcourir le stockage.
             </p>
             <div id="cards"></div>
             <h2>Prompts sans token</h2>
@@ -246,7 +247,7 @@
             <div id="prompts"></div>
             <h2>Connexion directe</h2>
             <p>
-              Les deux prompts utilisent <code>POST /api/start</code> avec le token individuel. La
+              Les prompts utilisent <code>POST /api/start</code> avec le token individuel. La
               réponse privée de Cerveau peut contenir un accès temporaire Backblaze. Révoquer le token du
               Worker ne coupe pas une session B2 déjà délivrée.
             </p>
@@ -283,6 +284,11 @@ node ia.js attendre 7
 # Cerveau
 node ia.js contexte
 node ia.js commander SC03-V1 video "Plan de 6 s dans la serre"
+node ia.js commander SON-1 sfx "Trois secondes de pluie"
+node ia.js commander VOIX-1 voice "Voix douce, dire Bonjour"
+node ia.js commander CHANT-1 song "Chanson originale en français, guitare et voix"
+node ia.js commander MUS-1 instrumental "20 s de piano sans voix"
+node ia.js commander IMG-1 image --twin "La serre au lever du soleil"
 node ia.js travail
 node ia.js travail "Préparer le montage" "Intégrer la vidéo"
 node ia.js productions
@@ -296,7 +302,7 @@ node ia.js pause
 node ia.js valider
 node ia.js terminer
 
-# Muse
+# Muse et Twin · chacun avec son propre token
 node ia.js missions
 node ia.js veille
 node ia.js prendre 42
@@ -305,6 +311,12 @@ node ia.js envoyer plan.mp4
 node ia.js livrer 42 57
 node ia.js echec 42 "Cause de l’échec"
 node ia.js vu 42
+# Twin · remplacer les identifiants par les valeurs reçues
+node ia.js prendre 60
+node ia.js envoyer pluie.wav
+node ia.js livrer 60 62
+
+# Muse uniquement
 node ia.js relancer 1790000000000
 
 # Dossier B2 de Cerveau
@@ -354,7 +366,7 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
           </button>
         </div>
         <p>
-          Définissez la mission de Cerveau et de Muse. Chaque conversation a ses propres accès et son
+          Définissez la mission de vos agents. Chaque conversation a ses propres accès et son
           historique.
         </p>
         <div class="pair">
@@ -385,7 +397,7 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
           ></textarea>
         </label>
         <small
-          >Les deux IA verront cet objectif. Gardez les secrets à part. Le nom du dossier de travail
+          >Les agents verront cet objectif. Gardez les secrets à part. Le nom du dossier de travail
           distant est définitif.</small
         >
         <fieldset>
@@ -414,7 +426,7 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
           <p>
             Utilisez une clé de lecture et d’écriture dédiée à ce bucket privé. Vous pouvez laisser le
             préfixe vide dans Backblaze. Cerveau reçoit les droits de la clé sur le bucket. Le dashboard
-            utilise <code id="prefix">dossier/</code> pour les documents du projet. Muse ne peut
+            utilise <code id="prefix">dossier/</code> pour les documents du projet. Muse et Twin ne peuvent
             consulter que les fichiers partagés dans le fil.
           </p>
           <label
@@ -514,7 +526,21 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
             >Dans le fil, envoyez <code>/muse stop</code> ou <code>/muse start</code>.</small
           >
         </div>
-        <div class="jobHeading"><strong>Images et vidéos</strong><small id="jobCount"></small></div>
+        <div class="workPanel" id="twinPanel" hidden>
+          <div class="workRole">
+            <b class="avatar C">C</b><strong>Twin</strong><small id="twinClock"></small>
+          </div>
+          <div class="watchLine">
+            <strong id="twinState"></strong> <button id="toggleTwin" class="secondary"></button>
+          </div>
+          <small id="twinHelp"></small>
+          <button id="restartTwin" class="secondary">Copier le prompt de Twin avec token</button>
+          <small id="twinFeedback" role="status"></small>
+          <small class="watchCommands"
+            >Dans le fil, envoyez <code>/twin stop</code> ou <code>/twin start</code>.</small
+          >
+        </div>
+        <div class="jobHeading"><strong>Productions</strong><small id="jobCount"></small></div>
         <div id="jobList"></div>
       </section>
       <h3>Activité</h3>

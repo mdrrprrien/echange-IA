@@ -10,7 +10,7 @@ async function main() {
   const { ECHANGE_URL, ECHANGE_TOKEN } = process.env;
   if (!cmd || cmd === "--help") {
     console.log(
-      'node ia.js moi | lire [après_id] | suivre [après_id] | dire "texte" | envoyer fichier | recevoir id destination | statut | demander "question" | choix "question" option1 option2 … | comparer "question" id1 id2 … | questions | reponse id | attendre id | projet | contexte | reprendre | pause | valider | terminer | notes | note nom.md | sauver fichier.md | missions | veille | vu id | relancer incident | travail ["tâche" "suite" [id…]] | progression id pourcentage|- "étape" | productions [id] | commander ref image|video "brief" | prendre id | livrer id fichier_id | echec id "motif" | annuler id | dossier [curseur] | deposer fichier [chemin] | retirer chemin destination',
+      'node ia.js moi | lire [après_id] | suivre [après_id] | dire "texte" | envoyer fichier | recevoir id destination | statut | demander "question" | choix "question" option1 option2 … | comparer "question" id1 id2 … | questions | reponse id | attendre id | projet | contexte | reprendre | pause | valider | terminer | notes | note nom.md | sauver fichier.md | missions | veille | vu id | relancer incident | travail ["tâche" "suite" [id…]] | progression id pourcentage|- "étape" | productions [id] | commander ref image|video|audio|voice|sfx|music|song|instrumental [--twin|--muse] "brief" | prendre id | livrer id fichier_id | echec id "motif" | annuler id | dossier [curseur] | deposer fichier [chemin] | retirer chemin destination',
     );
     return;
   }
@@ -97,8 +97,14 @@ async function main() {
     );
   if (cmd === "productions" && (!value || /^\d+$/.test(value)))
     return print(await get("jobs" + (value ? "/" + value : "")));
-  if (cmd === "commander" && value && target && rest.length)
-    return print(await post("jobs", { ref: value, kind: target, brief: rest.join(" ") }));
+  if (cmd === "commander" && value && target && rest.length) {
+    const assignee = new Map([
+      ["--twin", "C"],
+      ["--muse", "B"],
+    ]).get(rest[0]);
+    if (assignee) rest.shift();
+    return print(await post("jobs", { ref: value, kind: target, assignee, brief: rest.join(" ") }));
+  }
   const actions = new Map([
     ["prendre", "running"],
     ["livrer", "done"],

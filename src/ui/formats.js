@@ -29,3 +29,16 @@ export function previewType(name) {
   const match = /\.([a-z0-9]+)$/i.exec(name);
   return match && formats.get(match[1].toLowerCase());
 }
+
+// Contrat commun entre la file de production et le suivi dans le tableau de bord.
+export const jobKinds = Object.freeze({
+  image: "Image",
+  video: "Vidéo",
+  audio: "Son",
+  voice: "Voix",
+  sfx: "Bruitage",
+  music: "Musique",
+  song: "Chanson",
+  instrumental: "Instrumental",
+});
+export const mediaFamily = (kind) => (["image", "video"].includes(kind) ? kind : "audio");

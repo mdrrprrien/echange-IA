@@ -1,4 +1,4 @@
-import { previewLocal } from "./media.js";
+import { previewLocal, validate as validMedia } from "./media.js";
 import { previewType } from "./ui/formats.js";
 import { Jobs } from "./jobs.js";
 import { DurableObject } from "cloudflare:workers";
@@ -11,7 +11,7 @@ import { seal, unseal } from "./tokens.js";
 const MiB = 1024 * 1024;
 const TTL = 12 * 3600;
 const cookie = "__Host-salon";
-const agents = ["A", "B"];
+const agents = ["A", "B", "C"];
 const json = (data, status = 200, headers) => Response.json(data, { status, headers });
 
 function fail(status, error) {
@@ -79,8 +79,13 @@ function validateName(name) {
     fail(400, "Nom de fichier invalide (150 caractères maximum).");
 }
 
-// Muse remet un média au fil. Son nom ne choisit jamais un chemin B2.
-function validateMedia(name, bytes) {
+// Le producteur remet un média au fil sans choisir de chemin B2.
+function validateMedia(name, bytes, agent) {
+  if (agent === "C") {
+    if (!validMedia(previewType(name), new Uint8Array(bytes)))
+      fail(415, "Twin doit envoyer un fichier audio, image ou vidéo reconnu.");
+    return;
+  }
   const b = new Uint8Array(bytes);
   const marker = String.fromCharCode(...b.subarray(0, 12));
   const ext = name.toLowerCase().split(".").at(-1);
@@ -92,10 +97,10 @@ function validateMedia(name, bytes) {
   fail(415, "Muse peut envoyer une image PNG, JPEG, WebP, GIF, AVIF ou une vidéo MP4, M4V, MOV, WebM.");
 }
 
-async function mediaStream(request, name) {
+async function mediaStream(request, name, agent) {
   const [sample, body] = request.body.tee();
   const reader = sample.getReader();
-  const header = new Uint8Array(40);
+  const header = new Uint8Array(64);
   try {
     let n = 0;
     while (n < header.length) {
@@ -105,7 +110,7 @@ async function mediaStream(request, name) {
       header.set(bytes, n);
       n += bytes.length;
     }
-    validateMedia(name, header.subarray(0, n));
+    validateMedia(name, header.subarray(0, n), agent);
     return body;
   } catch (e) {
     // Finir la lecture du flux borné pour que le client reçoive bien le 415.
@@ -257,11 +262,14 @@ export class Salon extends DurableObject {
       requireSession();
       return this.projects.save(data, id, requireSession);
     }
-    if (path === "/admin/muse" && method === "POST") {
+    const setWatch = async (role, stop) => {
+      new Jobs(this.sql, id, role).setStopped(stop);
+      if (stop) await this.projects.stopWaitingFor(id, role);
+    };
+    if (["/admin/muse", "/admin/twin"].includes(path) && method === "POST") {
       const { stop } = await parse(request);
       requireSession();
-      new Jobs(this.sql, id).setStopped(stop);
-      if (stop) await this.projects.wake(id, "muse_stopped");
+      await setWatch(path === "/admin/twin" ? "C" : "B", stop);
       return json(this.projects.info(id, true));
     }
     if (path === "/admin/state" && method === "POST") {
@@ -282,11 +290,12 @@ export class Salon extends DurableObject {
       const parts = await adminMessage(request, !!this.projects.get(id).bucket);
       requireSession();
       const cmd = parts.length === 1 && !parts[0].name ? parts[0].text?.toLowerCase() : "";
-      if (cmd === "/muse stop" || cmd === "/muse start") {
-        const stop = cmd === "/muse stop";
-        new Jobs(this.sql, id).setStopped(stop);
-        if (stop) await this.projects.wake(id, "muse_stopped");
-        return json({ items: [], watchStopped: stop }, 201);
+      const control = /^\/(muse|twin) (stop|start)$/.exec(cmd);
+      if (control) {
+        const stop = control[2] === "stop";
+        const twin = control[1] === "twin";
+        await setWatch(twin ? "C" : "B", stop);
+        return json({ items: [], [twin ? "twinStopped" : "watchStopped"]: stop }, 201);
       }
       const items = this.publish(id, "admin", parts);
       await this.projects.wake(id, "admin");
@@ -312,7 +321,7 @@ export class Salon extends DurableObject {
       this.sql.exec("DELETE FROM sessions WHERE hash=?", hash);
       return json({ ok: true }, 200, sessionHeader("", 0));
     }
-    const tokenRoute = path.match(/^\/admin\/tokens\/([AB])$/);
+    const tokenRoute = path.match(/^\/admin\/tokens\/([ABC])$/);
     const keyId = tokenRoute && (id === 1 ? "" : id + ":") + tokenRoute[1];
     if (tokenRoute && method === "GET") {
       if (request.headers.get("X-Salon") !== "dashboard") fail(403, "Accès réservé au tableau de bord.");
@@ -347,6 +356,10 @@ export class Salon extends DurableObject {
     }
     if (tokenRoute && method === "DELETE") {
       this.sql.exec("DELETE FROM agents WHERE id=?", keyId);
+      if (tokenRoute[1] === "C") {
+        this.sql.exec("UPDATE projects SET twin=NULL, twinStopped=0 WHERE id=?", id);
+        await this.projects.stopWaitingFor(id, "C");
+      }
       return json({ ok: true });
     }
     if (path === "/admin/events" && method === "GET") {
@@ -460,10 +473,14 @@ export class Salon extends DurableObject {
     };
     const get = request.method === "GET";
     if (agent === "A") this.projects.countCall(id);
-    const jobs = new Jobs(this.sql, id);
+    const jobs = new Jobs(this.sql, id, agent);
+    const producer = agent === "B" || agent === "C";
+    const requireProducer = () => {
+      if (!producer) fail(403, "Commande réservée à Muse et Twin.");
+    };
     const info = () => {
       const p = this.projects.info(id);
-      if (agent === "B") {
+      if (producer) {
         p.mediaMaxBytes = (p.storage ? 90 : 1) * MiB;
         delete p.folder;
         delete p.storage;
@@ -481,8 +498,8 @@ export class Salon extends DurableObject {
     });
     if (path === "/api/start" && request.method === "POST") {
       if (url.searchParams.has("role")) role(url.searchParams.get("role"));
-      if (agent === "B") {
-        const watch = await this.projects.watch(id, questions.state().available).json();
+      if (producer) {
+        const watch = await this.projects.watch(id, questions.state().available, agent).json();
         authenticate();
         return json({ agent, project: info(), watch });
       }
@@ -502,7 +519,7 @@ export class Salon extends DurableObject {
     }
     const authorizeWrite = () => {
       authenticate();
-      if (agent === "B" && jobs.stopped()) fail(409, "Veille arrêtée par l’administrateur.");
+      if (producer && jobs.stopped()) fail(409, "Veille arrêtée par l’administrateur.");
     };
     if (!get) authorizeWrite();
     if (path === "/api/work") {
@@ -515,7 +532,7 @@ export class Salon extends DurableObject {
     }
     const progress = path.match(/^\/api\/jobs\/(\d+)\/progress$/);
     if (progress && request.method === "POST") {
-      role("B");
+      requireProducer();
       const data = await parse(request);
       authorizeWrite();
       if (!Number.isSafeInteger(+progress[1])) fail(400, "Identifiant incorrect.");
@@ -556,8 +573,8 @@ export class Salon extends DurableObject {
       return response;
     }
     if (path === "/api/watch" && get) {
-      role("B");
-      return this.projects.watch(id, questions.state().available);
+      requireProducer();
+      return this.projects.watch(id, questions.state().available, agent);
     }
     if (path === "/api/notes" && get) {
       role("A");
@@ -570,8 +587,8 @@ export class Salon extends DurableObject {
       const data = await parse(request, path === "/api/notes" ? 400000 : 4096);
       authorizeWrite();
       if (path === "/api/seen") {
-        role("B");
-        return this.projects.acknowledge(id, data.event);
+        requireProducer();
+        return this.projects.acknowledge(id, data.event, agent);
       }
       if (path === "/api/remind") {
         role("B");
@@ -592,10 +609,16 @@ export class Salon extends DurableObject {
       if (path === "/api/questions") return questions.list(url.searchParams, agent);
       const question = path.match(/^\/api\/questions\/(\d+)$/);
       if (question) return json(questions.get(+question[1], agent));
-      if (path === "/api/me") return json({ project: id, agent, peer: agent === "A" ? "B" : "A" });
+      if (path === "/api/me")
+        return json({
+          project: id,
+          agent,
+          peer: agent === "A" ? "B" : "A",
+          peers: agents.filter((a) => a !== agent && (a !== "C" || jobs.twinEnabled())),
+        });
       if (path === "/api/events") {
         const result = this.list(url.searchParams, id);
-        if (agent === "B") for (const item of result.items) delete item.path;
+        if (producer) for (const item of result.items) delete item.path;
         return json({ agent, ...result });
       }
       return this.download(request, path, id, authenticate);
@@ -625,12 +648,12 @@ export class Salon extends DurableObject {
       }
       validateName(name);
       const size = Number(request.headers.get("content-length"));
-      if (agent === "B" && size > MiB) {
+      if (producer && size > MiB) {
         if (!this.projects.get(id).bucket) fail(413, "Sans B2, envoyez un aperçu de 1 Mio maximum.");
         if (!request.body || !Number.isSafeInteger(size) || size > 90 * MiB)
           fail(413, "Média limité à 90 Mio.");
-        const stream = await mediaStream(request, name);
-        const remotePath = "muse/" + crypto.randomUUID() + "/" + name;
+        const stream = await mediaStream(request, name, agent);
+        const remotePath = (agent === "C" ? "twin/" : "muse/") + crypto.randomUUID() + "/" + name;
         const target = new URL(request.url);
         target.search = "";
         target.searchParams.set("path", remotePath);
@@ -647,7 +670,7 @@ export class Salon extends DurableObject {
         return json(event, 201);
       }
       bytes = await readBytes(request, MiB);
-      if (agent === "B") validateMedia(name, bytes);
+      if (producer) validateMedia(name, bytes, agent);
     } else fail(404, "Ressource introuvable");
 
     // Une révocation a pu intervenir pendant la lecture du corps.

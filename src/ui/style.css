@@ -1915,9 +1915,11 @@ dialog .actions {
   margin-top: 10px;
 }
 
+#restartTwin,
 #restartMuse {
   margin-top: 10px;
 }
+#twinFeedback,
 #museFeedback {
   display: block;
 }
@@ -2021,5 +2023,43 @@ dialog .actions {
   }
   .content .attachment a svg:first-child {
     display: none;
+  }
+}
+
+.avatar.C {
+  background: #007362;
+  color: white;
+  border-radius: 50% 50% 6px 50%;
+}
+#watchBanner.withTwin {
+  grid-template-columns: repeat(3, minmax(0, 1fr)) auto;
+}
+#twinLane i {
+  background: #007362;
+  border-radius: 50% 50% 2px 50%;
+}
+#twinLane.late span {
+  color: #b43a17;
+}
+.lane {
+  min-width: 0;
+  grid-template-columns: 9px minmax(0, 1fr);
+}
+.twinNote {
+  flex: 1 0 100%;
+  font-size: 14px;
+  color: var(--dim);
+  margin: 0;
+}
+@media (max-width: 420px) {
+  #watchBanner.withTwin {
+    grid-template-columns: repeat(3, minmax(0, 1fr));
+    gap: 4px;
+  }
+  #watchBanner.withTwin svg {
+    display: none;
+  }
+  .withTwin .lane + .lane {
+    padding-left: 6px;
   }
 }

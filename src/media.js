@@ -8,7 +8,7 @@ function reject(status = 415) {
 }
 
 // Ne jamais servir du HTML, du SVG ou un type arbitraire fourni par l’expéditeur.
-function validate(type, bytes) {
+export function validate(type, bytes) {
   const b = new Uint8Array(bytes.buffer, bytes.byteOffset, Math.min(64, bytes.byteLength));
   const marker = String.fromCharCode(...b);
   const iso = marker.slice(4, 8) === "ftyp";

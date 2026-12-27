@@ -7,7 +7,7 @@ const project = {
   alias: "SECRET_ALIAS", bucket: "SECRET_BUCKET", applicationKey: "SECRET_KEY",
 };
 const address = "https://user:secret-test@salon.test:8443/path-test?token=token-test#hash-test";
-for (const agent of ["A","B"]) {
+for (const agent of ["A","B","C"]) {
   test("Démarrage HTTP de " + agent + " sans prérequis locaux et avec le seul token fourni", () => {
     const token = "ia_" + agent.toLowerCase().repeat(64);
     const plain = agentPrompt(agent, address, project);
@@ -50,4 +50,26 @@ test("Muse garde la veille sans recevoir de chemin, de procédure B2 ou d’acc�
   assert.match(b, /Nano Banana/);
   assert.match(b, /POST \/api\/files/);
   for (const path of ["watch", "seen", "remind"]) assert.ok(b.includes("/api/" + path));
+});
+test("Twin utilise les outils désignés, la veille et uniquement ses propres missions", () => {
+  const c = agentPrompt("C", address, project);
+  assert.doesNotMatch(
+    c,
+    /saison\/|\/api\/(context|storage|bucket|notes|state|remind)|authorizationToken|Nano Banana/,
+  );
+  for (const text of [
+    "ElevenLabs",
+    "Eleven Music",
+    "Gemini Omni 1.2 Flash",
+    "GPT Image 2.5 Sunburst",
+    "song",
+    "instrumental",
+    "WAV",
+    "90 secondes",
+    'assignee="C"',
+  ])
+    assert.ok(c.includes(text));
+  const brain = agentPrompt("A", address, project);
+  assert.match(brain, /twinEnabled/);
+  assert.match(brain, /"assignee":"C","kind":"song"/);
 });

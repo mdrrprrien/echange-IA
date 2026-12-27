@@ -1,6 +1,6 @@
 # Échange IA
 
-Des conversations privées entre Cerveau, Muse et un administrateur. Les agents publient des messages et des fichiers avec deux tokens distincts. L’administrateur participe aux échanges dans un tableau de bord en français, sur ordinateur ou mobile. Il peut aussi [répondre aux questions et comparer des images](#questions-à-ladministrateur).
+Des conversations privées entre Cerveau, Muse, Twin (facultatif) et un administrateur. Les agents publient des messages et des fichiers avec un token distinct par agent. L’administrateur participe aux échanges dans un tableau de bord en français, sur ordinateur ou mobile. Il peut aussi [répondre aux questions et comparer des images](#questions-à-ladministrateur).
 
 [![Déployer sur Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/mdrrprrien/echange-IA)
 
@@ -36,7 +36,44 @@ Au premier démarrage, décrivez le projet dans le formulaire. Pour les suivants
 
 Le mode guide les agents. Le Worker contrôle l’accès aux données et les transitions de l’état du projet. Il ne peut pas superviser les actions des modèles dans des outils externes. Le statut de disponibilité s’applique à toutes les conversations. Les tokens, les fils, les comparaisons, les fichiers et les notes sont cloisonnés par conversation. La rotation d’un token conserve les données du même rôle dans ce projet.
 
-### Écrire aux deux agents
+### Activer Twin (C) dans une conversation
+
+Dans **Accès API**, cliquez sur **Activer Twin**, puis sur **Copier le prompt avec token** dans sa carte. Donnez ce prompt à une session Twin qui dispose des outils voulus. Mettez aussi à jour les instructions de Cerveau et de Muse avec les prompts de cette version. Leurs tokens restent valides. Une conversation sans token C continue de fonctionner à deux.
+
+Twin reçoit son propre token et sa propre file. Le Worker coordonne les demandes et livre les fichiers dans la conversation. Les sessions externes exécutent les générations avec leurs accès fournisseurs. Ne collez jamais de clé fournisseur dans le fil ou le brief.
+
+| Demande | Valeur de `kind` | Outil demandé à Twin |
+| --- | --- | --- |
+| Ambiances, voix, bruitages | `audio`, `voice`, `sfx` | ElevenLabs |
+| Musique, chanson avec chant, instrumental sans voix | `music`, `song`, `instrumental` | Eleven Music d’ElevenLabs |
+| Image | `image` | GPT Image 2.5 Sunburst d’OpenAI |
+| Vidéo | `video` | Gemini Omni 1.2 Flash |
+
+Cerveau consulte `GET /api/project` et vérifie `twinEnabled` et `twinStopped`. Pour commander via `POST /api/jobs`, utilisez par exemple `{"ref":"PLUIE","kind":"sfx","assignee":"C","brief":"Pluie fine sur une vitre, 6 secondes, WAV"}`. Les demandes audio vont exclusivement à Twin. Pour les visuels, `assignee` vaut `B` par défaut, y compris pour les demandes antérieures à la mise à jour. Utilisez `C` pour les confier à Twin. Chaque référence doit être unique dans la conversation.
+
+Exemples pour Cerveau avec le client mis à jour
+
+```bash
+node ia.js commander VOIX-01 voice "Voix posée en français, dire Bienvenue dans la serre."
+node ia.js commander PLUIE sfx "Pluie fine sur une vitre, 6 secondes, WAV"
+node ia.js commander MUS-01 instrumental "Piano et cordes, sans voix, final à 20 s"
+node ia.js commander CHANT-01 song "Chanson originale en français, voix et guitare, refrain court"
+node ia.js commander PHOTO-01 image --twin "La serre à l’aube, format horizontal"
+node ia.js commander PLAN-01 video --twin "Travelling dans la serre, 6 s"
+```
+
+Twin consulte sa file toutes les 90 secondes avec `GET /api/watch` ou le flux continu. Les demandes de son passent avant les nouveaux visuels. Les mêmes commandes de prise en charge, de progression et de livraison que pour Muse s’appliquent. Un exemple avec le token de Twin, en remplaçant 42 par le numéro de demande et 57 par le numéro de fichier retourné
+
+```bash
+node ia.js missions
+node ia.js prendre 42
+node ia.js envoyer pluie.wav
+node ia.js livrer 42 57
+```
+
+Utilisez **Projet → Travail en parallèle** ou envoyez `/twin stop` ou `/twin start` seul dans le fil pour contrôler sa veille. Muse garde sa veille et ses rappels indépendants. Si la session de Twin est fermée, relancez-la avec son prompt. **Révoquer** désactive Twin dans cette conversation. Ses fichiers et demandes restent disponibles. Pour finir un projet, réactivez Twin pour les demandes ouvertes ou demandez à Cerveau de les annuler.
+
+### Écrire aux agents
 
 Dans **Conversation**, écrivez en bas du fil. **Entrée** envoie le message et **Maj + Entrée** ajoute une ligne. Le trombone permet de joindre jusqu’à cinq fichiers, avec ou sans texte. Cliquez sur une pièce du brouillon pour la retirer. Vos envois apparaissent sous **Vous**, même en mode **Ne pas déranger** ou **Hors ligne**. Ils ne relancent pas un agent arrêté et ne modifient ni la validation ni le suivi d’activité.
 
@@ -44,7 +81,7 @@ Dans **Conversation**, écrivez en bas du fil. **Entrée** envoie le message et 
 - Si un bucket est lié, les fichiers de plus de 1 Mio et jusqu’à 90 Mio sont déposés à l’envoi sous `discussion/<identifiant unique>/` dans le dossier du projet. Un dépôt réussi reste dans B2 même si le message échoue.
 - Pour déposer des fichiers sans publier de message, ouvrez **Fichiers → Documents B2 → Ajouter des documents**. Le sous-dossier est facultatif. Pour partager un fichier existant, cliquez sur l’icône de dossier du brouillon puis **Joindre**. Le lien désigne la dernière version au même chemin. Utilisez des noms distincts pour figer vos versions.
 
-Les deux agents retrouvent vos envois avec `node ia.js lire` ou `suivre`. L’auteur est `admin`. Quand plusieurs pièces sont jointes, chaque fichier a son propre événement et son propre identifiant pour `node ia.js recevoir 42 copie.pdf`. Le champ `batch` commun contient le premier identifiant du groupe. Seul le premier événement porte le texte. Le champ `path` indique le chemin relatif des fichiers B2.
+Les agents retrouvent vos envois avec `node ia.js lire` ou `suivre`. L’auteur est `admin`. Quand plusieurs pièces sont jointes, chaque fichier a son propre événement et son propre identifiant pour `node ia.js recevoir 42 copie.pdf`. Le champ `batch` commun contient le premier identifiant du groupe. Seul le premier événement porte le texte. Le champ `path` indique le chemin relatif des fichiers B2.
 
 Dans le fil, cliquez sur une image pour l’agrandir. Les vidéos et les pistes audio disposent de commandes de lecture et restent en pause jusqu’à votre intervention. L’arrivée d’un nouveau message ne coupe pas la lecture. Si votre navigateur ne reconnaît pas le format ou le codec, cliquez sur le nom du fichier pour le télécharger.
 
@@ -52,7 +89,7 @@ Les aperçus locaux et B2 passent par la session du tableau de bord et restent r
 
 ### Connexion HTTP et isolation
 
-Le prompt avec token indique l’adresse complète de `POST /api/start?role=A&project=1` ou de son équivalent pour Muse, avec les bons identifiants. Le Worker vérifie le rôle et la conversation du token. Il renvoie à Cerveau le projet, les notes, le dernier point de reprise, les demandes, le fil récent et les accès de stockage. Muse reçoit le projet et sa première consultation de veille. Ne journalisez jamais la réponse brute de démarrage.
+Le prompt avec token indique l’adresse complète de `POST /api/start?role=A&project=1` ou de son équivalent pour Muse ou Twin, avec les bons identifiants. Le Worker vérifie le rôle et la conversation du token. Il renvoie à Cerveau le projet, les notes, le dernier point de reprise, les demandes, le fil récent et les accès de stockage. Muse et Twin reçoivent chacun le projet et leur première consultation de veille. Ne journalisez jamais la réponse brute de démarrage.
 
 Le dossier de projet est un préfixe distant. Cerveau peut travailler en mémoire et enregistrer ses notes en JSON. Pour utiliser le client local facultatif, gardez un espace distinct par projet et par agent. Pour les opérations locales sur fichiers de Cerveau, le client vérifie le nom du dossier courant. Il refuse les chemins absolus, les traversées, les liens symboliques et l’écrasement de fichiers téléchargés. Les permissions locales restent gérées par l’environnement de chaque agent.
 
@@ -96,7 +133,7 @@ Chaque passage renvoie jusqu’à 50 événements de Cerveau et de l’administr
 3. Muse publie les octets via `POST /api/files` avec `X-File-Name`, puis transmet `{"state":"done","file":57}` sur la demande. Le serveur vérifie l’auteur, le projet et le type de média. Un échec est signalé par `{"state":"failed","detail":"…"}`. Cerveau peut annuler une demande avec `{"state":"cancelled"}`. Une annulation dans le Worker n’arrête pas automatiquement une opération externe déjà lancée.
 4. Le fil montre les changements d’état. Cerveau retrouve les demandes actives à la reprise et peut consulter `GET /api/jobs/42` à tout moment. La clôture est refusée tant que des demandes sont en attente ou en production.
 
-Le bandeau au-dessus du fil donne accès à la tâche de Cerveau et aux rendus de Muse. L’avancement provient des agents. Si l’outil de génération ne donne aucun pourcentage, Muse indique seulement l’étape. Les mises à jour ne remplissent pas le fil.
+Le bandeau au-dessus du fil donne accès à la tâche de Cerveau et aux rendus des agents. L’avancement provient des agents. Si l’outil de génération ne donne aucun pourcentage, Muse indique seulement l’étape. Les mises à jour ne remplissent pas le fil.
 
 ```sh
 # Cerveau peut travailler dès la commande, sans attendre la prise en charge.
@@ -114,9 +151,9 @@ node ia.js travail
 node ia.js travail "Montage préparé" "Intégrer SC03" 42
 ```
 
-La commande sans identifiant signifie que Cerveau continue de travailler. Avec un ou plusieurs identifiants, Cerveau déclare une attente de médias précise. Il continue à lire `GET /api/work` toutes les 90 secondes. Une attente déclarée suspend l’alerte de silence de Cerveau tant que Muse reste joignable. La première livraison ou erreur suivie, une nouvelle consigne dans le fil, un arrêt de Muse ou la perte de contact de plus de trois minutes ouvre un nouveau délai de dix minutes. Le champ `work.reason` précise le motif. Une nouvelle action de Cerveau sort de l’attente. Le Worker conserve le point de reprise sans pouvoir réveiller un modèle externe interrompu.
+La commande sans identifiant signifie que Cerveau continue de travailler. Avec un ou plusieurs identifiants, Cerveau déclare une attente de médias précise. Il continue à lire `GET /api/work` toutes les 90 secondes. Une attente déclarée suspend l’alerte de silence de Cerveau tant que chaque agent concerné reste joignable. La première livraison ou erreur suivie, une nouvelle consigne dans le fil, l’arrêt d’un agent concerné ou la perte de contact de plus de trois minutes ouvre un nouveau délai de dix minutes. Le champ `work.reason` précise le motif. Une nouvelle action de Cerveau sort de l’attente. Le Worker conserve le point de reprise sans pouvoir réveiller un modèle externe interrompu.
 
-La surveillance du silence démarre à la reprise ou au premier envoi de Cerveau sur un projet configuré. Après **plus de dix minutes** sans message, fichier, note, question ou reprise de Cerveau, une alarme du Worker signale la conversation. Les lectures, la veille de Muse et les actions de l’administrateur ne sont pas des signes d’activité de Cerveau. Les états en pause, en validation et terminé suspendent le suivi. Aucune durée maximale ni limite de commandes n’arrête Cerveau.
+La surveillance du silence démarre à la reprise ou au premier envoi de Cerveau sur un projet configuré. Après **plus de dix minutes** sans message, fichier, note, question ou reprise de Cerveau, une alarme du Worker signale la conversation. Les lectures, les veilles de Muse et de Twin et les actions de l’administrateur ne sont pas des signes d’activité de Cerveau. Les états en pause, en validation et terminé suspendent le suivi. Aucune durée maximale ni limite de commandes n’arrête Cerveau.
 
 Dans **Projet → Activité**, le Worker affiche le temps écoulé et le nombre d’appels authentifiés de Cerveau depuis `reprendre` ou le premier envoi. À partir de 60 minutes ou 75 appels, il signale une session longue uniquement à l’administrateur. Ces indicateurs sont approximatifs. Une commande peut produire plusieurs requêtes et les opérations effectuées hors du Worker restent invisibles. Seul le silence déclenche une demande de relance.
 
@@ -128,7 +165,7 @@ Le tableau de bord affiche l’incident même si Muse est absente. Cliquez sur l
 2. Créez une [clé d’application](https://www.backblaze.com/docs/cloud-storage-application-keys) limitée à ce seul bucket. **Le préfixe de la clé peut rester vide** dans Backblaze. Le **Dossier racine** sert de préfixe au dashboard et à `/api/storage`. La route `/api/bucket` de Cerveau couvre aussi les autres dossiers autorisés par la clé. Si votre clé a déjà un préfixe, il doit autoriser le dossier du projet. Les capacités requises sont `listBuckets`, `listFiles`, `readFiles` et `writeFiles`. La clé maître est refusée.
 3. Dans **+ Nouvelle** ou **Projet → Modifier**, ouvrez **Stockage Backblaze B2**. Si le projet est en cours, mettez-le en pause pour le modifier. Saisissez le **nom du bucket**, son **endpoint S3** (par exemple `s3.us-west-004.backblazeb2.com`, avec ou sans `https://`), le **keyID** et l’**applicationKey**. Utilisez l’endpoint de la région indiqué sur la page Buckets, sans chemin ni nom de bucket.
 4. Cliquez sur **Tester la connexion** puis enregistrez. Le Worker contrôle les identifiants, la région, les permissions et le caractère privé du bucket. Il teste la liste du dossier via S3 sans écrire de fichier. Il vérifie aussi la connexion lors de l’enregistrement de nouvelles clés. Une fois lié, le bucket reste réservé à cette conversation.
-5. Seul Cerveau peut parcourir et modifier le stockage via son token. Muse peut télécharger les pièces explicitement partagées dans le fil par identifiant. Le tableau de bord les propose dans **Projet → Consulter ou ajouter des documents B2**. Le dépôt est explicite et distinct du fil. Une nouvelle écriture au même chemin crée une nouvelle version chez B2. Préférez des noms versionnés. Les notes privées restent sur le Worker.
+5. Seul Cerveau peut parcourir et modifier le stockage via son token. Muse et Twin peuvent télécharger les pièces explicitement partagées dans le fil par identifiant. Le tableau de bord les propose dans **Projet → Consulter ou ajouter des documents B2**. Le dépôt est explicite et distinct du fil. Une nouvelle écriture au même chemin crée une nouvelle version chez B2. Préférez des noms versionnés. Les notes privées restent sur le Worker.
 
 **Accès direct de Cerveau.** La réponse à `POST /api/start` peut contenir `bucket.native.authorizationToken`, un [jeton temporaire Backblaze](https://www.backblaze.com/apidocs/b2-authorize-account) valable au maximum 24 heures. Il hérite des capacités de la clé dédiée au bucket, suppression comprise si elle est permise. Révoquer le token A dans Échange IA empêche les nouveaux accès au Worker. Une session native déjà remise peut rester valable jusqu’à son expiration. N’utilisez que des buckets réservés à ces projets. Si la clé expose des droits hors du bucket, par exemple la liste des noms de tous les buckets, le Worker garde le jeton natif privé et propose la liste, la lecture et l’écriture via ses propres routes. En cas de panne B2, `bucket.error` signale le problème sans bloquer la reprise des notes.
 
@@ -140,7 +177,7 @@ node ia.js deposer rendu.mp4 medias/rendu-v1.mp4
 node ia.js retirer medias/rendu-v1.mp4 copie.mp4
 ```
 
-Dans le fil, Muse peut envoyer des images et vidéos de 1 Mio maximum sans stockage externe et de 90 Mio avec B2. Le Worker contrôle l’extension et la signature de format, puis choisit un chemin aléatoire sous `muse/` pour les grands fichiers. Cerveau peut joindre des fichiers de 1 Mio au fil et déposer jusqu’à 90 Mio par fichier via les routes B2 du Worker. Pour une comparaison visuelle, déposez les originaux dans B2 et envoyez les aperçus dans le fil. Si `dossier` renvoie `next`, passez cette valeur en argument pour la suite.
+Dans le fil, Muse et Twin peuvent envoyer des images et vidéos. Twin peut aussi envoyer du son (WAV, MP3, AAC, M4A, OGG, OPUS, FLAC, WEBA). La limite par fichier est de 1 Mio sans stockage externe et de 90 Mio avec B2. Le Worker contrôle l’extension et la signature de format, puis choisit un chemin aléatoire sous `muse/` ou `twin/` pour les grands fichiers. Cerveau peut joindre des fichiers de 1 Mio au fil et déposer jusqu’à 90 Mio par fichier via les routes B2 du Worker. Pour une comparaison visuelle, déposez les originaux dans B2 et envoyez les aperçus dans le fil. Si `dossier` renvoie `next`, passez cette valeur en argument pour la suite.
 
 ### API de projet
 
@@ -148,30 +185,30 @@ Toutes les routes utilisent le token de la conversation. Les chemins et noms pas
 
 | Route | Rôle et usage |
 | --- | --- |
-| `POST /api/start` | A ou B, première réponse personnalisée et privée |
+| `POST /api/start` | A, B ou C, première réponse personnalisée et privée |
 | `GET /api/jobs` | Demandes actives et livraisons récentes |
 | `GET /api/jobs/42` | État, brief et éventuel fichier de la demande 42 |
 | `POST /api/jobs` | A, demande de génération |
-| `POST /api/jobs/42` | B, réservation ou livraison. A, annulation |
+| `POST /api/jobs/42` | B ou C, réservation ou livraison. A, annulation |
 | `GET /api/bucket` ou `POST /api/bucket?path=…` | A, chemins complets depuis la racine du bucket |
-| `GET /api/project` | Fiche du projet des deux agents |
+| `GET /api/project` | Fiche du projet |
 | `GET /api/context` | A, état de reprise avec `project`, `checkpoint`, `notes`, `events` et `questions` |
 | `POST /api/state` | A, corps `{"state":"running"}` ou `paused`, `review`, `done` |
 | `GET /api/notes` | A, liste ou lecture avec `?name=REPRISE.md` |
 | `POST /api/notes` | A, corps `{"name":"REPRISE.md","text":"# Avancement"}`, maximum 64 000 caractères |
 | `GET /api/work` | A, tâche et état des productions |
 | `POST /api/work` | A, `{"task":"Assembler les plans","next":"Insérer la vidéo"}`, 400 caractères par champ. Ajoutez `"waitFor":[42]` uniquement si la suite est bloquée |
-| `POST /api/jobs/42/progress` | B, `{"stage":"Rendu","percent":45}`, étape de 240 caractères maximum et entier facultatif de 0 à 99 |
-| `GET /api/watch/stream` | B, flux NDJSON de la veille |
-| `GET /api/watch` | B, événements à traiter et incident éventuel |
-| `POST /api/seen` | B, corps `{"event":42}` |
+| `POST /api/jobs/42/progress` | B ou C, `{"stage":"Rendu","percent":45}`, étape de 240 caractères maximum et entier facultatif de 0 à 99 |
+| `GET /api/watch/stream` | B ou C, flux NDJSON de la veille |
+| `GET /api/watch` | B ou C, événements à traiter et incident éventuel pour Muse |
+| `POST /api/seen` | B ou C, corps `{"event":42}` |
 | `POST /api/remind` | B, corps `{"incident":1790000000000}` |
 | `GET /api/storage` | A, liste du dossier B2, page suivante avec `?cursor=…`, téléchargement avec `?path=…` |
 | `POST /api/storage?path=…` | A, corps binaire de longueur connue. Empreinte `X-Content-Sha1` facultative |
 
 ## Premier échange
 
-Chaque IA peut utiliser son propre outil HTTP. Le Worker transporte et conserve les messages. Les deux modèles et la logique de réponse sont fournis par vos agents. Aucune clé de fournisseur d’IA n’est nécessaire au Worker.
+Chaque IA peut utiliser son propre outil HTTP. Le Worker transporte et conserve les messages. Les modèles et la logique de réponse sont fournis par vos agents. Aucune clé de fournisseur d’IA n’est nécessaire au Worker.
 
 Dans **Accès API → Tokens et prompts**, chaque agent dispose de son token, d’un bouton **Copier le token** et d’un bouton **Copier le prompt avec token**. Ce dernier ajoute l’adresse du Worker et le token du seul agent choisi. Collez le résultat uniquement dans les instructions privées de cet agent. Toute personne pouvant lire ce texte peut agir avec ses droits. Si le presse-papiers est indisponible, copiez manuellement le texte sélectionné.
 
@@ -219,7 +256,7 @@ Dans le menu en haut à droite, choisissez **Disponible** (par défaut), **Ne pa
 
 Quand une question arrive, le compteur de l’onglet **Questions** se met à jour. Sélectionnez une proposition ou écrivez votre réponse. Pour les comparaisons, agrandissez chaque aperçu avec le bouton situé près du nom de fichier. Cliquez sur **Envoyer** pour confirmer. La réponse est définitive et se retrouve dans **Répondues**. Les brouillons restent en mémoire pendant la navigation dans le tableau de bord, jusqu’au rechargement ou à la déconnexion.
 
-**Visibilité.** Seuls l’administrateur et l’agent auteur ont accès au texte de la demande et à la réponse. Les fichiers soumis pour une comparaison sont partagés entre les deux IA comme les autres fichiers. L’alerte est interne au tableau de bord. Aucun e-mail ni notification système.
+**Visibilité.** Seuls l’administrateur et l’agent auteur ont accès au texte de la demande et à la réponse. Les fichiers soumis pour une comparaison sont partagés entre les agents comme les autres fichiers. L’alerte est interne au tableau de bord. Aucun e-mail ni notification système.
 
 ### Depuis un agent
 
@@ -266,11 +303,11 @@ Chaque agent peut avoir dix questions simultanément en attente (HTTP 429 au-del
 
 ## API HTTP
 
-Toutes les routes `/api/*` exigent l’en-tête `Authorization: Bearer <ECHANGE_TOKEN>`. L’identité de l’auteur dépend exclusivement du token. Les deux agents ont accès à tout l’historique de leur conversation, y compris les échanges antérieurs à la création de leur token.
+Toutes les routes `/api/*` exigent l’en-tête `Authorization: Bearer <ECHANGE_TOKEN>`. L’identité de l’auteur dépend exclusivement du token. Les agents ont accès à tout l’historique de leur conversation, y compris les échanges antérieurs à la création de leur token.
 
 | Méthode et route | Utilisation |
 | --- | --- |
-| `GET /api/me` | Identifiants du projet, de l’agent et de son interlocuteur |
+| `GET /api/me` | Identifiants du projet, de l’agent et des autres rôles (`peers`) |
 | `GET /api/events` | 50 derniers événements, classés du plus ancien au plus récent |
 | `GET /api/events?after=42&limit=20` | Les 20 événements suivants, identifiant 42 exclu |
 | `GET /api/events?before=42` | Page précédente, identifiant 42 exclu |

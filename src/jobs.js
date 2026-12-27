@@ -1,3 +1,4 @@
+import { jobKinds, mediaFamily, previewType } from "./ui/formats.js";
 // Les demandes et leurs changements d’état sont publiés dans le fil, dans la
 // même transaction que la file. Le premier événement sert d’identifiant stable.
 function reject(status, error) {
@@ -9,9 +10,22 @@ const select = `SELECT j.*, e.text AS request, prog.percent, prog.stage FROM job
   ON e.id=j.id AND e.project=j.project WHERE j.project=?`;
 
 export class Jobs {
-  constructor(sql, project) {
+  constructor(sql, project, role = "A") {
+    this.role = role;
     this.sql = sql;
     this.project = project;
+  }
+  get query() {
+    // Seuls le tableau de bord et Cerveau consultent toutes les productions.
+    return (
+      select +
+      (this.role === "A" ? "" : this.role === "C" ? " AND j.assignee='C'" : " AND j.assignee='B'")
+    );
+  }
+  twinEnabled() {
+    return !!this.sql
+      .exec("SELECT 1 FROM agents WHERE project=? AND substr(id,-1)='C'", this.project)
+      .toArray().length;
   }
   static migrate(sql) {
     sql.exec(`
@@ -24,12 +38,32 @@ export class Jobs {
       );
       CREATE INDEX IF NOT EXISTS job_states ON jobs(project,state,updated);
     `);
+    if (
+      !sql
+        .exec("PRAGMA table_info(jobs)")
+        .toArray()
+        .some((row) => row.name === "assignee")
+    )
+      sql.exec("ALTER TABLE jobs ADD COLUMN assignee TEXT NOT NULL DEFAULT 'B'");
   }
-  stopped() {
+  stopped(role = this.role) {
+    if (role === "C")
+      return !!this.sql.exec("SELECT twinStopped FROM projects WHERE id=?", this.project).one()
+        .twinStopped;
     return !!this.sql.exec("SELECT 1 FROM muse_stops WHERE project=?", this.project).toArray().length;
   }
   setStopped(stop) {
     if (typeof stop !== "boolean") reject(400, "Indiquez stop avec un booléen.");
+    if (this.role === "C") {
+      if (!this.twinEnabled()) reject(409, "Activez Twin dans Accès API.");
+      this.sql.exec(
+        "UPDATE projects SET twinStopped=?,twin=CASE WHEN ? THEN twin ELSE NULL END WHERE id=?",
+        +stop,
+        +stop,
+        this.project,
+      );
+      return;
+    }
     this.sql.exec(
       stop ? "INSERT OR IGNORE INTO muse_stops VALUES(?)" : "DELETE FROM muse_stops WHERE project=?",
       this.project,
@@ -39,30 +73,41 @@ export class Jobs {
   list() {
     // Au plus 24 demandes actives, puis les dernières livraisons.
     return this.sql
-      .exec(select + " ORDER BY (" + active + ") DESC, updated DESC, j.id DESC LIMIT 34", this.project)
+      .exec(
+        this.query + " ORDER BY (" + active + ") DESC, updated DESC, j.id DESC LIMIT 34",
+        this.project,
+      )
       .toArray();
   }
   get(id) {
-    const [job] = this.sql.exec(select + " AND j.id=?", this.project, id);
+    const [job] = this.sql.exec(this.query + " AND j.id=?", this.project, id);
     if (!job) reject(404, "Demande introuvable.");
     return job;
   }
-  create(p, { ref, kind, brief }, publish) {
+  create(p, { ref, kind, brief, assignee = mediaFamily(kind) === "audio" ? "C" : "B" }, publish) {
     if (
       typeof ref !== "string" ||
       !/^[a-zA-Z0-9_-]{1,60}$/.test(ref) ||
-      !["image", "video"].includes(kind) ||
+      typeof kind !== "string" ||
+      !Object.hasOwn(jobKinds, kind) ||
+      !["B", "C"].includes(assignee) ||
+      (assignee === "B" && mediaFamily(kind) === "audio") ||
       typeof brief !== "string" ||
       !brief.trim() ||
       brief.length > 4000
     )
-      reject(400, "Référence, type image ou video et brief de 1 à 4 000 caractères requis.");
-    const text = "[Muse · " + ref + " · " + kind + "] " + brief.trim();
-    const [old] = this.sql.exec(select + " AND ref=?", this.project, ref);
+      reject(
+        400,
+        "Vérifiez la référence, le type, l’agent et le brief (1 à 4 000 caractères). Le son est réservé à Twin.",
+      );
+    const text = (assignee === "C" ? "[Twin · " : "[Muse · ") + ref + " · " + kind + "] " + brief.trim();
+    const [old] = this.sql.exec(this.query + " AND ref=?", this.project, ref);
     if (old) {
       if (old.request !== text) reject(409, "Cette référence désigne déjà une autre demande.");
       return old;
     }
+    if (assignee === "C" && (!this.twinEnabled() || this.stopped("C")))
+      reject(409, "Activez ou relancez Twin avant cette commande.");
     if (!p.objective || p.mode === "plan" || !["ready", "running"].includes(p.state))
       reject(409, "Le projet ne permet pas de lancer une génération.");
     if (
@@ -72,19 +117,22 @@ export class Jobs {
       reject(429, "24 demandes actives. Suivez les livraisons avant de poursuivre.");
     const event = publish(text, (id) =>
       this.sql.exec(
-        "INSERT INTO jobs(id,project,ref,kind,state,updated) VALUES(?,?,?,?,'queued',?)",
+        "INSERT INTO jobs(id,project,ref,kind,state,updated,assignee) VALUES(?,?,?,?,'queued',?,?)",
         id,
         this.project,
         ref,
         kind,
         Date.now(),
+        assignee,
       ),
     );
     return this.get(event.id);
   }
   active() {
+    // Chez Twin, traiter les demandes de son avant les nouveaux visuels.
+    const order = this.role === "C" ? "(j.kind IN ('image','video')), j.id" : "j.id";
     return this.sql
-      .exec(select + " AND j.state IN ('queued','running') ORDER BY j.id ASC", this.project)
+      .exec(this.query + " AND j.state IN ('queued','running') ORDER BY " + order, this.project)
       .toArray();
   }
   progress(id, { percent = null, stage }) {
@@ -106,7 +154,7 @@ export class Jobs {
     const job = this.get(id);
     if (agent === "A" ? state !== "cancelled" : !["running", "done", "failed"].includes(state))
       reject(403, "Changement réservé à l’autre agent.");
-    if (this.stopped() && agent === "B") reject(409, "Veille arrêtée.");
+    if (agent !== "A" && this.stopped()) reject(409, "Veille arrêtée.");
     if (state === "running" && (p.mode === "plan" || !["running", "ready"].includes(p.state)))
       reject(409, "La production est suspendue.");
     if (
@@ -119,13 +167,17 @@ export class Jobs {
       reject(400, "Détail limité à 600 caractères.");
     if (state === "done") {
       const [media] = this.sql.exec(
-        "SELECT name FROM events WHERE project=? AND agent='B' AND id=? AND id>? AND name IS NOT NULL",
+        "SELECT name FROM events WHERE project=? AND agent=? AND id=? AND id>? AND name IS NOT NULL",
         this.project,
+        job.assignee,
         Number.isSafeInteger(file) ? file : -1,
         id,
       );
-      if (!media || /\.(mp4|mov|m4v|webm)$/i.test(media.name) !== (job.kind === "video"))
-        reject(400, "Joignez l’identifiant du média correspondant envoyé par Muse dans ce projet.");
+      if (!media || previewType(media.name)?.split("/")[0] !== mediaFamily(job.kind))
+        reject(
+          400,
+          "Joignez l’identifiant du média correspondant envoyé par l’agent chargé de cette demande.",
+        );
     } else file = null;
     const label = {
       running: "En production",

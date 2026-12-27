@@ -584,6 +584,117 @@ test("Seul l’admin arrête Muse et Cerveau peut avancer en parallèle puis att
   await status(wait(), 409);
 });
 
+test("Twin facultatif reçoit sa propre file et livre les sons sans accès au stockage", async () => {
+  const cookie = await login();
+  const post = (token, path, data) => call("/api/" + path, { token, method: "POST", data });
+  const read = async (token, path) => (await status(call("/api/" + path, { token }), 200)).json();
+  const { id } = await (
+    await status(
+      call("/admin/projects", {
+        cookie,
+        method: "POST",
+        data: {
+          title: "Bande son",
+          folder: "musique",
+          objective: "Livrer le son du film",
+          mode: "auto",
+        },
+      }),
+      201,
+    )
+  ).json();
+  const admin = (path, data, method = "POST") =>
+    call("/admin/" + path + "?project=" + id, { cookie, method, data });
+  const key = async (role) => (await (await status(admin("tokens/" + role), 201)).json()).token;
+  const a = await key("A"),
+    b = await key("B");
+  const sound = { ref: "MIX", kind: "song", brief: "Guitare et chant" };
+  assert.equal((await read(a, "project")).twinEnabled, false);
+  await status(post(a, "jobs", sound), 409);
+  const c = await key("C");
+  assert.notEqual(c, b);
+  assert.equal((await (await status(admin("tokens/C", undefined, "GET"), 200)).json()).token, c);
+  await status(post(c, "start?role=A"), 403);
+  await status(post(c, "start?role=C&project=1"), 403);
+  const start = await (await status(post(c, "start?role=C"), 200)).json();
+  assert.equal(start.agent, "C");
+  assert.equal(start.project.twinEnabled, true);
+  assert.equal(start.project.folder, undefined);
+  assert.equal(start.watch.pollSeconds, 90);
+  assert.equal(start.watch.reminder, null);
+  for (const path of ["context", "work", "bucket", "storage", "notes"])
+    await status(call("/api/" + path, { token: c }), 403);
+  await status(post(c, "remind", { incident: 1 }), 403);
+  await status(post(c, "jobs", sound), 403);
+  await status(post(a, "jobs", { ...sound, assignee: "B" }), 400);
+  const order = async (data) => await (await status(post(a, "jobs", data), 201)).json();
+  const video = await order({ ref: "FILM", kind: "video", brief: "Rue" });
+  const song = await order(sound);
+  assert.equal(song.assignee, "C");
+  const path = "jobs/" + song.id;
+  assert.equal((await order(sound)).id, song.id);
+  assert.deepEqual(
+    (await read(c, "watch")).jobs.map((j) => j.id),
+    [song.id],
+  );
+  assert.deepEqual(
+    (await read(b, "watch")).items.map((j) => j.id),
+    [video.id],
+  );
+  await status(post(c, "seen", { event: video.id }), 400);
+  await status(post(c, "seen", { event: song.id }), 200);
+  assert.equal((await read(b, "watch")).items.length, 1);
+  assert.equal((await read(c, "watch")).items.length, 0);
+  await status(post(b, path, { state: "running" }), 404);
+  await status(post(c, "jobs/" + video.id, { state: "running" }), 404);
+  await status(post(c, path, { state: "running" }), 200);
+  await status(post(b, path + "/progress", { stage: "Mixage" }), 404);
+  await status(post(c, path + "/progress", { stage: "Mixage", percent: 80 }), 200);
+  assert.equal((await read(a, path)).percent, 80);
+  const wait = () => post(a, "work", { task: "Montage", next: "Mixer", waitFor: [song.id] });
+  await status(wait(), 200);
+  await status(admin("messages", { text: "/muse stop" }), 201);
+  assert.deepEqual((await read(a, "work")).work.waitFor, [song.id]);
+  await status(admin("messages", { text: "/twin stop" }), 201);
+  assert.equal((await read(a, "work")).work.reason, "twin_stopped");
+  assert.equal((await read(c, "watch")).stop, true);
+  await status(wait(), 409);
+  await status(post(c, path, { state: "failed" }), 409);
+  await status(admin("twin", { stop: false }), 200);
+  assert.equal((await read(b, "watch")).stop, true);
+  await status(admin("muse", { stop: false }), 200);
+  const upload = (token, name, body) =>
+    call("/api/files", { method: "POST", token, headers: { "X-File-Name": name }, body });
+  await status(upload(c, "faux.wav", "<html>"), 415);
+  await status(upload(b, "voix.mp3", "ID3musique"), 415);
+  const done = (file) => post(c, path, { state: "done", file });
+  const other = await (await status(upload(a, "voix.mp3", "ID3musique"), 201)).json();
+  await status(done(other.id), 400);
+  const visual = await (await status(upload(c, "film.mp4", "0000ftypisom"), 201)).json();
+  await status(done(visual.id), 400);
+  const file = await (await status(upload(c, "son.wav", "RIFF0000WAVEaudio"), 201)).json();
+  assert.equal(file.agent, "C");
+  await status(wait(), 200);
+  await status(done(file.id), 200);
+  assert.equal((await read(a, "work")).work.reason, "done");
+  const media = await status(admin("media/" + file.id, undefined, "GET"), 200);
+  assert.equal(media.headers.get("content-type"), "audio/wav");
+  for (const kind of ["image", "video", "sfx", "music", "voice", "audio", "instrumental"])
+    assert.equal(
+      (await order({ ref: "VAR-" + kind, kind, assignee: "C", brief: "Variante" })).assignee,
+      "C",
+    );
+  assert.equal((await read(b, "jobs")).items.length, 1);
+  const active = (await read(c, "watch")).jobs[0];
+  assert.equal(active.kind, "sfx");
+  await status(post(a, "work", { task: "Test", next: "Mix", waitFor: [active.id] }), 200);
+  await status(admin("tokens/C", undefined, "DELETE"), 200);
+  await status(call("/api/watch", { token: c }), 401);
+  assert.equal((await read(a, "project")).twinEnabled, false);
+  assert.equal((await read(a, "work")).work.reason, "twin_stopped");
+  await status(post(a, "jobs/" + active.id, { state: "cancelled" }), 200);
+});
+
 test("Aperçus privés du fil, lecture partielle et téléchargement séparé", async () => {
   const cookie = await login();
   const token = await issue(cookie, "A");
@@ -792,6 +903,16 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
   const feed = async key => (await (await call("/api/events", { token:key })).json()).items;
   assert.equal((await feed(b)).at(-1).path, undefined);
   assert.equal("archives/" + (await feed(token)).at(-1).path, saved.name);
+  const twin = (await (await status(call("/admin/tokens/C?project="+id, {cookie,method:"POST"}),201)).json()).token;
+  assert.doesNotMatch(await (await status(start(twin,"C"),200)).text(), /temporary|archive-test|archives|fake-key/);
+  const voice = Buffer.alloc(1048577);
+  voice.write("RIFF0000WAVE");
+  const audio = await (await status(call("/api/files?path=extra/test.txt", {
+    token:twin, body:voice, method:"POST",headers:{"X-File-Name":"prise.wav"},
+  }),201)).json();
+  assert.equal(audio.path,undefined);
+  assert.match(saved.name, /^archives\/twin\/[0-9a-f-]+\/prise.wav$/);
+  assert.equal((await feed(twin)).at(-1).path,undefined);
 });
 
 test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des clés", async () => {

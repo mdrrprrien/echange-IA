@@ -63,8 +63,21 @@ export function migrate(storage) {
  CREATE TABLE IF NOT EXISTS brain_sessions(project INTEGER PRIMARY KEY, started INTEGER NOT NULL, calls INTEGER NOT NULL);
  INSERT OR IGNORE INTO brain_sessions SELECT id,last,0 FROM projects WHERE state='running' AND last IS NOT NULL;
  `);
+    const columns = sql.exec("PRAGMA table_info(projects)").toArray();
+    for (const name of ["twin", "twinSeen", "twinStopped"])
+      if (!columns.some((c) => c.name === name))
+        sql.exec(
+          "ALTER TABLE projects ADD COLUMN " +
+            name +
+            " INTEGER" +
+            (name === "twin" ? "" : " NOT NULL DEFAULT 0"),
+        );
   });
 }
+
+// Une attente mixte expire dès que l'un des agents concernés ne répond plus.
+const follows = (role) => `EXISTS (SELECT 1 FROM jobs j WHERE j.project=w.project
+  AND j.assignee='${role}' AND j.id IN (SELECT value FROM json_each(w.waiting)))`;
 
 export class Projects {
   constructor(ctx, env) {
@@ -88,13 +101,17 @@ export class Projects {
   }
   info(id, admin = false) {
     const { alias, bucket, ...p } = this.get(id);
+    const jobs = new Jobs(this.sql, id);
     return {
       ...p,
-      watchStopped: new Jobs(this.sql, id).stopped(),
+      watchStopped: jobs.stopped("B"),
+      twinEnabled: jobs.twinEnabled(),
+      twinStopped: !!p.twinStopped,
+      twinLate: !!p.twin && Date.now() - p.twin > 180000,
       ...(admin
         ? {
             work: this.work(id),
-            jobs: new Jobs(this.sql, id).list(),
+            jobs: jobs.list(),
             watchLate: !!p.muse && Date.now() - p.muse > 180000,
           }
         : {}),
@@ -260,7 +277,12 @@ export class Projects {
     if (ids.length) {
       const jobs = new Jobs(this.sql, id);
       const active = jobs.active();
-      if (jobs.stopped() || ids.some((n) => !active.some((job) => job.id === n)))
+      const roles = new Set(ids.map((n) => active.find((j) => j.id === n)?.assignee));
+      if (
+        roles.has(undefined) ||
+        (roles.has("B") && jobs.stopped("B")) ||
+        (roles.has("C") && (jobs.stopped("C") || !jobs.twinEnabled()))
+      )
         reject(409, "Relisez les productions actives avant de vous mettre en attente.");
     }
     this.sql.exec(
@@ -286,13 +308,21 @@ export class Projects {
     );
     return this.schedule();
   }
-  // L'alarme suit le premier silence anormal ou la perte de contact de Muse.
+  stopWaitingFor(id, role) {
+    const waiting = this.work(id)?.waitFor;
+    if (waiting?.length && new Jobs(this.sql, id, role).active().some((j) => waiting.includes(j.id)))
+      return this.wake(id, role === "C" ? "twin_stopped" : "muse_stopped");
+  }
+  // L'alarme suit le premier silence anormal ou la perte de contact d’un producteur.
   schedule() {
     const { next } = this.sql
       .exec(
         `
       SELECT min(CASE WHEN w.waiting IS NOT NULL
-        THEN max(coalesce(p.muse,0),w.updated)+180000
+        THEN max(w.updated, min(
+          CASE WHEN ${follows("B")} THEN coalesce(p.muse,0) ELSE 9223372036854775807 END,
+          CASE WHEN ${follows("C")} THEN coalesce(p.twin,0) ELSE 9223372036854775807 END
+        ))+180000
         ELSE max(p.last,coalesce(w.resumed,0))+? END) AS next
       FROM projects p LEFT JOIN brain_work w ON p.id=w.project
       WHERE p.state='running' AND p.alert IS NULL`,
@@ -304,14 +334,20 @@ export class Projects {
   }
   expire() {
     const now = Date.now();
-    this.sql.exec(
-      `UPDATE brain_work SET waiting=NULL,reason='muse_late',resumed=?
-      WHERE waiting IS NOT NULL AND updated<? AND project IN
-      (SELECT id FROM projects WHERE coalesce(muse,0)<?)`,
-      now,
-      now - 180000,
-      now - 180000,
-    );
+    for (const [role, field] of [
+      ["B", "muse"],
+      ["C", "twin"],
+    ]) {
+      this.sql.exec(
+        `UPDATE brain_work AS w SET waiting=NULL,reason=?,resumed=?
+        WHERE waiting IS NOT NULL AND updated<? AND ${follows(role)} AND project IN
+        (SELECT id FROM projects WHERE coalesce(${field},0)<?)`,
+        field + "_late",
+        now,
+        now - 180000,
+        now - 180000,
+      );
+    }
     this.sql.exec(
       `UPDATE projects SET alert=last WHERE state='running' AND alert IS NULL AND last<?
       AND id NOT IN (SELECT project FROM brain_work WHERE waiting IS NOT NULL OR resumed>=?)`,
@@ -363,7 +399,7 @@ export class Projects {
             .exec("SELECT 1 FROM jobs WHERE project=? AND state IN ('queued','running') LIMIT 1", id)
             .toArray().length
         )
-          reject(409, "Attendez la livraison ou annulez les demandes Muse restantes.");
+          reject(409, "Attendez la livraison ou annulez les demandes de production restantes.");
         if (finish && p.mode === "review" && !approved) reject(409, "Validation finale requise.");
       }
       this.sql.exec("UPDATE brain_work SET waiting=NULL,resumed=NULL,reason=NULL WHERE project=?", id);
@@ -421,18 +457,23 @@ export class Projects {
     if (!note) reject(404, "Note introuvable.");
     return json(note);
   }
-  watch(id, available) {
+  watch(id, available, role = "B") {
     this.expire();
     const p = this.get(id);
-    const jobs = new Jobs(this.sql, id);
+    const jobs = new Jobs(this.sql, id, role);
     if (jobs.stopped())
       return json({ project: id, stop: true, items: [], jobs: [], more: false, reminder: null });
-    this.sql.exec("UPDATE projects SET muse=? WHERE id=?", Date.now(), id);
+    this.sql.exec(
+      role === "C" ? "UPDATE projects SET twin=? WHERE id=?" : "UPDATE projects SET muse=? WHERE id=?",
+      Date.now(),
+      id,
+    );
     const items = this.sql
       .exec(
-        "SELECT id,agent,time,text,name,size,batch FROM events WHERE project=? AND agent IN ('A','admin') AND id>? ORDER BY id LIMIT 51",
+        "SELECT id,agent,time,text,name,size,batch FROM events WHERE project=? AND agent IN ('A','admin') AND id>? AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.id=events.id AND assignee<>?) ORDER BY id LIMIT 51",
         id,
-        p.seen,
+        role === "C" ? p.twinSeen : p.seen,
+        role,
       )
       .toArray();
     return json({
@@ -446,7 +487,7 @@ export class Projects {
       items: items.slice(0, 50),
       more: items.length > 50,
       reminder:
-        available && p.alert && !p.reminded
+        role === "B" && available && p.alert && !p.reminded
           ? {
               incident: p.alert,
               message: "Relancez Cerveau avec son prompt habituel pour reprendre « " + p.title + " ».",
@@ -454,16 +495,22 @@ export class Projects {
           : null,
     });
   }
-  acknowledge(id, event) {
+  acknowledge(id, event, role = "B") {
     if (
       !Number.isSafeInteger(event) ||
       !this.sql
-        .exec("SELECT 1 FROM events WHERE id=? AND project=? AND agent IN ('A','admin')", event, id)
+        .exec(
+          "SELECT 1 FROM events WHERE id=? AND project=? AND agent IN ('A','admin') AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.id=events.id AND assignee<>?)",
+          event,
+          id,
+          role,
+        )
         .toArray().length
     )
-      reject(400, "Événement inconnu dans les missions de Muse.");
-    this.sql.exec("UPDATE projects SET seen=max(seen,?) WHERE id=?", event, id);
-    return json({ seen: this.get(id).seen });
+      reject(400, "Événement inconnu dans vos missions.");
+    const field = role === "C" ? "twinSeen" : "seen";
+    this.sql.exec(`UPDATE projects SET ${field}=max(${field},?) WHERE id=?`, event, id);
+    return json({ seen: this.get(id)[field] });
   }
   remind(id, incident, available) {
     const p = this.get(id);

@@ -256,3 +256,56 @@ test("Une attente explicite reste distincte du travail en parallèle et survit a
   assert.equal(projects.work(2).reason, "muse_late");
   assert.deepEqual(projects.work(2).waitFor, []);
 });
+
+test("Une attente mixte ne masque pas une perte de contact de Twin et inversement", async (t) => {
+  const { projects, db, alarm } = setup(t);
+  db.exec(`
+    INSERT INTO agents(id,project) VALUES('2:C',2);
+    INSERT INTO events(id,agent,time,text,project) VALUES (41,'A',123,'Visuel',2),(42,'A',125,'Son',2);
+    INSERT INTO jobs(id,project,ref,kind,state,updated,assignee) VALUES
+      (41,2,'VIS','image','running',123,'B'), (42,2,'SON','voice','running',125,'C');
+  `);
+  const wait = (waitFor) => projects.setWork(2, { task: "Montage", next: "Mixer", waitFor });
+  await wait([41, 42]);
+  assert.equal(alarm(), Date.now() + 180001);
+  for (let i = 0; i < 2; i++) {
+    t.mock.timers.tick(90000);
+    projects.watch(2, true, "B");
+  }
+  t.mock.timers.tick(1);
+  projects.expire();
+  assert.equal(projects.work(2).reason, "twin_late");
+  await wait([42]);
+  for (let i = 0; i < 10; i++) {
+    t.mock.timers.tick(90000);
+    projects.watch(2, true, "C");
+    await projects.schedule();
+  }
+  assert.deepEqual(projects.work(2).waitFor, [42]);
+  assert.equal(alarm(), Date.now() + 180001);
+  assert.equal(projects.get(2).alert, null);
+  await wait([41, 42]);
+  t.mock.timers.tick(90000);
+  projects.watch(2, true, "C");
+  t.mock.timers.tick(90001);
+  projects.expire();
+  assert.equal(projects.work(2).reason, "muse_late");
+});
+
+test("Les productions antérieures à Twin restent chez Muse après mise à jour", (t) => {
+  const { db, storage, projects } = setup(t);
+  db.exec(`
+    ALTER TABLE jobs DROP COLUMN assignee;
+    ALTER TABLE projects DROP COLUMN twin;
+    ALTER TABLE projects DROP COLUMN twinSeen;
+    ALTER TABLE projects DROP COLUMN twinStopped;
+    INSERT INTO events(id,agent,time,text,project) VALUES (41,'A',123,'Visuel',2);
+    INSERT INTO jobs(id,project,ref,kind,state,updated) VALUES (41,2,'VIS','image','running',123);
+  `);
+  migrate(storage);
+  migrate(storage);
+  const p = projects.info(2, true);
+  assert.equal(p.twinEnabled, false);
+  assert.equal(p.jobs[0].assignee, "B");
+  assert.equal(p.jobs[0].state, "running");
+});

@@ -1,4 +1,4 @@
-import { previewType } from "./formats.js";
+import { previewType, jobKinds } from "./formats.js";
 import { initComposer } from "./compose.js";
 import { agentPrompt } from "./prompt.js";
 const $ = (id) => document.getElementById(id);
@@ -61,7 +61,7 @@ for (const el of document.querySelectorAll(".signal")) {
   el.append(svg);
 }
 
-const names = { A: "Cerveau", B: "Muse", admin: "Vous" };
+const names = { A: "Cerveau", B: "Muse", C: "Twin", admin: "Vous" };
 const labels = {
   plan: "Plan de projet",
   step: "Étape guidée",
@@ -144,21 +144,34 @@ function updateProjects(result) {
   const brain = brainSummary(project);
   $("brainSummary").textContent = brain;
   $("brainSummary").title = brain;
-  const active = project.jobs.filter((j) => ["queued", "running"].includes(j.state));
-  const current = active.find((j) => j.state === "running");
-  const status = project.watchStopped
-    ? "Veille arrêtée"
-    : project.watchLate
-      ? "Contact perdu"
-      : current
-        ? current.ref + (current.percent != null ? " · " + current.percent + " %" : " · En production")
-        : active.length
-          ? active.length + " en attente"
-          : project.muse
-            ? "En veille"
-            : "Non connectée";
-  $("museSummary").textContent = status;
-  $("museSummary").title = status;
+  banner.classList.toggle("withTwin", project.twinEnabled);
+  $("twinLane").hidden = !project.twinEnabled;
+  $("twinLane").classList.toggle("late", project.twinLate && !project.twinStopped);
+  $("draft").placeholder = project.twinEnabled
+    ? "Écrire à Cerveau, Muse et Twin…"
+    : "Écrire à Cerveau et Muse…";
+  for (const [role, stopped, late, last, summary] of [
+    ["B", project.watchStopped, project.watchLate, project.muse, "museSummary"],
+    ["C", project.twinStopped, project.twinLate, project.twin, "twinSummary"],
+  ]) {
+    const active = project.jobs.filter(
+      (j) => j.assignee === role && ["queued", "running"].includes(j.state),
+    );
+    const current = active.find((j) => j.state === "running");
+    const status = stopped
+      ? "Veille arrêtée"
+      : late
+        ? "Contact perdu"
+        : current
+          ? current.ref + (current.percent != null ? " · " + current.percent + " %" : " · En production")
+          : active.length
+            ? active.length + " en attente"
+            : last
+              ? "En veille"
+              : "À connecter";
+    $(summary).textContent = status;
+    $(summary).title = status;
+  }
   if ($("projectSheet").open) showInfo();
 }
 const form = $("brief"),
@@ -245,7 +258,12 @@ const jobStates = {
 function brainSummary(p) {
   if (p.state !== "running") return states[p.state];
   if (p.alert) return "À relancer";
-  if (p.work?.waitFor.length) return "En attente de Muse";
+  if (p.work?.waitFor.length) {
+    const roles = new Set(
+      p.jobs.filter((j) => p.work.waitFor.includes(j.id)).map((j) => names[j.assignee]),
+    );
+    return "En attente de " + [...roles].join(" et ");
+  }
   if (p.work?.resumed) return "À reprendre";
   return p.work?.task || "En cours";
 }
@@ -261,7 +279,9 @@ function production(p) {
     done: "Média disponible",
     failed: "Échec de production",
     admin: "Nouvelle consigne",
-    muse_stopped: "Veille arrêtée",
+    muse_stopped: "Veille de Muse arrêtée",
+    twin_stopped: "Twin à réactiver",
+    twin_late: "Twin sans contact",
     muse_late: "Muse sans contact",
   };
   $("workNext").textContent = work
@@ -276,25 +296,34 @@ function production(p) {
   const active = p.jobs.filter((j) => ["queued", "running"].includes(j.state));
   const running = active.filter((j) => j.state === "running").length;
   $("jobCount").textContent = running + " en production · " + (active.length - running) + " en attente";
-  $("watchClock").textContent = p.watchStopped
-    ? "Arrêtée"
-    : p.watchLate
-      ? "À reconnecter"
-      : !p.muse
-        ? "Non connectée"
-        : "Prochain passage prévu vers " + new Date(p.muse + 90000).toLocaleTimeString("fr-FR");
-  $("watchState").textContent = p.watchStopped
-    ? "Veille arrêtée"
-    : p.watchLate
-      ? "Sans contact depuis plus de 3 min"
-      : p.muse
-        ? "Dernier passage à " + new Date(p.muse).toLocaleTimeString("fr-FR")
-        : "En attente du premier passage";
-  $("toggleWatch").textContent = p.watchStopped ? "Réactiver la veille" : "Arrêter la veille";
-  $("restartMuse").hidden = p.watchStopped || (p.muse && !p.watchLate);
-  $("watchHelp").textContent = p.watchStopped
-    ? "Les demandes sont conservées. Après réactivation, relancez Muse si sa session est terminée."
-    : "Muse vérifie les demandes toutes les 90 secondes quand son agent fonctionne. L’arrêt est transmis au prochain passage.";
+  $("twinPanel").hidden = !p.twinEnabled;
+  for (const [prefix, name, stopped, late, last, toggle] of [
+    ["watch", "Muse", p.watchStopped, p.watchLate, p.muse, "toggleWatch"],
+    ["twin", "Twin", p.twinStopped, p.twinLate, p.twin, "toggleTwin"],
+  ]) {
+    $(prefix + "Clock").textContent = stopped
+      ? "Arrêtée"
+      : late
+        ? "À reconnecter"
+        : !last
+          ? "À connecter"
+          : "Prochain passage prévu vers " + new Date(last + 90000).toLocaleTimeString("fr-FR");
+    $(prefix + "State").textContent = stopped
+      ? "Veille arrêtée"
+      : late
+        ? "Sans contact depuis plus de 3 min"
+        : last
+          ? "Dernier passage à " + new Date(last).toLocaleTimeString("fr-FR")
+          : "En attente du premier passage";
+    $(toggle).textContent = stopped ? "Réactiver la veille" : "Arrêter la veille";
+    $("restart" + name).hidden = stopped || (last && !late);
+    $(prefix + "Help").textContent = stopped
+      ? "Les demandes sont conservées. Après réactivation, relancez " +
+        name +
+        " si sa session est terminée."
+      : name +
+        " vérifie les demandes toutes les 90 secondes quand son agent fonctionne. L’arrêt est transmis au prochain passage.";
+  }
   const list = $("jobList");
   const key = JSON.stringify(p.jobs);
   if (list.dataset.key === key) return;
@@ -309,7 +338,7 @@ function production(p) {
     const head = node("summary", null);
     head.append(
       node("strong", j.ref),
-      node("span", j.kind === "video" ? "Vidéo" : "Image"),
+      node("span", names[j.assignee] + " · " + jobKinds[j.kind]),
       node(
         "b",
         j.state === "running" && j.percent != null ? j.percent + " %" : jobStates[j.state],
@@ -340,12 +369,14 @@ function production(p) {
     list.append(row);
   }
 }
-$("toggleWatch").onclick = async () => {
-  const button = $("toggleWatch");
+$("toggleWatch").onclick = () => toggleProducer("toggleWatch", "muse", project.watchStopped);
+$("toggleTwin").onclick = () => toggleProducer("toggleTwin", "twin", project.twinStopped);
+async function toggleProducer(id, agent, stopped) {
+  const button = $(id);
   button.disabled = true;
   $("projectError").textContent = "";
   try {
-    project = await request("muse", "POST", { stop: !project.watchStopped });
+    project = await request(agent, "POST", { stop: !stopped });
     showInfo();
     await sync();
   } catch (e) {
@@ -353,7 +384,7 @@ $("toggleWatch").onclick = async () => {
   } finally {
     button.disabled = false;
   }
-};
+}
 function showInfo() {
   const p = project;
   production(p);
@@ -365,7 +396,11 @@ function showInfo() {
     "Cerveau · " +
     (p.last ? date(p.last) : "Aucune activité enregistrée") +
     "\nMuse · " +
-    (p.muse ? "dernière veille le " + date(p.muse) : "En attente de la première veille");
+    (p.muse ? "dernière veille le " + date(p.muse) : "En attente de la première veille") +
+    (p.twinEnabled
+      ? "\nTwin · " +
+        (p.twin ? "dernière veille le " + date(p.twin) : "En attente de la première veille")
+      : "");
   $("sessionInfo").hidden = !p.session;
   $("sessionInfo").textContent = p.session
     ? "Session de Cerveau · " +
@@ -417,7 +452,7 @@ function showInfo() {
   }
 }
 function openInfo() {
-  $("museFeedback").textContent = "";
+  $("museFeedback").textContent = $("twinFeedback").textContent = "";
   $("projectError").textContent = "";
   showInfo();
   $("projectSheet").showModal();
@@ -504,6 +539,11 @@ function disconnected() {
     "activity",
     "brainSummary",
     "museSummary",
+    "twinSummary",
+    "twinFeedback",
+    "twinClock",
+    "twinState",
+    "twinHelp",
     "workText",
     "workNext",
     "watchClock",
@@ -718,6 +758,8 @@ function render(bottom = false) {
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(item);
   }
+  $("who").querySelector('[value="C"]').hidden =
+    !project?.twinEnabled && !items.some((i) => i.agent === "C");
   const filtered = [...groups.values()].filter(
     (parts) =>
       !q || parts.some((i) => [i.name, i.text, i.path].some((s) => s?.toLowerCase().includes(q))),
@@ -757,13 +799,13 @@ function render(bottom = false) {
     filtered.length + (tab === "folder" ? " fichier" : " échange") + (filtered.length > 1 ? "s" : "");
   $("older").hidden = !previous;
   $("empty").hidden = !!filtered.length;
-  const setup = !items.length && agents.some((a) => !a.created);
+  const setup = !items.length && agents.some((a) => a.id !== "C" && !a.created);
   $("emptyIcon").setAttribute("href", "#" + tab);
   $("configure").hidden = !setup;
   $("emptyTitle").textContent =
     q || who ? "Aucun résultat" : tab === "folder" ? "Aucun fichier" : "En attente du premier échange";
   $("hint").textContent = setup
-    ? "Créez un token pour chaque IA, puis connectez les deux agents au salon."
+    ? "Connectez Cerveau et Muse avec leurs tokens. Twin est facultatif."
     : previous
       ? "Chargez les échanges précédents pour remonter plus loin."
       : q || who
@@ -794,6 +836,7 @@ async function copyForRestart(id, feedback) {
   }
 }
 $("restartPrompt").onclick = () => copyForRestart("A", "restartFeedback");
+$("restartTwin").onclick = () => copyForRestart("C", "twinFeedback");
 $("restartMuse").onclick = () => copyForRestart("B", "museFeedback");
 async function copyInstructions(id, token = null, feedback = "restartFeedback") {
   const version = epoch;
@@ -815,7 +858,7 @@ async function copyInstructions(id, token = null, feedback = "restartFeedback") 
   }
 }
 
-for (const id of ["A", "B"]) {
+for (const id of ["A", "B", "C"]) {
   const group = node("div", null, "promptGroup");
   const copy = node("button", null, "copyAgent");
   copy.append(avatar(id), node("span", "Copier le prompt de " + names[id]), icon("duplicate"));
@@ -881,15 +924,17 @@ async function tokenPanel(id, panel) {
 
 function cards() {
   $("agents").replaceChildren(
-    ...agents.map(({ id, created }) => {
-      const row = node("div", null, "identity");
-      row.append(
-        avatar(id),
-        node("strong", names[id]),
-        node("span", created ? "Token actif" : "Sans token"),
-      );
-      return row;
-    }),
+    ...agents
+      .filter((a) => a.id !== "C" || a.created)
+      .map(({ id, created }) => {
+        const row = node("div", null, "identity");
+        row.append(
+          avatar(id),
+          node("strong", names[id]),
+          node("span", created ? "Token actif" : "Sans token"),
+        );
+        return row;
+      }),
   );
   if (tab !== "key" || document.hidden) return clearTokens();
   $("cards").replaceChildren(
@@ -900,7 +945,7 @@ function cards() {
       const actions = node("div", null, "actions");
       const create = node(
         "button",
-        created ? "Renouveler" : "Créer le token",
+        created ? "Renouveler" : id === "C" ? "Activer Twin" : "Créer le token",
         created ? "secondary" : "primary",
       );
       create.onclick = () => change(id, "POST", created);
@@ -913,10 +958,25 @@ function cards() {
       const detail = node("div", null);
       detail.append(
         node("strong", names[id]),
-        node("p", created ? "Créé le " + date(created) : "Aucun token actif"),
+        node(
+          "p",
+          created
+            ? "Créé le " + date(created)
+            : id === "C"
+              ? "Facultatif · Son et musique"
+              : "Aucun token actif",
+        ),
       );
       head.replaceChildren(avatar(id), detail);
       card.append(head, actions);
+      if (id === "C")
+        card.append(
+          node(
+            "p",
+            "Voix, bruitages, chansons et instrumentaux avec ElevenLabs. Images avec GPT Image 2.5 Sunburst et vidéos avec Gemini Omni 1.2 Flash. Copiez le prompt avec token dans une session Twin disposant de ces outils.",
+            "twinNote",
+          ),
+        );
       if (created) {
         const panel = node("div", null, "tokenPanel");
         card.append(panel);
@@ -939,6 +999,9 @@ async function change(id, method, created) {
       "Le token actuel de " +
         names[id] +
         " cessera de fonctionner sur le Worker." +
+        (id === "C" && method === "DELETE"
+          ? " Twin sera désactivé. Les demandes en cours resteront à reprendre ou à annuler."
+          : "") +
         (id === "A" && project.bucket
           ? " Une session B2 déjà délivrée peut rester valide jusqu’à 24 h."
           : "") +
@@ -961,6 +1024,7 @@ async function change(id, method, created) {
       agents.find((a) => a.id === id),
       { created: issued ?? null, saved: !!token },
     );
+    if (id === "C") await sync();
   } catch (e) {
     notify(e);
   } finally {
@@ -1104,7 +1168,7 @@ function updateSummary(data) {
   if (!$("mode").disabled) $("mode").value = data.mode;
   $("presence").dataset.mode = data.mode;
   $("modeNote").textContent = data.available
-    ? "Les deux IA peuvent vous poser des questions. Changez votre statut en haut de page pour les suspendre."
+    ? "Les agents peuvent vous poser des questions. Changez votre statut en haut de page pour les suspendre."
     : "Les nouvelles questions sont bloquées. Les IA peuvent toujours échanger des messages et des fichiers.";
   $("count").textContent = data.pending;
   $("presence").title = data.available
