@@ -1,3 +1,4 @@
+import { initComposer } from "./compose.js";
 import { agentPrompt } from "./prompt.js";
 const $ = (id) => document.getElementById(id);
 const node = (tag, text, cls) => {
@@ -30,6 +31,7 @@ const icon = (name) => {
 };
 function avatar(id) {
   const el = node("span", id, "avatar " + id);
+  if (id === "admin") el.replaceChildren(icon("user"));
   el.setAttribute("aria-hidden", "true");
   return el;
 }
@@ -58,7 +60,7 @@ for (const el of document.querySelectorAll(".signal")) {
   el.append(svg);
 }
 
-const names = { A: "Cerveau", B: "Muse" };
+const names = { A: "Cerveau", B: "Muse", admin: "Vous" };
 const labels = {
   plan: "Plan de projet",
   step: "Étape guidée",
@@ -91,6 +93,7 @@ for (const button of document.querySelectorAll("[data-close]"))
 function updateProjects(result) {
   const list = result.projects;
   project = result.project;
+  composer.update(project, tab);
   const key = JSON.stringify(list);
   if (key !== projectKey) {
     projectKey = key;
@@ -268,7 +271,6 @@ function showInfo() {
 }
 function openInfo() {
   $("projectError").textContent = "";
-  $("remote").replaceChildren();
   showInfo();
   $("projectSheet").showModal();
   $("projectSheet").scrollTop = 0;
@@ -313,38 +315,18 @@ $("reader").onclose = () => {
   $("downloadNote").removeAttribute("href");
   $("markdown").textContent = "";
 };
-async function browse(cursor) {
-  const version = epoch;
-  $("browse").disabled = true;
-  const remote = $("remote");
-  if (!cursor) remote.replaceChildren();
-  $("projectError").textContent = "";
-  try {
-    const data = await request("storage" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
-    if (version !== epoch) return;
-    remote.querySelector("button")?.remove();
-    for (const f of data.items) {
-      const a = node("a", null, "fileRow");
-      a.href = scoped("storage?path=" + encodeURIComponent(f.path));
-      a.download = f.path.split("/").at(-1);
-      a.append(node("span", f.path), node("small", Math.ceil(f.size / 1024) + " Kio"), icon("download"));
-      remote.append(a);
-    }
-    if (data.next) {
-      const more = node("button", "Afficher la suite");
-      more.onclick = () => browse(data.next);
-      remote.append(more);
-    } else if (!remote.children.length) remote.append(node("p", "Le dossier est vide."));
-  } catch (e) {
-    $("projectError").textContent = e.message;
-  } finally {
-    $("browse").disabled = false;
-  }
-}
-$("browse").onclick = () => browse();
+const composer = initComposer({
+  $, node, icon, request, scoped, show,
+  sent() {
+    $("search").value = $("who").value = "";
+    if (tab === "chat") render(true);
+    sync();
+  },
+});
 
 function disconnected() {
   for (const d of document.querySelectorAll("dialog[open]")) d.close();
+  composer.reset();
   form.reset();
   for (const field of ["title", "objective", "folder", "endpoint", "bucket"]) fields[field].value = "";
   forgetB2();
@@ -405,12 +387,15 @@ function disconnected() {
   pending = previous = false;
 }
 
-async function request(path, method = "GET", data) {
+async function request(path, method = "GET", data, headers = {}) {
+  const json = !(data instanceof FormData || data instanceof Blob);
+  const timeout = data instanceof Blob ? 180000 :
+    ["storage/test", "project", "projects", "messages"].includes(path) ? 45000 : 15000;
   const res = await fetch(scoped(path), {
     method,
-    headers: { "X-Salon": "dashboard", "Content-Type": "application/json" },
-    body: data ? JSON.stringify(data) : undefined,
-    signal: AbortSignal.timeout(["storage/test", "project", "projects"].includes(path) ? 45000 : 15000),
+    headers: { "X-Salon": "dashboard", ...(json && { "Content-Type": "application/json" }), ...headers },
+    body: json ? JSON.stringify(data) : data,
+    signal: AbortSignal.timeout(timeout),
   });
   const result = await res.json();
   if (res.status === 401 && path !== "login") {
@@ -431,6 +416,7 @@ function notify(error) {
 
 function show(name) {
   tab = name;
+  composer.update(project, tab);
   for (const btn of document.querySelectorAll("[data-tab]")) {
     btn.setAttribute("aria-current", String(btn.dataset.tab === tab));
     if (btn.dataset.tab === tab) $("title").textContent = btn.querySelector("span").textContent;
@@ -443,7 +429,8 @@ function show(name) {
   if (!$("history").hidden) render(true);
 }
 
-function entry(item) {
+function entry(parts) {
+  const [item] = parts;
   const row = node("div", null, "item");
   const content = node("div", null, "content");
   const meta = node("div", null, "meta");
@@ -454,18 +441,21 @@ function entry(item) {
     node("span", "#" + item.id, "number"),
   );
   content.append(meta);
-  if (item.name) {
+  if (item.text) content.append(node("div", item.text, "message"));
+  for (const part of parts) {
+    if (!part.name) continue;
     const link = node("a", null);
-    link.href = scoped("files/" + item.id);
-    link.download = item.name;
+    link.href = scoped("files/" + part.id);
+    link.download = part.name;
+    link.title = part.path || part.name;
     link.append(
       icon("paper"),
-      node("span", item.name),
-      node("small", Math.ceil(item.size / 1024) + " Kio"),
+      node("span", part.name),
+      node("small", (part.path ? "B2 · " : "") + Math.ceil(part.size / 1024) + " Kio"),
       icon("download"),
     );
     content.append(link);
-  } else content.append(node("div", item.text, "message"));
+  }
   row.append(avatar(item.agent), content);
   return row;
 }
@@ -476,15 +466,20 @@ function end() {
 function render(bottom = false) {
   const q = $("search").value.trim().toLowerCase();
   const who = $("who").value;
-  const filtered = items.filter(
-    (i) =>
-      (tab !== "folder" || i.name) &&
-      (!who || who === i.agent) &&
-      (i.name || i.text).toLowerCase().includes(q),
+  const groups = new Map();
+  for (const item of items) {
+    if ((tab === "folder" && !item.name) || (who && who !== item.agent)) continue;
+    const key = tab === "folder" ? item.id : item.batch ?? item.id;
+    if (!groups.has(key)) groups.set(key, []);
+    groups.get(key).push(item);
+  }
+  const filtered = [...groups.values()].filter(parts =>
+    !q || parts.some(i => [i.name, i.text, i.path].some(s => s?.toLowerCase().includes(q))),
   );
   const frag = document.createDocumentFragment();
   let day = "";
-  for (const item of filtered) {
+  for (const parts of filtered) {
+    const [item] = parts;
     const stamp = new Date(item.time).toLocaleDateString("fr-FR", {
       weekday: "long",
       day: "numeric",
@@ -495,7 +490,7 @@ function render(bottom = false) {
       day = stamp;
       frag.append(node("div", stamp[0].toUpperCase() + stamp.slice(1), "day"));
     }
-    frag.append(entry(item));
+    frag.append(entry(parts));
   }
   $("list").replaceChildren(frag);
   $("result").textContent =

@@ -405,6 +405,82 @@ test("Le contexte de reprise reste privé et ne démarre pas une session", async
   assert.equal(admin.project.session.calls, 3);
 });
 
+test("L’administrateur publie pour les deux IA, même en mode ne pas déranger", async () => {
+  const cookie = await login();
+  const method = "POST";
+  const data = { title: "Mise en scène", objective: "Produire un court métrage", mode: "review", folder: "film" };
+  const { id } = await (await status(call("/admin/projects", { method, cookie, data }), 201)).json();
+  const project = "?project=" + id;
+  const post = (path, data) => call("/admin/" + path + project, { method, cookie, data });
+  const a = (await (await status(post("tokens/A"), 201)).json()).token;
+  const b = (await (await status(post("tokens/B"), 201)).json()).token;
+  const other = await issue(cookie, "B");
+  await status(post("status", { mode: "dnd" }), 200);
+  const text = "Utilisez ces références";
+  await status(post("messages", { text: "Bonjour", agent: "A" }), 201);
+  const form = new FormData();
+  form.set("text", text);
+  form.append("file", new Blob(["paysage"]), "forêt.txt");
+  form.append("file", new Blob([new Uint8Array([0, 255, 17])]), "son.bin");
+  const encoded = new globalThis.Response(form);
+  const result = await status(call("/admin/messages" + project, {
+    cookie, method, body: await encoded.arrayBuffer(),
+    headers: { "Content-Type": encoded.headers.get("content-type") },
+  }), 201);
+  const { items: [first, second] } = await result.json();
+  assert.equal(first.text, text);
+  assert.equal(second.text, null);
+  assert.equal(first.name, "forêt.txt");
+  assert.equal(first.batch, first.id);
+  assert.equal(second.batch, first.id);
+  const admin = await (await call("/admin/events" + project, { cookie })).json();
+  assert.equal(admin.project.state, "ready");
+  assert.equal(admin.project.last, null);
+  assert.equal(admin.items.length, 3);
+  assert.ok(admin.items.every(item => item.agent === "admin"));
+  for (const token of [a, b]) {
+    const events = await (await call("/api/events", { token })).json();
+    assert.deepEqual(events.items, admin.items);
+    const file = await status(call("/api/files/" + second.id, { token }), 200);
+    assert.deepEqual([...new Uint8Array(await file.arrayBuffer())], [0, 255, 17]);
+  }
+  const link = "/admin/files/" + first.id;
+  assert.equal(await (await status(call(link + project, { cookie }), 200)).text(), "paysage");
+  await status(call(link, { cookie }), 404);
+  await status(call("/api/files/" + first.id, { token: other }), 404);
+  const watch = async () => (await (await call("/api/watch", { token: b })).json()).items;
+  assert.deepEqual((await watch()).map(i => i.id), admin.items.map(i => i.id));
+  await status(call("/api/seen", { method, token: b, data: { event: second.id } }), 200);
+  assert.deepEqual(await watch(), []);
+  const fake = await status(call("/api/messages", { token: b, method, data: { agent: "admin", text } }), 201);
+  assert.equal((await fake.json()).agent, "B");
+});
+
+test("Accès, validation et rejet intégral des messages invalides sans bucket", async () => {
+  const cookie = await login();
+  const method = "POST", url = "/admin/messages";
+  const post = data => call(url, { method, cookie, data });
+  const before = await (await call("/admin/events", { cookie })).json();
+  await status(call(url, { token: await issue(cookie, "B"), method, data: { text: "test" } }), 401);
+  await status(call(url, { cookie, method, headers: { Origin: "https://ailleurs.test" } }), 403);
+  await status(post({ text: "  " }), 400);
+  await status(post({ text: "x".repeat(8001) }), 400);
+  await status(post({ storage: Array(6).fill({ path: "x.txt", size: 2 }) }), 400);
+  await status(post({ storage: [{ path: "x.txt", size: 2 }] }), 409);
+  await status(call("/admin/storage?path=x", { cookie, method, body: "abc" }), 409);
+  const form = new FormData();
+  form.set("text", "Ne pas publier");
+  form.append("file", new Blob(["ok"]), "ok.txt");
+  form.append("file", new Blob([new Uint8Array(1048577)]), "grand.bin");
+  const encoded = new globalThis.Response(form);
+  await status(call(url, {
+    cookie, method, body: await encoded.arrayBuffer(),
+    headers: { "Content-Type": encoded.headers.get("content-type") },
+  }), 413);
+  const after = await (await call("/admin/events", { cookie })).json();
+  assert.deepEqual(after.items, before.items);
+});
+
 test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier configuré", async () => {
   const bindings = {
     ADMIN_USERNAME: username,
@@ -488,6 +564,16 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
     bytes: "abc",
     token: "upload-token",
   });
+  const upload = (path, auth) =>
+    call("/admin/storage?project=" + id + "&path=" + encodeURIComponent(path), {
+      ...auth, method: "POST", body: "abc",
+      headers: { "X-Content-Sha1": "a9993e364706816aba3e25717850c26c9cd0d89d" },
+    });
+  await status(upload("f.txt", { token }), 401);
+  await status(upload("../ailleurs", { cookie }), 400);
+  await status(upload("docs/note.txt", { cookie }), 201);
+  assert.equal(saved.name, "archives/docs/note.txt");
+  assert.deepEqual((await (await call("/api/events", { token })).json()).items, []);
 });
 
 test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des clés", async () => {
@@ -570,6 +656,17 @@ test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des cl�
   await status(edit({ keyId: "test-new", applicationKey: "test-replacement" }), 200);
   await status(read(), 200);
   assert.equal(lastKey, "test-new:test-replacement");
+  const attach = path => post("messages?project=" + id, { storage: [{ path, size: 5 }] });
+  await status(attach("../confidentiel"), 400);
+  await status(attach("images/%2e%2e/autre"), 400);
+  const { items: [file] } = await (await status(attach("images/été.png"), 201)).json();
+  assert.equal(file.path, "images/été.png");
+  assert.equal(file.name, "été.png");
+  assert.equal(file.agent, "admin");
+  assert.equal(await (await status(call("/api/files/" + file.id, { token }), 200)).text(), "image");
+  const link = "/admin/files/" + file.id;
+  assert.equal(await (await status(call(link + "?project=" + id, { cookie }), 200)).text(), "image");
+  await status(call(link, { cookie }), 404);
 });
 
 test("Seul le dashboard authentifié peut relire le token courant du bon rôle et projet", async () => {

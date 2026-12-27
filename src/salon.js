@@ -1,5 +1,6 @@
 import { DurableObject } from "cloudflare:workers";
 
+import { relativePath } from "./storage.js";
 import { Projects, migrate } from "./projects.js";
 import { Questions } from "./questions.js";
 import { seal, unseal } from "./tokens.js";
@@ -63,6 +64,59 @@ function cursor(params, key) {
   if (value === null) return null;
   if (!/^\d+$/.test(value) || !Number.isSafeInteger(+value)) fail(400, "Curseur invalide");
   return +value;
+}
+
+function validateName(name) {
+  if (
+    !name || name.length > 150 ||
+    /[\\/\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(name) ||
+    /^\.{1,2}$/.test(name)
+  ) fail(400, "Nom de fichier invalide (150 caractères maximum).");
+}
+
+// Petites pièces jointes dans SQLite, références B2 relatives au dossier de la conversation.
+async function adminMessage(request, hasBucket) {
+  let text, references = [], files = [];
+  if (request.headers.get("content-type")?.startsWith("multipart/form-data;")) {
+    const bytes = await readBytes(request, 5 * MiB + 128 * 1024);
+    try {
+      const form = await new Response(bytes, { headers: {
+        "Content-Type": request.headers.get("content-type"),
+      } }).formData();
+      text = form.get("text") ?? "";
+      files = form.getAll("file");
+      references = JSON.parse(form.get("storage") ?? "[]");
+    } catch {
+      fail(400, "Formulaire de message invalide.");
+    }
+  } else {
+    const body = await parse(request, 128 * 1024);
+    text = body.text ?? "";
+    references = body.storage ?? [];
+  }
+  if (typeof text !== "string" || text.length > 8000)
+    fail(400, "Message limité à 8 000 caractères.");
+  if (!Array.isArray(references) || files.length + references.length > 5)
+    fail(400, "Cinq pièces jointes maximum par message.");
+  if (!text.trim() && !files.length && !references.length)
+    fail(400, "Écrivez un message ou ajoutez un fichier.");
+  if (references.length && !hasBucket) fail(409, "Aucun bucket B2 lié à cette conversation.");
+  const parts = [];
+  for (const file of files) {
+    if (!(file instanceof File) || !file.size) fail(400, "Fichier vide ou invalide.");
+    if (file.size > MiB) fail(413, "Utilisez le bucket B2 pour les fichiers de plus de 1 Mio.");
+    const name = file.name.trim();
+    validateName(name);
+    parts.push({ name, size: file.size, bytes: await file.arrayBuffer() });
+  }
+  for (const ref of references) {
+    const path = relativePath(ref?.path);
+    if (!Number.isSafeInteger(ref.size) || ref.size < 0) fail(400, "Taille B2 invalide.");
+    parts.push({ name: path.split("/").at(-1), size: ref.size, path });
+  }
+  if (!parts.length) parts.push({});
+  parts[0].text = text.trim() || null;
+  return parts;
 }
 
 export class Salon extends DurableObject {
@@ -171,7 +225,12 @@ export class Salon extends DurableObject {
       requireSession();
       return json({ ok: true });
     }
-    if (path === "/admin/storage" && method === "GET")
+    if (path === "/admin/messages" && method === "POST") {
+      const parts = await adminMessage(request, !!this.projects.get(id).bucket);
+      requireSession();
+      return json({ items: this.publish(id, "admin", parts) }, 201);
+    }
+    if (path === "/admin/storage" && (method === "GET" || method === "POST"))
       return this.projects.files(id, request, url, requireSession);
     if (path === "/admin/status" && method === "POST") {
       const body = await parse(request);
@@ -243,7 +302,7 @@ export class Salon extends DurableObject {
         })),
       });
     }
-    return this.download(request, path, id);
+    return this.download(request, path, id, requireSession);
   }
 
   list(params, project) {
@@ -257,7 +316,7 @@ export class Salon extends DurableObject {
     const order = forward ? "ASC" : "DESC";
     const items = this.sql
       .exec(
-        `SELECT id,agent,time,text,name,size FROM events WHERE project=? AND ${where} ORDER BY id ${order} LIMIT ?`,
+        `SELECT id,agent,time,text,name,size,batch,path FROM events WHERE project=? AND ${where} ORDER BY id ${order} LIMIT ?`,
         project,
         after ?? before ?? Number.MAX_SAFE_INTEGER,
         limit + 1,
@@ -266,18 +325,28 @@ export class Salon extends DurableObject {
     const more = items.length > limit;
     if (more) items.pop();
     if (!forward) items.reverse();
+    for (const item of items) {
+      if (item.batch === null) delete item.batch;
+      if (item.path === null) delete item.path;
+    }
     return { items, more };
   }
 
-  download(request, path, project) {
+  download(request, path, project, check) {
     const match = path.match(/^\/(?:api|admin)\/files\/(\d+)$/);
     if (match && request.method === "GET" && Number.isSafeInteger(+match[1])) {
       const [row] = this.sql.exec(
-        "SELECT name,data FROM events JOIN files USING(id) WHERE id=? AND project=?",
+        "SELECT name,data,path FROM events LEFT JOIN files USING(id) WHERE id=? AND project=? AND name IS NOT NULL",
         +match[1],
         project,
       );
       if (!row) fail(404, "Fichier introuvable");
+      if (row.path) {
+        const url = new URL(request.url);
+        url.search = "";
+        url.searchParams.set("path", row.path);
+        return this.projects.files(project, request, url, check);
+      }
       return new Response(row.data, {
         headers: {
           "Content-Type": "application/octet-stream",
@@ -377,7 +446,7 @@ export class Salon extends DurableObject {
       if (question) return json(questions.get(+question[1], agent));
       if (path === "/api/me") return json({ project: id, agent, peer: agent === "A" ? "B" : "A" });
       if (path === "/api/events") return json({ agent, ...this.list(url.searchParams, id) });
-      return this.download(request, path, id);
+      return this.download(request, path, id, authenticate);
     }
     if (request.method !== "POST") fail(405, "Méthode refusée");
     if (path === "/api/questions") {
@@ -402,42 +471,42 @@ export class Salon extends DurableObject {
       } catch {
         fail(400, "Encodage de nom invalide");
       }
-      if (
-        !name ||
-        name.length > 150 ||
-        /[\\/\x00-\x1f\x7f\u202a-\u202e\u2066-\u2069]/u.test(name) ||
-        /^\.{1,2}$/.test(name)
-      ) {
-        fail(400, "X-File-Name invalide");
-      }
+      validateName(name);
       bytes = await readBytes(request, MiB);
     } else fail(404, "Ressource introuvable");
 
     // Une révocation a pu intervenir pendant la lecture du corps.
     authenticate();
-    const size = bytes?.byteLength ?? null;
-    const cost = size ?? new TextEncoder().encode(text).length;
-    const time = Date.now();
-    const event = this.ctx.storage.transactionSync(() => {
-      const { bytes: used } = this.sql.exec("SELECT bytes FROM usage WHERE id=1").one();
-      if (used + cost + 512 > 256 * MiB) fail(507, "Quota du salon atteint");
-      const { id: eventId } = this.sql
-        .exec(
-          "INSERT INTO events(project,agent,time,text,name,size) VALUES(?,?,?,?,?,?) RETURNING id",
-          id,
-          agent,
-          time,
-          text,
-          name,
-          size,
-        )
-        .one();
-      if (bytes) this.sql.exec("INSERT INTO files VALUES (?,?)", eventId, bytes);
-      this.sql.exec("UPDATE usage SET bytes=bytes+? WHERE id=1", cost + 512);
-      return { id: eventId, agent, time, text, name, size };
-    });
+    const [event] = this.publish(id, agent, [{ text, name, size: bytes?.byteLength, bytes }]);
     if (agent === "A") await this.projects.activity(id);
     return json(event, 201);
+  }
+
+  // Les pièces gardent leurs propres identifiants pour la commande « recevoir ».
+  // Une transaction commune empêche une publication partielle ou entrelacée.
+  publish(project, agent, parts) {
+    const time = Date.now();
+    const encoder = new TextEncoder();
+    const cost = parts.reduce((sum, p) => sum + 512 + (p.bytes?.byteLength ?? 0) +
+      encoder.encode((p.text ?? "") + (p.path ?? "") + (p.name ?? "")).length, 0);
+    return this.ctx.storage.transactionSync(() => {
+      const { bytes: used } = this.sql.exec("SELECT bytes FROM usage WHERE id=1").one();
+      if (used + cost > 256 * MiB) fail(507, "Quota du salon atteint");
+      this.sql.exec("UPDATE usage SET bytes=bytes+? WHERE id=1", cost);
+      let first;
+      return parts.map(({ text = null, name = null, size = null, bytes, path = null }) => {
+        const { id } = this.sql.exec(
+          "INSERT INTO events(project,agent,time,text,name,size,batch,path) VALUES(?,?,?,?,?,?,?,?) RETURNING id",
+          project, agent, time, text, name, size, first ?? null, path,
+        ).one();
+        if (bytes) this.sql.exec("INSERT INTO files VALUES (?,?)", id, bytes);
+        if (!first && parts.length > 1) {
+          first = id;
+          this.sql.exec("UPDATE events SET batch=? WHERE id=?", id, id);
+        }
+        return { id, agent, time, text, name, size, ...(first && { batch: first }), ...(path && { path }) };
+      });
+    });
   }
 
   async fetch(request) {

@@ -1564,3 +1564,130 @@ dialog .actions {
     width: 100%;
   }
 }
+
+/* Interventions de l’administrateur et documents du projet */
+.avatar.admin {
+  background: #d3eee2;
+  color: #075139;
+  border-radius: 10px;
+}
+#composer {
+  flex: none;
+  background: white;
+  border: 1px solid #cfd0cb;
+  border-radius: 14px;
+  padding: 8px;
+  margin-top: 6px;
+}
+#composer:focus-within {
+  border-color: #687970;
+  box-shadow: 0 0 0 2px #0677541c;
+}
+.composeRow, #queued, .stored {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+#draft {
+  border: 0;
+  outline: 0;
+  padding: 10px 6px;
+  line-height: 1.4;
+  resize: none;
+  max-height: min(120px, 18dvh);
+  flex: 1;
+  field-sizing: content;
+}
+#attach, #chooseB2 {
+  padding: 11px 9px;
+  color: var(--dim);
+}
+#send {
+  background: var(--green);
+  padding: 11px 15px;
+  border-radius: 9px;
+}
+#send:disabled {
+  cursor: default;
+  opacity: .48;
+}
+#send:not(:disabled):hover {
+  background: #05543e;
+}
+#queued {
+  flex-wrap: wrap;
+  max-height: min(130px, 16dvh);
+  overflow: auto;
+}
+#queued:not(:empty) {
+  padding: 3px 4px 8px;
+}
+#queued button {
+  font-size: 13px;
+  max-width: 100%;
+  gap: 6px;
+  background: #eef2ef;
+  padding: 8px;
+}
+#queued button span, .stored a span {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+#queued svg {
+  width: 15px;
+  height: 15px;
+}
+#sendStatus:not(:empty), #uploadStatus:not(:empty) {
+  padding: 4px 8px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+#bucketDocs {
+  margin-bottom: 12px;
+}
+#uploadDocs {
+  margin: 15px 0 6px;
+}
+.stored {
+  border-bottom: 1px solid var(--faint);
+  padding: 5px 0;
+}
+.stored .fileRow {
+  flex: 1;
+  border: 0;
+  padding: 10px 5px;
+  gap: 6px;
+}
+.stored a span {
+  flex: 1;
+  white-space: normal;
+}
+#remote > button {
+  margin-top: 9px;
+}
+#history footer {
+  padding-top: 3px;
+  flex: none;
+}
+#history .blank {
+  margin-top: clamp(8px, 4vh, 60px);
+}
+@media (max-width: 590px) {
+  #composer {
+    padding: 5px;
+    margin-top: 2px;
+  }
+  .composeRow { gap: 1px; }
+  #send span { display: none; }
+  #send { padding: 10px; }
+  #attach, #chooseB2 { padding: 10px 6px; }
+  #draft { padding-inline: 5px; }
+  .filters .pick select { max-width: 139px; }
+  .stored .fileRow { flex-wrap: wrap; }
+  .stored .fileRow span { flex-basis: 100%; }
+  #history footer button { padding-block: 6px; }
+}
+@media (max-height: 580px) {
+  #dash { min-height: 540px; }
+}

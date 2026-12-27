@@ -34,6 +34,8 @@ for (const [agent, peer] of [
           : ["contexte", "reprendre", "pause", "valider", "terminer", "notes", "note", "sauver"];
       assert.deepEqual(new Set(examples), new Set(commands.filter((cmd) => !excluded.includes(cmd))));
       assert.match(prompt, /dnd ou offline/);
+      assert.match(prompt, /"agent":"admin"/);
+      assert.match(prompt, /même batch/);
       assert.match(prompt, /GET \/api\/me/);
       assert.match(prompt, /POST \/api\/questions .*"images"/);
     },

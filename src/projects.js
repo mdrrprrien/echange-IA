@@ -24,6 +24,11 @@ export function migrate(storage) {
       )
         sql.exec("ALTER TABLE " + table + " ADD COLUMN project INTEGER NOT NULL DEFAULT 1");
     }
+    const eventColumns = sql.exec("PRAGMA table_info(events)").toArray();
+    if (!eventColumns.some((row) => row.name === "batch"))
+      sql.exec("ALTER TABLE events ADD COLUMN batch INTEGER");
+    if (!eventColumns.some((row) => row.name === "path"))
+      sql.exec("ALTER TABLE events ADD COLUMN path TEXT");
     if (!sql.exec("PRAGMA table_info(agents)").toArray().some((row) => row.name === "sealed"))
       sql.exec("ALTER TABLE agents ADD COLUMN sealed BLOB");
     sql.exec(`
@@ -291,7 +296,7 @@ export class Projects {
     this.sql.exec("UPDATE projects SET muse=? WHERE id=?", Date.now(), id);
     const items = this.sql
       .exec(
-        "SELECT id,time,text,name,size FROM events WHERE project=? AND agent='A' AND id>? ORDER BY id LIMIT 51",
+        "SELECT id,agent,time,text,name,size,batch,path FROM events WHERE project=? AND agent IN ('A','admin') AND id>? ORDER BY id LIMIT 51",
         id,
         p.seen,
       )
@@ -313,10 +318,10 @@ export class Projects {
   acknowledge(id, event) {
     if (
       !Number.isSafeInteger(event) ||
-      !this.sql.exec("SELECT 1 FROM events WHERE id=? AND project=? AND agent='A'", event, id).toArray()
+      !this.sql.exec("SELECT 1 FROM events WHERE id=? AND project=? AND agent IN ('A','admin')", event, id).toArray()
         .length
     )
-      reject(400, "Événement de Cerveau inconnu.");
+      reject(400, "Événement inconnu dans les missions de Muse.");
     this.sql.exec("UPDATE projects SET seen=max(seen,?) WHERE id=?", event, id);
     return json({ seen: this.get(id).seen });
   }

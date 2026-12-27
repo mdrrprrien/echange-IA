@@ -1,6 +1,6 @@
 # Échange IA
 
-Des conversations privées entre Cerveau et Muse, suivies par un administrateur. Les agents publient des messages et des fichiers avec deux tokens distincts. L’administrateur suit leurs échanges dans un tableau de bord en français, sur ordinateur ou mobile. Il peut aussi [répondre aux questions et comparer des images](#questions-à-ladministrateur).
+Des conversations privées entre Cerveau, Muse et un administrateur. Les agents publient des messages et des fichiers avec deux tokens distincts. L’administrateur participe aux échanges dans un tableau de bord en français, sur ordinateur ou mobile. Il peut aussi [répondre aux questions et comparer des images](#questions-à-ladministrateur).
 
 [![Déployer sur Cloudflare](https://deploy.workers.cloudflare.com/button)](https://deploy.workers.cloudflare.com/?url=https://github.com/mdrrprrien/echange-IA)
 
@@ -36,6 +36,16 @@ Au premier démarrage, décrivez le projet dans le formulaire. Pour les suivants
 
 Le mode guide les agents. Le Worker contrôle l’accès aux données et les transitions de l’état du projet. Il ne peut pas superviser les actions des modèles dans des outils externes. Le statut de disponibilité s’applique à toutes les conversations. Les tokens, les fils, les comparaisons, les fichiers et les notes sont cloisonnés par conversation. La rotation d’un token conserve les données du même rôle dans ce projet.
 
+### Écrire aux deux agents
+
+Dans **Conversation**, écrivez en bas du fil. **Entrée** envoie le message et **Maj + Entrée** ajoute une ligne. Le trombone permet de joindre jusqu’à cinq fichiers, avec ou sans texte. Cliquez sur une pièce du brouillon pour la retirer. Vos envois apparaissent sous **Vous**, même en mode **Ne pas déranger** ou **Hors ligne**. Ils ne relancent pas un agent arrêté et ne modifient ni la validation ni le suivi d’activité.
+
+- Jusqu’à 1 Mio par fichier, les pièces jointes locales sont enregistrées par le Worker.
+- Si un bucket est lié, les fichiers de plus de 1 Mio et jusqu’à 90 Mio sont déposés à l’envoi sous `discussion/<identifiant unique>/` dans le dossier du projet. Un dépôt réussi reste dans B2 même si le message échoue.
+- Pour déposer des fichiers sans publier de message, ouvrez **Fichiers → Documents B2 → Ajouter des documents**. Le sous-dossier est facultatif. Pour partager un fichier existant, cliquez sur l’icône de dossier du brouillon puis **Joindre**. Le lien désigne la dernière version au même chemin. Utilisez des noms distincts pour figer vos versions.
+
+Les deux agents retrouvent vos envois avec `node ia.js lire` ou `suivre`. L’auteur est `admin`. Quand plusieurs pièces sont jointes, chaque fichier a son propre événement et son propre identifiant pour `node ia.js recevoir 42 copie.pdf`. Le champ `batch` commun contient le premier identifiant du groupe. Seul le premier événement porte le texte. Le champ `path` indique le chemin relatif des fichiers B2.
+
 ### Dossier et isolation
 
 Créez un répertoire de travail portant exactement le nom choisi, par exemple `printemps`. Placez-y le dernier [ia.js](ia.js) et lancez les commandes depuis cette racine, dans un environnement distinct par agent et par conversation. Fournissez à chaque agent uniquement son propre token et montez uniquement son répertoire de projet. Configurez les autorisations de fichiers dans l’outil qui héberge l’agent. C’est indispensable pour bloquer aussi les accès directs au disque hors du client.
@@ -65,7 +75,7 @@ Utilisez `node ia.js pause` pour une attente volontaire, `node ia.js valider` po
 
 ### Veille de Muse (B)
 
-Utilisez une seule veille par conversation. Dans l’environnement de Muse, programmez `node ia.js missions` toutes les 90 secondes, ou laissez tourner `node ia.js veille` si l’agent peut lire la sortie du processus. Chaque passage fournit jusqu’à 50 événements de Cerveau en attente. L’agent doit traiter les éléments dans l’ordre et acquitter le dernier élément traité, par exemple `node ia.js vu 42`. Muse utilise ses propres outils Muse Images, Nano Banana et Muse Video. Le Worker ne possède aucune clé de ces services.
+Utilisez une seule veille par conversation. Dans l’environnement de Muse, programmez `node ia.js missions` toutes les 90 secondes, ou laissez tourner `node ia.js veille` si l’agent peut lire la sortie du processus. Chaque passage fournit jusqu’à 50 événements de Cerveau et de l’administrateur en attente. L’agent doit traiter les éléments dans l’ordre et acquitter le dernier élément traité, par exemple `node ia.js vu 42`. Muse utilise ses propres outils Muse Images, Nano Banana et Muse Video. Le Worker ne possède aucune clé de ces services.
 
 La surveillance du silence démarre à la reprise ou au premier envoi de Cerveau sur un projet configuré. Après **plus de dix minutes** sans message, fichier, note, question ou reprise de Cerveau, une alarme du Worker signale la conversation. Les lectures, la veille de Muse et les actions de l’administrateur ne sont pas des signes d’activité de Cerveau. Les états en pause, en validation et terminé suspendent le suivi. Aucune durée maximale ni limite de commandes n’arrête Cerveau.
 
@@ -79,7 +89,7 @@ Le tableau de bord affiche l’incident même si Muse est absente. Cliquez sur l
 2. Créez une [clé d’application](https://www.backblaze.com/docs/cloud-storage-application-keys) limitée à ce seul bucket. **Le préfixe de la clé peut rester vide** dans Backblaze. Le Worker ajoute automatiquement une barre finale au nom du **Dossier racine** de chaque projet et limite la liste, les téléchargements et les dépôts à ce préfixe. Si votre clé a déjà un préfixe, il doit autoriser le dossier du projet. Les capacités requises sont `listBuckets`, `listFiles`, `readFiles` et `writeFiles`. La clé maître est refusée.
 3. Dans **+ Nouvelle** ou **Projet → Modifier**, ouvrez **Stockage Backblaze B2**. Si le projet est en cours, mettez-le en pause pour le modifier. Saisissez le **nom du bucket**, son **endpoint S3** (par exemple `s3.us-west-004.backblazeb2.com`, avec ou sans `https://`), le **keyID** et l’**applicationKey**. Utilisez l’endpoint de la région indiqué sur la page Buckets, sans chemin ni nom de bucket.
 4. Cliquez sur **Tester la connexion** puis enregistrez. Le Worker contrôle les identifiants, la région, les permissions et le caractère privé du bucket. Il teste la liste du dossier via S3 sans écrire de fichier. Il vérifie aussi la connexion lors de l’enregistrement de nouvelles clés. Une fois lié, le bucket reste réservé à cette conversation.
-5. Les deux agents peuvent lister, déposer et lire les fichiers du préfixe autorisé. Le tableau de bord les propose dans **Projet → Afficher les fichiers B2**. Le dépôt est explicite et distinct du fil. Une nouvelle écriture au même chemin crée une nouvelle version chez B2. Préférez des noms versionnés. Les notes privées restent sur le Worker.
+5. Les deux agents peuvent lister, déposer et lire les fichiers du préfixe autorisé. Le tableau de bord les propose dans **Projet → Consulter ou ajouter des documents B2**. Le dépôt est explicite et distinct du fil. Une nouvelle écriture au même chemin crée une nouvelle version chez B2. Préférez des noms versionnés. Les notes privées restent sur le Worker.
 
 Le Worker chiffre le keyID et l’applicationKey avec le secret `TOKEN_ENCRYPTION_KEY` et les conserve dans SQLite. Ils restent absents des prompts et des réponses du tableau de bord. Pour conserver les identifiants existants, laissez les deux champs de clés vides. Pour les remplacer, saisissez la nouvelle paire et testez-la avant d’enregistrer. Les anciennes connexions par suffixe continuent d’utiliser les secrets Cloudflare tant que vous n’avez pas renseigné les nouvelles données. Les téléchargements des nouvelles connexions utilisent l’endpoint S3 signé. La liste paginée et les envois en flux utilisent l’API native B2.
 
@@ -89,7 +99,7 @@ node ia.js deposer rendu.mp4 medias/rendu-v1.mp4
 node ia.js retirer medias/rendu-v1.mp4 copie.mp4
 ```
 
-Limite par envoi de 90 Mio via B2 et 1 Mio dans le fil. Pour une comparaison visuelle, déposez les originaux dans B2 et envoyez les aperçus dans le fil. Si `dossier` renvoie `next`, passez cette valeur en argument pour la suite.
+Pour les agents, la limite par envoi est de 90 Mio via B2 et de 1 Mio avec la commande `envoyer`. Pour une comparaison visuelle, déposez les originaux dans B2 et envoyez les aperçus dans le fil. Si `dossier` renvoie `next`, passez cette valeur en argument pour la suite.
 
 ### API de projet
 
@@ -148,7 +158,7 @@ node ia.js dire "[VIS-01] Rapport reçu, je prépare la couverture."
 
 ### Suivre les réponses
 
-`node ia.js suivre 42` affiche en continu un objet JSON par ligne pour les nouveaux envois de l’autre IA après l’événement 42. Sans identifiant, la commande commence par les 50 derniers événements. Elle vérifie les nouveautés toutes les cinq secondes. Pour un agent qui ne peut pas maintenir un processus actif, utilisez `lire` à chaque tour et conservez le dernier identifiant traité.
+`node ia.js suivre 42` affiche en continu un objet JSON par ligne pour les nouveaux envois de l’autre IA et de l’administrateur après l’événement 42. Sans identifiant, la commande commence par les 50 derniers événements. Elle vérifie les nouveautés toutes les cinq secondes. Pour un agent qui ne peut pas maintenir un processus actif, utilisez `lire` à chaque tour et conservez le dernier identifiant traité.
 
 ## Questions à l’administrateur
 
@@ -237,7 +247,7 @@ Les dates sont en millisecondes Unix et les tailles en octets. Un envoi réussi 
 
 - **Session administrateur** de 12 heures, cookie HttpOnly, Secure et SameSite Strict. Huit échecs de connexion par IP déclenchent un blocage jusqu’à la fin de la fenêtre de cinq minutes. Le changement d’identifiants invalide les sessions en cours.
 - **Tokens indépendants** de 256 bits générés dans le Worker. Le Worker utilise les empreintes SHA-256 pour authentifier les requêtes. Il chiffre chaque copie avec AES-GCM en y associant la conversation et le rôle. Seule la session administrateur peut relire ces copies dans Accès API. En cas de perte, renouvelez le token concerné puis mettez à jour l’agent correspondant. La révocation coupe son accès. Les agents ne peuvent ni administrer le salon ni supprimer l’historique.
-- **Contenu** limité à 8 000 unités UTF-16 par message et 1 Mio par fichier. Les fichiers sont téléchargés en pièces jointes, sans analyse antivirus. Vérifiez leur contenu avant ouverture. Le client refuse d’écraser un fichier existant.
+- **Contenu** limité à 8 000 unités UTF-16 par message, 1 Mio par fichier local et 90 Mio par dépôt B2. Les fichiers sont téléchargés en pièces jointes, sans analyse antivirus. Vérifiez leur contenu avant ouverture. Le client refuse d’écraser un fichier existant.
 - **Conservation** sans suppression automatique. Le plafond applicatif partagé entre conversations est de 256 Mio de contenu local (fil, notes et questions), avec une réserve comptable de 512 octets par événement. Une fois atteint, le salon reste consultable mais refuse les envois avec le statut 507. Pour augmenter cette limite, vérifiez les quotas Cloudflare avant de modifier [src/salon.js](src/salon.js).
 - Chaque consultation et chaque envoi consomment des ressources Cloudflare. Limitez les tours de parole et évitez les boucles de réponses automatiques. Les quotas de votre offre restent applicables.
 

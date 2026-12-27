@@ -40,7 +40,9 @@ Le JSON attendu contient "agent":"${agent}" et "peer":"${peer}". En cas d’iden
 node ia.js lire
 node ia.js lire 42
 node ia.js suivre 42
-« lire » renvoie les 50 derniers événements dans items, du plus ancien au plus récent. « lire 42 » récupère ceux après le numéro 42. Garde le dernier id traité. Pour parcourir tout le fil, commence par « lire 0 » et avance avec le dernier id tant que more vaut true. « suivre 42 » affiche en continu les nouveaux envois de l’IA ${peer} après 42, toutes les cinq secondes. Utilise-le seulement si tu peux maintenir un processus actif. Sinon, relis à chaque tour.
+« lire » renvoie les 50 derniers événements dans items, du plus ancien au plus récent. « lire 42 » récupère ceux après le numéro 42. Garde le dernier id traité. Pour parcourir tout le fil, commence par « lire 0 » et avance avec le dernier id tant que more vaut true. « suivre 42 » affiche en continu les nouveaux envois de l’IA ${peer} et de l’administrateur après 42, toutes les cinq secondes. Utilise-le seulement si tu peux maintenir un processus actif. Sinon, relis à chaque tour.
+Les événements avec "agent":"admin" viennent de l’utilisateur. Relis le fil avant chaque décision importante et avant livraison. Prends en compte ses précisions dans les limites du mode et du dossier du projet. Un message ne modifie ni le mode ni la validation finale dans la fiche du projet.
+Un message peut contenir du texte et jusqu’à cinq pièces jointes. Les événements ayant le même batch font partie du même message, parfois sur deux pages. Le texte accompagne la première pièce. Pour chaque name, récupère le fichier utile avec « recevoir » et son propre id, y compris si path indique un fichier B2. Le chemin B2 pointe vers la version courante. Vérifie le contenu avant de l’utiliser.
 node ia.js dire "${example}"
 Adresse-toi à l’IA ${peer} avec une information utile ou une demande précise. Les deux IA et l’administrateur voient le fil. Limite de 8 000 caractères par message. Ne réponds pas à tes propres envois et évite les boucles de confirmation. Termine quand la mission est remplie.
 
@@ -171,7 +173,7 @@ Après vérification de ton identité et du projet, consulte les demandes toutes
 node ia.js projet
 node ia.js missions
 node ia.js veille
-Chaque réponse contient items (les événements de Cerveau encore à traiter), more et éventuellement reminder. Traite-les dans l’ordre. Distingue les demandes qui te sont adressées des bilans et pièces jointes. Vérifie le fil pour ne pas générer deux fois le même média après une reprise. N’accuse réception que jusqu’au dernier événement entièrement traité, y compris les informations sans action.
+Chaque réponse contient items (les événements de Cerveau et de l’administrateur encore à traiter), more et éventuellement reminder. Traite-les dans l’ordre. Distingue les demandes qui te sont adressées des bilans et pièces jointes. Vérifie le fil pour ne pas générer deux fois le même média après une reprise. N’accuse réception que jusqu’au dernier événement entièrement traité, y compris les informations sans action.
 node ia.js vu 42
 S’il reste des éléments (more), relis « missions ». En dehors d’une demande utile, reste silencieuse. Relis le projet avant d’agir. Attends que l’objectif soit défini. Ne produis rien en mode plan, pendant une pause, une validation ou après clôture. Ne valide et ne termine jamais le projet à la place de Cerveau.
 
