@@ -6,9 +6,9 @@ export function reject(status, error) {
 const json = (value, status = 200) => Response.json(value, { status });
 export const idle = 10 * 60 * 1000;
 const modes = ["plan", "step", "review", "auto"];
-function required(s, max) {
+function required(s, max, label) {
   if (typeof s !== "string" || !s.trim() || s.length > max)
-    reject(400, "Champ requis, maximum " + max + " caractères.");
+    reject(400, "Renseignez le champ « " + label + " » (" + max + " caractères maximum).");
   return s.trim();
 }
 
@@ -105,7 +105,7 @@ export class Projects {
       if (typeof data[field] !== "string") reject(400, "Champ B2 invalide.");
       return data[field].trim();
     };
-    const folder = required(data.folder, 80);
+    const folder = required(data.folder, 80, "Dossier racine");
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(folder))
       reject(400, "Dossier invalide. Utilisez des lettres sans accent, des chiffres, - ou _.");
     const old = id ? this.get(id) : null;
@@ -147,7 +147,8 @@ export class Projects {
     return { bucket, folder, alias: config.alias ?? null, endpoint, credentials };
   }
   async save(data, id, check) {
-    const title = required(data.title, 80), objective = required(data.objective, 12000);
+    const title = required(data.title, 80, "Nom du projet"),
+      objective = required(data.objective, 12000, "Objectif détaillé");
     const { mode } = data;
     if (!modes.includes(mode)) reject(400, "Choisissez un mode de travail.");
     const { folder, bucket, alias, endpoint, credentials } = await this.prepareStorage(data, id, check);
@@ -261,7 +262,7 @@ export class Projects {
     if (typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,70}\.md$/.test(name))
       reject(400, "Nom de fichier Markdown invalide.");
     if (text !== undefined) {
-      const content = required(text, 64000);
+      const content = required(text, 64000, "Contenu de la note");
       const delta = new TextEncoder().encode(content).length;
       this.storage.transactionSync(() => {
         const [old] = this.sql.exec(

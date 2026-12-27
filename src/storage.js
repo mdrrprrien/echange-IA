@@ -87,21 +87,22 @@ export async function connectB2(env, { bucket, alias, folder, endpoint, keyId, a
   const { allowed, apiUrl, downloadUrl, s3ApiUrl } = auth.apiInfo.storageApi;
   if (endpoint && (!s3ApiUrl || endpointUrl(s3ApiUrl) !== endpoint))
     error("L’endpoint S3 ne correspond pas à la région de cette clé Backblaze.", 409);
+  // Le dossier du projet reste la racine effective, même si la clé couvre tout le bucket.
   const prefix = folder + "/";
-  if (
-    allowed.buckets?.length !== 1 ||
-    allowed.buckets[0].name !== bucket ||
-    allowed.namePrefix !== prefix ||
-    !["readFiles", "listFiles", "writeFiles", "listBuckets"].every((c) =>
-      allowed.capabilities.includes(c),
-    )
-  )
+  if (allowed.buckets?.length !== 1)
+    error("Utilisez une clé dédiée à un seul bucket. Elle peut couvrir tous ses dossiers.", 409);
+  if (allowed.buckets[0].name !== bucket)
+    error("Le nom du bucket ne correspond pas à celui autorisé par cette clé.", 409);
+  if (allowed.namePrefix != null && !prefix.startsWith(allowed.namePrefix))
     error(
-      "Limitez la clé à ce seul bucket et au préfixe exact " +
-        prefix +
-        " avec accès en lecture, liste et écriture.",
+      "Le préfixe de cette clé exclut « " + prefix + " ». Utilisez une clé couvrant ce dossier ou tout le bucket.",
       409,
     );
+  const missing = ["readFiles", "listFiles", "writeFiles", "listBuckets"].filter(
+    (capability) => !allowed.capabilities.includes(capability),
+  );
+  if (missing.length)
+    error("Autorisations Backblaze manquantes pour cette clé (" + missing.join(", ") + ").", 409);
   const bucketId = allowed.buckets[0].id;
   const headers = { Authorization: auth.authorizationToken };
   const call = async (name, args = {}) =>

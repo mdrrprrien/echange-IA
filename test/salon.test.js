@@ -426,7 +426,7 @@ test("Un d√©p√¥t B2 traverse le vrai Worker en flux et reste limit√© au dossier 
             downloadUrl: "https://f001.backblazeb2.com",
             apiUrl: "https://api001.backblazeb2.com",
             allowed: {
-              namePrefix: "archives/",
+              namePrefix: null,
               buckets: [{ name: "archive-test", id: "only" }],
               capabilities: ["listBuckets", "readFiles", "listFiles", "writeFiles"],
             },
@@ -496,7 +496,7 @@ test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des cl√
     bucket: "studio-prive", endpoint: host, keyId: "test-id", applicationKey: "test-secret",
     folder: "studio", title: "Studio", mode: "auto", objective: "Produire un film",
   };
-  let authCount = 0, signedCount = 0, lastKey;
+  let authCount = 0, signedCount = 0, lastKey, namePrefix = "studio/";
   const mock = async (request) => {
     const url = new URL(request.url);
     const auth = request.headers.get("Authorization");
@@ -512,7 +512,7 @@ test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des cl√
           s3ApiUrl: "https://" + host,
           apiUrl: "https://api001.backblazeb2.com",
           allowed: {
-            namePrefix: "studio/",
+            namePrefix,
             buckets: [{ name: config.bucket, id: "only" }],
             capabilities: ["listBuckets", "readFiles", "listFiles", "writeFiles"],
           },
@@ -542,10 +542,14 @@ test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des cl√
   await status(call("/admin/storage/test", { method: "POST", data: config }), 401);
   for (const endpoint of ["http://" + host, host + "/autre", host + ".example.org", "https://a@" + host])
     await status(testConnection({ endpoint }), 400);
+  const missingFolder = await status(testConnection({ folder: "" }), 400);
+  assert.match((await missingFolder.json()).error, /Dossier racine/);
   await status(testConnection({ applicationKey: "" }), 400);
   assert.equal(authCount, 0);
   await status(testConnection({ endpoint: "s3.us-west-004.backblazeb2.com" }), 409);
   await status(testConnection({ folder: "autre" }), 409);
+  namePrefix = null;
+  await status(testConnection({ bucket: "autre-bucket" }), 409);
   assert.equal(signedCount, 0);
   const probe = await status(testConnection({ endpoint: "https://" + host + "/" }), 200);
   assert.deepEqual(await probe.json(), { ok: true });

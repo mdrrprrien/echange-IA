@@ -120,7 +120,7 @@ test("Le silence est mesuré par projet et la relance de Muse est unique", async
   assert.equal(alarm(), null);
 });
 
-test("B2 refuse tout chemin ambigu et toute clé non limitée au préfixe", async (t) => {
+test("B2 impose le dossier du projet même avec une clé couvrant le bucket entier", async (t) => {
   for (const invalid of [
     "",
     "/a",
@@ -169,7 +169,7 @@ test("B2 refuse tout chemin ambigu et toute clé non limitée au préfixe", asyn
       assert.equal(body.prefix, "clip/");
       assert.equal(body.startFileName, "clip/medias/image.png");
       return Response.json({
-        files: [{ fileName: "ailleurs/doc" }, { fileName: "clip/medias/image.png", contentLength: 8 }],
+        files: [{ fileName: "ailleurs/doc" }, { fileName: "clip-2/doc" }, { fileName: "clip/medias/image.png", contentLength: 8 }],
         nextFileName: "clip/medias/z.png",
       });
     }
@@ -180,6 +180,16 @@ test("B2 refuse tout chemin ambigu et toute clé non limitée au préfixe", asyn
   allowed.namePrefix = "clip/";
   await assert.rejects(connectB2(env, p), (e) => e.status === 409);
   bucketType = "allPrivate";
+  for (const namePrefix of [null, "", undefined, "cl", "clip", "clip/"]) {
+    allowed.namePrefix = namePrefix;
+    assert.equal((await connectB2(env, p)).prefix, "clip/");
+  }
+  for (const namePrefix of ["autre/", "clip/images/", "clip-2"]) {
+    allowed.namePrefix = namePrefix;
+    await assert.rejects(connectB2(env, p), (e) => e.status === 409);
+  }
+  allowed.namePrefix = null;
+  assert.equal((await connectB2(env, { ...p, folder: "Hiver_2027" })).prefix, "Hiver_2027/");
   const request = (query) =>
     remote(
       env,
@@ -192,4 +202,12 @@ test("B2 refuse tout chemin ambigu et toute clé non limitée au préfixe", asyn
   assert.deepEqual(page, { items: [{ path: "medias/image.png", size: 8 }], next: "medias/z.png" });
   assert.equal(await (await request("path=medias%2Fimage.png")).text(), "test");
   await assert.rejects(request("path=..%2Fdoc"), (e) => e.status === 400);
+  await assert.rejects(request("cursor=..%2Fautre%2Fdoc"), (e) => e.status === 400);
+  allowed.capabilities = allowed.capabilities.filter((c) => c !== "writeFiles");
+  const denied = await connectB2(env, p).catch((e) => e);
+  assert.equal(denied.status, 409);
+  assert.match((await denied.json()).error, /writeFiles/);
+  allowed.capabilities.push("writeFiles");
+  allowed.buckets.push({ name: "autre", id: "bucket2" });
+  await assert.rejects(connectB2(env, p), (e) => e.status === 409);
 });
