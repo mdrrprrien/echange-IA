@@ -189,6 +189,20 @@ function showInfo() {
     (p.last ? date(p.last) : "Aucune activité enregistrée") +
     "\nMuse · " +
     (p.muse ? "dernière veille le " + date(p.muse) : "En attente de la première veille");
+  $("sessionInfo").hidden = !p.session;
+  $("sessionInfo").textContent = p.session
+    ? "Session de Cerveau · " + p.session.minutes + " min · " + p.session.calls +
+      " appels au Worker" + (p.session.prolonged ? " · Session longue, aucune interruption imposée." : "")
+    : "";
+  $("restart").hidden = !p.alert;
+  if (p.alert) {
+    const saved = p.notes.find((n) => n.name === "REPRISE.md");
+    $("restartText").textContent =
+      (p.reminded ? "Muse · " + date(p.reminded) + " — Relancez Cerveau avec son prompt habituel." :
+        "Cerveau est silencieux depuis plus de dix minutes. Vérifiez sa session avant de le relancer.") +
+      (saved ? " Dernière sauvegarde de REPRISE.md le " + date(saved.edited) + "." :
+        " Aucune note REPRISE.md. Cerveau pourra relire les échanges.");
+  } else $("restartFeedback").textContent = "";
   $("rootPath").textContent = p.bucket
     ? "Backblaze B2 · " + p.bucket + "/" + p.folder + "/"
     : p.folder + "/ · Stockage local. Vous pouvez associer un bucket B2 en modifiant le projet.";
@@ -315,6 +329,9 @@ function disconnected() {
     "projectTitle",
     "projects",
     "activity",
+    "sessionInfo",
+    "restartText",
+    "restartFeedback",
     "remote",
     "stationTitle",
     "progress",
@@ -475,6 +492,7 @@ function previewPrompt(id) {
   $("promptText").scrollTop = 0;
 }
 
+$("restartPrompt").onclick = () => copyInstructions("A");
 async function copyInstructions(id) {
   const version = epoch;
   const dialog = $("promptDialog");
@@ -484,6 +502,7 @@ async function copyInstructions(id) {
     if (version !== epoch) return;
     const message = "Prompt de " + names[id] + " copié.";
     if (inDialog) $("copyFeedback").textContent = message;
+    else if ($("projectSheet").open) $("restartFeedback").textContent = message;
     else notify({ message });
   } catch {
     if (version !== epoch || (inDialog && !dialog.open)) return;

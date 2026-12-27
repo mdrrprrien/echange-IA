@@ -222,6 +222,7 @@ node ia.js reponse 7
 node ia.js attendre 7
 
 # Cerveau
+node ia.js contexte
 node ia.js reprendre
 node ia.js notes
 node ia.js note REPRISE.md
@@ -378,6 +379,12 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
       </div>
       <h3>Activité</h3>
       <div id="activity"></div>
+      <small id="sessionInfo" hidden></small>
+      <div id="restart" hidden>
+        <p id="restartText"></p>
+        <button id="restartPrompt" class="secondary">Copier le prompt de Cerveau</button>
+        <small id="restartFeedback" role="status"></small>
+      </div>
       <h3>Reprise de Cerveau</h3>
       <p>Notes Markdown privées entre Cerveau et vous.</p>
       <div id="notebook"></div>

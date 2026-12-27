@@ -281,6 +281,17 @@ export class Salon extends DurableObject {
       if (agent !== expected) fail(403, "Commande réservée à l’autre agent.");
     };
     const get = request.method === "GET";
+    if (agent === "A") this.projects.countCall(id);
+    if (path === "/api/context" && get) {
+      role("A");
+      return json({
+        project: this.projects.info(id),
+        checkpoint: this.projects.checkpoint(id),
+        notes: this.projects.notes(id),
+        events: this.list(new URLSearchParams("limit=10"), id),
+        questions: await questions.list(new URLSearchParams(), agent).json(),
+      });
+    }
     if (path === "/api/project" && get) return json(this.projects.info(id));
     if (path === "/api/storage" && (get || request.method === "POST")) {
       const response = await this.projects.files(id, request, url, authenticate);

@@ -371,6 +371,39 @@ test("Chaque conversation isole les accès, les fichiers, les notes et les répo
   await status(get("me", b), 200);
 });
 
+test("Le contexte de reprise reste privé et ne démarre pas une session", async () => {
+  const cookie = await login();
+  const data = { title: "Lune", folder: "lune", objective: "Préparer un plan", mode: "plan" };
+  const { id } = await (await status(call("/admin/projects", { method: "POST", cookie, data }), 201)).json();
+  const grant = async (agent) => (await (await status(
+    call("/admin/tokens/" + agent + "?project=" + id, { cookie, method: "POST" }), 201,
+  )).json()).token;
+  const a = await grant("A"), b = await grant("B");
+  const read = async (token) => (await status(call("/api/context", { token }), 200)).json();
+  const post = (path, token, data) => call("/api/" + path, { method: "POST", token, data });
+  const first = await read(a);
+  assert.equal(first.project.state, "ready");
+  assert.equal(first.checkpoint, null);
+  await status(post("notes", a, { name: ["REPRISE.md"], text: "invalide" }), 400);
+  await status(post("notes", a, { name: "REPRISE.md", text: "# Revoir les plans" }), 200);
+  await status(post("messages", b, { text: "Échange partagé" }), 201);
+  await status(post("questions", b, { text: "Privé Muse" }), 201);
+  await status(post("questions", a, { text: "Privé Cerveau" }), 201);
+  await status(call("/api/context", { token: b }), 403);
+  const resume = await read(await grant("A"));
+  assert.equal(resume.project.id, id);
+  assert.equal(resume.project.session, undefined);
+  assert.equal(resume.checkpoint.text, "# Revoir les plans");
+  assert.deepEqual(resume.notes.map(n => n.name), ["REPRISE.md"]);
+  assert.deepEqual(resume.events.items.map(e => e.text), ["Échange partagé"]);
+  assert.deepEqual(resume.questions.items.map(q => q.text), ["Privé Cerveau"]);
+  const other = await read(await issue(cookie, "A"));
+  assert.equal(other.checkpoint, null);
+  assert.doesNotMatch(JSON.stringify(other), /Revoir les plans|Échange partagé|Privé Cerveau/);
+  const admin = await (await call("/admin/events?project=" + id, { cookie })).json();
+  assert.equal(admin.project.session.calls, 3);
+});
+
 test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier configuré", async () => {
   const bindings = {
     ADMIN_USERNAME: username,

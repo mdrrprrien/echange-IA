@@ -4,13 +4,18 @@ import { DatabaseSync } from "node:sqlite";
 import { Projects, migrate, idle } from "../src/projects.js";
 import { relativePath, connectB2, remote } from "../src/storage.js";
 
-test("Le silence est mesuré par projet et la relance de Muse est unique", async (t) => {
+function setup(t) {
   t.mock.timers.enable({ apis: ["Date"], now: 1700000000000 });
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
-  db.exec(
-    "CREATE TABLE agents (id TEXT, hash BLOB); CREATE TABLE events(id INTEGER,agent TEXT,time INTEGER,text TEXT,name TEXT,size INTEGER); CREATE TABLE questions(id INTEGER,agent TEXT,answered INTEGER);",
-  );
+  db.exec(`
+    CREATE TABLE agents(id TEXT PRIMARY KEY,hash BLOB,created INTEGER);
+    INSERT INTO agents VALUES ('A',x'0102',123);
+    CREATE TABLE events(id INTEGER PRIMARY KEY,agent TEXT,time INTEGER,text TEXT,name TEXT,size INTEGER);
+    INSERT INTO events VALUES (17,'B',123,'Avant migration',NULL,NULL);
+    CREATE TABLE questions(id INTEGER PRIMARY KEY,agent TEXT,answered INTEGER);
+    INSERT INTO questions VALUES (5,'A',NULL);
+  `);
   let alarm;
   const storage = {
     transactionSync: (fn) => fn(),
@@ -36,10 +41,49 @@ test("Le silence est mesuré par projet et la relance de Muse est unique", async
   migrate(storage);
   const projects = new Projects({ storage }, {});
   for (const name of ["lune", "soleil"])
-    await projects.save({ folder: name, title: name, mode: "auto", objective: "Test" });
+    db.prepare("INSERT INTO projects(folder,title,mode,objective) VALUES (?,?,'auto','Test')").run(name, name);
+  return { projects, db, storage, alarm: () => alarm };
+}
+
+test("La migration préserve les anciens accès et le fil dans le salon initial", (t) => {
+  const { db, storage } = setup(t);
+  migrate(storage);
+  assert.equal(db.prepare("SELECT project FROM agents WHERE hash=x'0102'").get().project, 1);
+  assert.equal(db.prepare("SELECT text FROM events WHERE project=1 AND id=17").get().text, "Avant migration");
+  assert.equal(db.prepare("SELECT project FROM questions WHERE id=5").get().project, 1);
+});
+
+test("Les repères de session ne bloquent pas le travail et les lectures ne masquent pas le silence", async (t) => {
+  const { projects } = setup(t);
+  await projects.activity(2, true);
+  for (let i = 1; i < 76; i++) projects.countCall(2);
+  assert.equal(projects.info(2).session, undefined);
+  assert.equal(projects.info(3, true).session, null);
+  assert.deepEqual(projects.info(2, true).session, { calls: 76, minutes: 0, prolonged: true });
+  assert.equal(projects.get(2).state, "running");
+  await projects.activity(2, true);
+  for (let i = 0; i < 12; i++) {
+    t.mock.timers.tick(300000);
+    await projects.activity(2);
+  }
+  assert.deepEqual(projects.info(2, true).session, { calls: 1, minutes: 60, prolonged: true });
+  assert.equal(projects.get(2).alert, null);
+  t.mock.timers.tick(idle + 1);
+  projects.countCall(2);
+  projects.expire();
+  assert.ok(projects.get(2).alert);
+  await projects.activity(2, true);
+  assert.equal(projects.get(2).alert, null);
+  assert.equal(projects.info(2, true).session.prolonged, false);
+  await projects.transition(2, "paused", true);
+  assert.equal(projects.info(2, true).session, null);
+});
+
+test("Le silence est mesuré par projet et la relance de Muse est unique", async (t) => {
+  const { projects, alarm } = setup(t);
   const start = Date.now();
   await projects.activity(2, true);
-  assert.equal(alarm, start + 600001);
+  assert.equal(alarm(), start + 600001);
   t.mock.timers.tick(100000);
   await projects.activity(3, true);
   t.mock.timers.tick(idle - 100000);
@@ -47,7 +91,7 @@ test("Le silence est mesuré par projet et la relance de Muse est unique", async
   t.mock.timers.tick(1);
   projects.expire();
   await projects.schedule();
-  assert.equal(alarm, start + 100000 + 600001);
+  assert.equal(alarm(), start + 100000 + 600001);
   assert.equal(projects.get(3).alert, null);
   assert.equal((await projects.watch(2, false).json()).reminder, null);
   const { reminder } = await projects.watch(2, true).json();
@@ -73,7 +117,7 @@ test("Le silence est mesuré par projet et la relance de Muse est unique", async
     (e) => e.status === 409,
   );
   await projects.transition(2, "done", false);
-  assert.equal(alarm, null);
+  assert.equal(alarm(), null);
 });
 
 test("B2 refuse tout chemin ambigu et toute clé non limitée au préfixe", async (t) => {

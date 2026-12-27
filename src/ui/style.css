@@ -1428,6 +1428,22 @@ dialog .actions {
   margin-top: 10px;
   overflow-wrap: anywhere;
 }
+#sessionInfo {
+  margin-top: 6px;
+}
+#restart {
+  background: #ffe5d6;
+  color: #802900;
+  border-radius: 8px;
+  padding: 14px;
+  margin-top: 14px;
+}
+#restart p {
+  color: inherit;
+}
+#restartFeedback:not(:empty) {
+  margin-top: 8px;
+}
 #mission,
 #activity,
 #markdown {

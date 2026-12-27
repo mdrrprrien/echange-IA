@@ -45,6 +45,7 @@ Utilisez le même prompt et le même token à chaque nouvelle session. Vérifiez
 
 ```sh
 node ia.js projet
+node ia.js contexte
 node ia.js notes
 node ia.js note REPRISE.md
 node ia.js reprendre
@@ -52,6 +53,8 @@ node ia.js sauver REPRISE.md
 node ia.js sauver DECISIONS.md
 node ia.js sauver LIVRABLES.md
 ```
+
+Avec `node ia.js contexte`, Cerveau récupère la mission actuelle, la dernière copie de `REPRISE.md` si elle existe, la liste des notes, les dix derniers événements et ses vingt dernières questions avec leurs réponses. Cette lecture reste privée et ne démarre aucune session. Vérifiez le dernier événement traité et les questions plus anciennes avant de reprendre.
 
 Lisez les notes existantes avant de les mettre à jour. Créez localement les fichiers Markdown avant de les sauver. Conservez les étapes réalisées, les tests, les décisions, les fichiers, les demandes à Muse, le dernier événement traité et la prochaine action. Chaque envoi remplace le contenu du même nom. Les notes sont disponibles dans **Projet → Reprise de Cerveau**, consultables et téléchargeables même sans B2. Seuls Cerveau et l’administrateur peuvent les lire. Les médias et les sources sont à sauvegarder séparément.
 
@@ -63,7 +66,9 @@ Utilisez une seule veille par conversation. Dans l’environnement de Muse, prog
 
 La surveillance du silence démarre à la reprise ou au premier envoi de Cerveau sur un projet configuré. Après **plus de dix minutes** sans message, fichier, note, question ou reprise de Cerveau, une alarme du Worker signale la conversation. Les lectures, la veille de Muse et les actions de l’administrateur ne sont pas des signes d’activité de Cerveau. Les états en pause, en validation et terminé suspendent le suivi. Aucune durée maximale ni limite de commandes n’arrête Cerveau.
 
-Le tableau de bord affiche l’incident même si Muse est absente. Lorsque vous êtes disponible, `missions` renvoie un objet `reminder`. Muse utilise `node ia.js relancer 1790000000000` avec la vraie valeur de `reminder.incident`. La veille continue exécute elle-même cet envoi et renvoie `notification`. Le serveur refuse les doublons et les incidents périmés. Un message extérieur à l’application dépend d’un canal autorisé dans Muse. La reprise de Cerveau efface l’alerte.
+Dans **Projet → Activité**, le Worker affiche le temps écoulé et le nombre d’appels authentifiés de Cerveau depuis `reprendre` ou le premier envoi. À partir de 60 minutes ou 75 appels, il signale une session longue uniquement à l’administrateur. Ces indicateurs sont approximatifs. Une commande peut produire plusieurs requêtes et les opérations effectuées hors du Worker restent invisibles. Seul le silence déclenche une demande de relance.
+
+Le tableau de bord affiche l’incident même si Muse est absente. Cliquez sur l’alerte pour voir la date du dernier point de reprise et recopier le prompt de Cerveau. Lorsque vous êtes disponible, `missions` renvoie un objet `reminder`. Muse utilise `node ia.js relancer 1790000000000` avec la vraie valeur de `reminder.incident`. La veille continue exécute elle-même cet envoi et renvoie `notification`. Le serveur refuse les doublons et les incidents périmés. Un message extérieur à l’application dépend d’un canal autorisé dans Muse. La reprise de Cerveau efface l’alerte.
 
 ### Backblaze B2 facultatif
 
@@ -88,6 +93,7 @@ Toutes les routes utilisent le token de la conversation. Les chemins et noms pas
 | Route | Rôle et usage |
 | --- | --- |
 | `GET /api/project` | Fiche du projet des deux agents |
+| `GET /api/context` | A, état de reprise avec `project`, `checkpoint`, `notes`, `events` et `questions` |
 | `POST /api/state` | A, corps `{"state":"running"}` ou `paused`, `review`, `done` |
 | `GET /api/notes` | A, liste ou lecture avec `?name=REPRISE.md` |
 | `POST /api/notes` | A, corps `{"name":"REPRISE.md","text":"# Avancement"}`, maximum 64 000 caractères |

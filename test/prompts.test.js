@@ -31,7 +31,7 @@ for (const [agent, peer] of [
       const excluded =
         agent === "A"
           ? ["missions", "veille", "vu", "relancer"]
-          : ["reprendre", "pause", "valider", "terminer", "notes", "note", "sauver"];
+          : ["contexte", "reprendre", "pause", "valider", "terminer", "notes", "note", "sauver"];
       assert.deepEqual(new Set(examples), new Set(commands.filter((cmd) => !excluded.includes(cmd))));
       assert.match(prompt, /dnd ou offline/);
       assert.match(prompt, /GET \/api\/me/);
@@ -58,6 +58,8 @@ test("Chaque prompt identifie le projet, le rôle et la reprise appropriée", ()
     assert.doesNotMatch(text, /SECRET_ALIAS/);
   }
   assert.match(a, /REPRISE.md/);
+  assert.match(a, /GET \/api\/context/);
+  assert.doesNotMatch(b, /GET \/api\/context/);
   assert.doesNotMatch(a, /75 commandes|une heure/);
   assert.match(b, /90 secondes/);
   assert.match(b, /Nano Banana/);

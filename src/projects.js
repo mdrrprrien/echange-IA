@@ -38,6 +38,8 @@ export function migrate(storage) {
  );
  INSERT OR IGNORE INTO projects (id,title,objective,mode,folder) VALUES (1,'Salon initial','','step','salon-initial');
  CREATE TABLE IF NOT EXISTS notes(project INTEGER, name TEXT, text TEXT, edited INTEGER, PRIMARY KEY(project,name));
+ CREATE TABLE IF NOT EXISTS brain_sessions(project INTEGER PRIMARY KEY, started INTEGER NOT NULL, calls INTEGER NOT NULL);
+ INSERT OR IGNORE INTO brain_sessions SELECT id,last,0 FROM projects WHERE state='running' AND last IS NOT NULL;
  `);
   });
 }
@@ -67,9 +69,20 @@ export class Projects {
     return {
       ...p,
       storage: bucket ? "b2" : null,
-      ...(admin ? { bucket, alias } : {}),
+      ...(admin ? { bucket, alias, session: this.session(id, p.state) } : {}),
       notes: admin ? this.notes(id) : undefined,
     };
+  }
+  // Indicateurs pour l'administrateur uniquement. Les lectures ne repoussent jamais l'alarme.
+  session(id, state) {
+    if (state !== "running") return null;
+    const [row] = this.sql.exec("SELECT started,calls FROM brain_sessions WHERE project=?", id);
+    if (!row) return null;
+    const minutes = Math.floor((Date.now() - row.started) / 60000);
+    return { minutes, calls: row.calls, prolonged: minutes >= 60 || row.calls >= 75 };
+  }
+  countCall(id) {
+    this.sql.exec("UPDATE brain_sessions SET calls=calls+1 WHERE project=?", id);
   }
   async save(data, id, check) {
     const title = required(data.title, 80),
@@ -142,6 +155,8 @@ export class Projects {
     if (!p.objective || (!explicit && !["running", "ready"].includes(p.state))) return;
     if (explicit && ["done", "review"].includes(p.state))
       reject(409, "Attendez la décision de l’administrateur.");
+    if (explicit || p.state === "ready" || p.alert !== null)
+      this.sql.exec("INSERT OR REPLACE INTO brain_sessions VALUES(?,?,1)", id, Date.now());
     this.sql.exec(
       "UPDATE projects SET state='running',last=?,alert=NULL,reminded=NULL WHERE id=?",
       Date.now(),
@@ -170,6 +185,7 @@ export class Projects {
         if (!pause && !submit && !finish) reject(409, "Transition impossible.");
         if (finish && p.mode === "review" && !approved) reject(409, "Validation finale requise.");
       }
+      this.sql.exec("DELETE FROM brain_sessions WHERE project=?", id);
       this.sql.exec(
         "UPDATE projects SET state=?,approved=?,alert=NULL,reminded=NULL WHERE id=?",
         state,
@@ -188,9 +204,16 @@ export class Projects {
       )
       .toArray();
   }
+  checkpoint(id) {
+    const [note] = this.sql.exec(
+      "SELECT name,text,edited FROM notes WHERE project=? AND name='REPRISE.md'",
+      id,
+    );
+    return note ?? null;
+  }
   note(id, name, text) {
-    if (!name) return json({ items: this.notes(id) });
-    if (!/^[A-Za-z0-9][A-Za-z0-9_-]{0,70}\.md$/.test(name))
+    if (name === null && text === undefined) return json({ items: this.notes(id) });
+    if (typeof name !== "string" || !/^[A-Za-z0-9][A-Za-z0-9_-]{0,70}\.md$/.test(name))
       reject(400, "Nom de fichier Markdown invalide.");
     if (text !== undefined) {
       const content = required(text, 64000);
