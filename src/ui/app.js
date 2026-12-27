@@ -1,3 +1,4 @@
+import { previewType } from "./formats.js";
 import { initComposer } from "./compose.js";
 import { agentPrompt } from "./prompt.js";
 const $ = (id) => document.getElementById(id);
@@ -544,7 +545,7 @@ function disconnected() {
   $("dash").hidden = true;
   $("auth").hidden = false;
   $("error").textContent = "";
-  $("list").replaceChildren();
+  for (const row of [...$("list").children]) discardRow(row);
   tab = "chat";
   drafts.clear();
   $("notice").hidden = true;
@@ -587,6 +588,7 @@ function notify(error) {
 }
 
 function show(name) {
+  if (tab !== name) pausePlayers($("list"));
   tab = name;
   composer.update(project, tab);
   for (const btn of document.querySelectorAll("[data-tab]")) {
@@ -599,6 +601,76 @@ function show(name) {
   $("access").hidden = tab !== "key";
   cards();
   if (!$("history").hidden) render(true);
+}
+
+function enlarge(src, label) {
+  $("imageTitle").textContent = label;
+  $("large").alt = label;
+  $("large").src = src;
+  $("viewer").showModal();
+}
+
+function pausePlayers(root, except) {
+  for (const player of root.querySelectorAll("video,audio")) if (player !== except) player.pause();
+}
+
+// Ne pas lancer un chargement B2 pour chaque lecteur de l’historique.
+const lazyPlayers =
+  "IntersectionObserver" in window
+    ? new IntersectionObserver(
+        (entries) => {
+          for (const { target, isIntersecting } of entries) {
+            if (!isIntersecting || !target.isConnected) continue;
+            lazyPlayers.unobserve(target);
+            target.src = target.dataset.src;
+          }
+        },
+        { root: $("scroll"), rootMargin: "160px" },
+      )
+    : null;
+
+function attachment(part, link) {
+  const type = previewType(part.name);
+  if (!type || tab !== "chat") return link;
+  const kind = type.split("/")[0];
+  const src = scoped("media/" + part.id);
+  const card = node("div", null, "attachment " + kind);
+  const media = node(kind === "image" ? "img" : kind, null);
+  const failure = node("div", "Aperçu indisponible. Vous pouvez télécharger le fichier.", "mediaError");
+  failure.hidden = true;
+  const frame = kind === "image" ? node("button", null, "openImage") : media;
+  media.onerror = () => {
+    frame.hidden = true;
+    failure.hidden = false;
+  };
+  if (kind === "image") {
+    media.alt = part.name;
+    media.loading = "lazy";
+    media.decoding = "async";
+    frame.type = "button";
+    frame.setAttribute("aria-label", "Agrandir " + part.name);
+    frame.onclick = () => enlarge(src, part.name);
+    frame.append(media, icon("expand"));
+    media.src = src;
+  } else {
+    media.setAttribute("aria-label", "Lire " + part.name);
+    media.controls = true;
+    media.preload = "metadata";
+    media.onplay = () => pausePlayers($("list"), media);
+    if (kind === "video") media.playsInline = true;
+    if (lazyPlayers) {
+      media.dataset.src = src;
+      lazyPlayers.observe(media);
+    } else media.src = src;
+  }
+  card.append(frame, failure, link);
+  return card;
+}
+
+function discardRow(row) {
+  pausePlayers(row);
+  for (const player of row.querySelectorAll("video,audio")) lazyPlayers?.unobserve(player);
+  row.remove();
 }
 
 function entry(parts) {
@@ -626,7 +698,8 @@ function entry(parts) {
       node("small", (part.path ? "B2 · " : "") + Math.ceil(part.size / 1024) + " Kio"),
       icon("download"),
     );
-    content.append(link);
+    link.setAttribute("aria-label", "Télécharger " + part.name);
+    content.append(attachment(part, link));
   }
   row.append(avatar(item.agent), content);
   return row;
@@ -649,7 +722,16 @@ function render(bottom = false) {
     (parts) =>
       !q || parts.some((i) => [i.name, i.text, i.path].some((s) => s?.toLowerCase().includes(q))),
   );
-  const frag = document.createDocumentFragment();
+  // Réutiliser les lignes encore présentes. Détacher une vidéo du DOM coupe sa lecture.
+  const list = $("list");
+  const existing = new Map([...list.children].map((row) => [row.dataset.key, row]));
+  const rows = [];
+  function keep(key, create) {
+    const row = existing.get(key) ?? create();
+    existing.delete(key);
+    row.dataset.key = key;
+    rows.push(row);
+  }
   let day = "";
   for (const parts of filtered) {
     const [item] = parts;
@@ -661,11 +743,16 @@ function render(bottom = false) {
     });
     if (day !== stamp) {
       day = stamp;
-      frag.append(node("div", stamp[0].toUpperCase() + stamp.slice(1), "day"));
+      keep("day-" + stamp, () => node("div", stamp[0].toUpperCase() + stamp.slice(1), "day"));
     }
-    frag.append(entry(parts));
+    keep(tab + "-" + parts.map((p) => p.id).join("-"), () => entry(parts));
   }
-  $("list").replaceChildren(frag);
+  for (const removed of existing.values()) discardRow(removed);
+  let cursor = list.firstElementChild;
+  for (const row of rows) {
+    if (row !== cursor) list.insertBefore(row, cursor);
+    cursor = row.nextElementSibling;
+  }
   $("result").textContent =
     filtered.length + (tab === "folder" ? " fichier" : " échange") + (filtered.length > 1 ? "s" : "");
   $("older").hidden = !previous;
@@ -921,7 +1008,8 @@ async function sync() {
         edit(true);
     } else if ((dirty || result.items.length) && !$("history").hidden) {
       const box = $("scroll");
-      render(box.scrollHeight - box.clientHeight - box.scrollTop < 65);
+      const playing = [...box.querySelectorAll("video,audio")].some((player) => !player.paused);
+      render(!playing && box.scrollHeight - box.clientHeight - box.scrollTop < 65);
     }
   } catch (e) {
     if (version !== epoch) return;
@@ -1105,12 +1193,7 @@ function questionRow(q) {
         zoom.type = "button";
         zoom.setAttribute("aria-label", "Agrandir " + opt.label);
         zoom.append(icon("expand"));
-        zoom.onclick = () => {
-          $("imageTitle").textContent = opt.label;
-          $("large").alt = opt.label;
-          $("large").src = src;
-          $("viewer").showModal();
-        };
+        zoom.onclick = () => enlarge(src, opt.label);
         option.append(zoom);
       }
       label.append(caption);

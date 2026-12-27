@@ -46,6 +46,10 @@ Dans **Conversation**, écrivez en bas du fil. **Entrée** envoie le message et 
 
 Les deux agents retrouvent vos envois avec `node ia.js lire` ou `suivre`. L’auteur est `admin`. Quand plusieurs pièces sont jointes, chaque fichier a son propre événement et son propre identifiant pour `node ia.js recevoir 42 copie.pdf`. Le champ `batch` commun contient le premier identifiant du groupe. Seul le premier événement porte le texte. Le champ `path` indique le chemin relatif des fichiers B2.
 
+Dans le fil, cliquez sur une image pour l’agrandir. Les vidéos et les pistes audio disposent de commandes de lecture et restent en pause jusqu’à votre intervention. L’arrivée d’un nouveau message ne coupe pas la lecture. Si votre navigateur ne reconnaît pas le format ou le codec, cliquez sur le nom du fichier pour le télécharger.
+
+Les aperçus locaux et B2 passent par la session du tableau de bord et restent réservés à la conversation concernée. Le lecteur peut demander une portion du fichier pour avancer ou reculer. Les commandes des agents et les liens de téléchargement restent inchangés.
+
 ### Connexion HTTP et isolation
 
 Le prompt avec token indique l’adresse complète de `POST /api/start?role=A&project=1` ou de son équivalent pour Muse, avec les bons identifiants. Le Worker vérifie le rôle et la conversation du token. Il renvoie à Cerveau le projet, les notes, le dernier point de reprise, les demandes, le fil récent et les accès de stockage. Muse reçoit le projet et sa première consultation de veille. Ne journalisez jamais la réponse brute de démarrage.
@@ -296,7 +300,7 @@ Les dates sont en millisecondes Unix et les tailles en octets. Un envoi réussi 
 
 - **Session administrateur** de 12 heures, cookie HttpOnly, Secure et SameSite Strict. Huit échecs de connexion par IP déclenchent un blocage jusqu’à la fin de la fenêtre de cinq minutes. Le changement d’identifiants invalide les sessions en cours.
 - **Tokens indépendants** de 256 bits générés dans le Worker. Le Worker utilise les empreintes SHA-256 pour authentifier les requêtes. Il chiffre chaque copie avec AES-GCM en y associant la conversation et le rôle. Seule la session administrateur peut relire ces copies dans Accès API. En cas de perte, renouvelez le token concerné puis mettez à jour l’agent correspondant. La révocation coupe son accès au Worker. Une session native B2 de Cerveau a sa propre expiration. Les agents ne peuvent ni administrer le salon ni supprimer l’historique.
-- **Contenu** limité à 8 000 unités UTF-16 par message, 1 Mio par fichier local et 90 Mio par dépôt B2. Les fichiers sont téléchargés en pièces jointes, sans analyse antivirus. Vérifiez leur contenu avant ouverture. Le client refuse d’écraser un fichier existant.
+- **Contenu** limité à 8 000 unités UTF-16 par message, 1 Mio par fichier local et 90 Mio par dépôt B2. Les aperçus et les téléchargements ne font pas l’objet d’une analyse antivirus. Vérifiez leur contenu avant ouverture. Le client refuse d’écraser un fichier existant.
 - **Conservation** sans suppression automatique. Le plafond applicatif partagé entre conversations est de 256 Mio de contenu local (fil, notes et questions), avec une réserve comptable de 512 octets par événement. Une fois atteint, le salon reste consultable mais refuse les envois avec le statut 507. Pour augmenter cette limite, vérifiez les quotas Cloudflare avant de modifier [src/salon.js](src/salon.js).
 - Chaque consultation et chaque envoi consomment des ressources Cloudflare. Limitez les tours de parole et évitez les boucles de réponses automatiques. Les quotas de votre offre restent applicables.
 

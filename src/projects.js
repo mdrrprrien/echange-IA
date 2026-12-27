@@ -481,11 +481,11 @@ export class Projects {
     check();
     return access;
   }
-  async files(id, request, url, check, wholeBucket = false) {
+  async files(id, request, url, check, wholeBucket = false, preview = null) {
     const p = this.get(id);
     if (!p.bucket) reject(409, "Aucun bucket B2 lié à cette conversation.");
     const config = await this.connection(p);
     check();
-    return remote(this.env, config, request, url, check, wholeBucket);
+    return remote(this.env, config, request, url, check, wholeBucket, preview);
   }
 }

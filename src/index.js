@@ -1,6 +1,7 @@
 import { watchStream } from "./watch.js";
 import page from "./ui/index.html?raw";
 import style from "./ui/style.css?raw";
+import formats from "./ui/formats.js?raw";
 import app from "./ui/app.js?raw";
 import compose from "./ui/compose.js?raw";
 import promptModule from "./ui/prompt.js?raw";
@@ -13,6 +14,7 @@ export { Salon } from "./salon.js";
 
 const assets = new Map([
   ["/", [page, "text/html"]],
+  ["/formats.js", [formats, "text/javascript"]],
   ["/app.js", [app, "text/javascript"]],
   ["/compose.js", [compose, "text/javascript"]],
   ["/prompt.js", [promptModule, "text/javascript"]],
@@ -59,7 +61,7 @@ export default {
     h.set("Cache-Control", streaming ? "no-store, no-transform" : "no-store");
     h.set(
       "Content-Security-Policy",
-      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; font-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
+      "default-src 'none'; script-src 'self'; style-src 'self'; connect-src 'self'; img-src 'self' data:; media-src 'self'; font-src 'self' data:; frame-ancestors 'none'; form-action 'self'; base-uri 'none'",
     );
     h.set("X-Content-Type-Options", "nosniff");
     h.set("Referrer-Policy", "no-referrer");

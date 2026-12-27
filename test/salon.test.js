@@ -584,6 +584,57 @@ test("Seul l’admin arrête Muse et Cerveau peut avancer en parallèle puis att
   await status(wait(), 409);
 });
 
+test("Aperçus privés du fil, lecture partielle et téléchargement séparé", async () => {
+  const cookie = await login();
+  const token = await issue(cookie, "A");
+  const upload = async (name, body) => {
+    const res = await status(call("/api/files", {
+      method: "POST", token, body, headers: { "X-File-Name": encodeURIComponent(name) },
+    }), 201);
+    return (await res.json()).id;
+  };
+  const id = await upload("son.WAV", "RIFF0000WAVEabcdefgh");
+  const path = "/admin/media/" + id;
+  await status(call(path), 401);
+  await status(call(path, { token }), 401);
+  const data = { title: "Autre projet", mode: "auto", objective: "Test", folder: "different" };
+  const other = await (await status(call("/admin/projects", { method: "POST", cookie, data }), 201)).json();
+  await status(call(path + "?project=" + other.id, { cookie }), 404);
+  const full = await status(call(path, { cookie }), 200);
+  assert.equal(full.headers.get("Content-Type"), "audio/wav");
+  assert.equal(full.headers.get("Content-Disposition"), "inline");
+  assert.equal(full.headers.get("Accept-Ranges"), "bytes");
+  assert.equal(full.headers.get("Cache-Control"), "no-store");
+  assert.equal(await full.text(), "RIFF0000WAVEabcdefgh");
+  const read = Range => call(path, { cookie, headers: { Range } });
+  const part = await status(read("bytes=12-14"), 206);
+  assert.equal(part.headers.get("Content-Range"), "bytes 12-14/20");
+  assert.equal(await part.text(), "abc");
+  assert.equal(await (await status(read("bytes=-3"), 206)).text(), "fgh");
+  assert.equal(await (await status(read("bytes=17-"), 206)).text(), "fgh");
+  for (const range of ["bytes=20-", "bytes=-0", "bytes=8-5", "bytes=0-1,4-5"]) {
+    const invalid = await status(read(range), 416);
+    assert.equal(invalid.headers.get("Content-Range"), "bytes */20");
+  }
+  const download = await status(call("/admin/files/" + id, { cookie }), 200);
+  assert.match(download.headers.get("Content-Disposition"), /^attachment/);
+  const preview = async (name, bytes) => call("/admin/media/" + await upload(name, bytes), { cookie });
+  await status(preview("fake.jpg", "<html>"), 415);
+  await status(preview("logo.svg", "<svg/>"), 415);
+  const gif = await status(preview("essai.gif", "GIF89a..."), 200);
+  assert.equal(gif.headers.get("Content-Type"), "image/gif");
+  const webm = await status(preview("film.webm", Buffer.from("1a45dfa3", "hex")), 200);
+  assert.equal(webm.headers.get("Content-Type"), "video/webm");
+});
+
+function mockRange(request, bytes) {
+  const [, from, to] = /^bytes=(\d+)-(\d+)$/.exec(request.headers.get("Range"));
+  return new Response(bytes.subarray(+from, +to + 1), {
+    status: 206,
+    headers: { "Content-Range": `bytes ${from}-${to}/${bytes.length}`, ETag: '"v1"' },
+  });
+}
+
 test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier configuré", async () => {
   const bindings = {
     ADMIN_USERNAME: username,
@@ -623,6 +674,11 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
       const { prefix } = await request.json();
       return reply({ files: ["archives/doc.txt", "extra/other.txt"].filter(fileName => fileName.startsWith(prefix))
         .map(fileName => ({ fileName, contentLength: 3 })) });
+    }
+    if (url.hostname === "f001.backblazeb2.com") {
+      if (request.headers.get("Range") === "bytes=0-" + (video.length - 1))
+        return new Response(video, { headers: { ETag: '"v1"' } });
+      return mockRange(request, video);
     }
     if (url.pathname === "/upload") {
       const raw = Buffer.from(await request.arrayBuffer());
@@ -723,6 +779,16 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
   assert.equal(saved.length, String(video.length + 40));
   assert.equal(delivered.path, undefined);
   assert.equal(delivered.size, video.length);
+  const clip = await status(call("/admin/media/" + delivered.id + "?project=" + id, {
+    cookie, headers: { Range: "bytes=100-199" },
+  }), 206);
+  const all = await status(call("/admin/media/" + delivered.id + "?project=" + id, {
+    cookie, headers: { Range: "bytes=0-" },
+  }), 206);
+  assert.deepEqual(Buffer.from(await all.arrayBuffer()), video);
+  assert.equal(clip.headers.get("Content-Type"), "video/mp4");
+  assert.equal(clip.headers.get("Content-Range"), "bytes 100-199/" + video.length);
+  assert.deepEqual(Buffer.from(await clip.arrayBuffer()), video.subarray(100, 200));
   const feed = async key => (await (await call("/api/events", { token:key })).json()).items;
   assert.equal((await feed(b)).at(-1).path, undefined);
   assert.equal("archives/" + (await feed(token)).at(-1).path, saved.name);
@@ -768,6 +834,8 @@ test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des cl�
         assert.equal(url.searchParams.get("max-keys"), "1");
         return new Response("<ListBucketResult/>");
       }
+      if (url.pathname === "/studio-prive/studio/son.wav")
+        return mockRange(request, Buffer.from("RIFF0000WAVE" + ".".repeat(80) + "fin"));
       assert.equal(url.pathname, "/studio-prive/studio/images/%C3%A9t%C3%A9.png");
       return new Response("image");
     }
@@ -831,6 +899,13 @@ test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des cl�
   const link = "/admin/files/" + file.id;
   assert.equal(await (await status(call(link + "?project=" + id, { cookie }), 200)).text(), "image");
   await status(call(link, { cookie }), 404);
+  const { items: [audio] } = await (await status(attach("son.wav"), 201)).json();
+  const sound = await status(call("/admin/media/" + audio.id + "?project=" + id, {
+    cookie, headers: { Range: "bytes=-3" },
+  }), 206);
+  assert.equal(sound.headers.get("Content-Type"), "audio/wav");
+  assert.equal(sound.headers.get("Content-Range"), "bytes 92-94/95");
+  assert.equal(await sound.text(), "fin");
 });
 
 test("Seul le dashboard authentifié peut relire le token courant du bon rôle et projet", async () => {

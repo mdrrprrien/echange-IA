@@ -1921,3 +1921,105 @@ dialog .actions {
 #museFeedback {
   display: block;
 }
+
+/* Le lien de téléchargement reste présent quel que soit le codec du navigateur. */
+.attachment {
+  margin-top: 12px;
+  width: min(100%, 480px);
+  border: 1px solid #d5d6d1;
+  background: white;
+  border-radius: 12px;
+  overflow: hidden;
+}
+.attachment.audio {
+  width: min(100%, 410px);
+}
+.attachment .openImage,
+.attachment video {
+  display: block;
+  width: 100%;
+  max-height: min(44dvh, 360px);
+  background: #17191f;
+  border-radius: 0;
+  object-fit: contain;
+}
+.attachment video {
+  aspect-ratio: 16/9;
+}
+.attachment audio {
+  display: block;
+  width: 100%;
+  margin-top: 5px;
+  padding: 0 6px;
+}
+.attachment .openImage {
+  cursor: zoom-in;
+  position: relative;
+  background: #eeefec;
+  padding: 0;
+}
+.attachment .openImage img {
+  display: block;
+  width: 100%;
+  aspect-ratio: auto 16/10;
+  max-height: min(44dvh, 360px);
+  object-fit: contain;
+}
+.openImage svg {
+  position: absolute;
+  right: 10px;
+  bottom: 10px;
+  width: 32px;
+  height: 32px;
+  padding: 7px;
+  border-radius: 7px;
+  background: #101115b8;
+  color: white;
+}
+.openImage:hover svg {
+  background: var(--ink);
+}
+.content .attachment a {
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+  width: 100%;
+  padding: 11px 14px;
+  gap: 9px;
+}
+.content .attachment a:hover {
+  background: #f2f3f0;
+}
+.content .attachment a span {
+  flex: 1;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.content .attachment a svg:last-child {
+  margin-left: 0;
+}
+.content .attachment small {
+  flex: none;
+}
+.attachment :focus-visible {
+  outline-offset: -3px;
+}
+.mediaError {
+  color: var(--dim);
+  font-size: 14px;
+  padding: 14px;
+  background: #f1f2ef;
+}
+#imageTitle {
+  overflow-wrap: anywhere;
+}
+@media (max-width: 590px) {
+  .content .attachment a {
+    padding: 10px;
+    gap: 6px;
+  }
+  .content .attachment a svg:first-child {
+    display: none;
+  }
+}

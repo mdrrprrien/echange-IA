@@ -1,3 +1,4 @@
+import { previewRemote } from "./media.js";
 import { AwsClient } from "aws4fetch";
 import { seal, unseal } from "./tokens.js";
 
@@ -123,8 +124,8 @@ export async function connectB2(env, { bucket, alias, folder, endpoint, keyId, a
     accessKeyId: id,
     secretAccessKey: key,
   });
-  const readS3 = s3 && (async (suffix) => {
-    const signed = await s3.sign(endpoint + "/" + bucket + suffix);
+  const readS3 = s3 && (async (suffix, headers) => {
+    const signed = await s3.sign(endpoint + "/" + bucket + suffix, { headers });
     return send(signed.url, { headers: signed.headers });
   });
   // Une session native hérite de TOUS les droits de la clé. Ne pas déléguer
@@ -165,7 +166,7 @@ async function appendChecksum(body, output) {
     throw e;
   }
 }
-export async function remote(env, project, request, url, check, wholeBucket = false) {
+export async function remote(env, project, request, url, check, wholeBucket = false, preview = null) {
   const query = url.searchParams;
   const path = query.has("path") ? relativePath(query.get("path")) : null;
   const cursor = query.has("cursor") ? relativePath(query.get("cursor")) : null;
@@ -207,9 +208,11 @@ export async function remote(env, project, request, url, check, wholeBucket = fa
   }
   const name = encode(prefix + path);
   if (request.method === "GET") {
-    const file = readS3
-      ? await readS3("/" + name)
-      : await send(downloadUrl + "/file/" + project.bucket + "/" + name, { headers });
+    const read = (extra = {}) => readS3
+      ? readS3("/" + name, extra)
+      : send(downloadUrl + "/file/" + project.bucket + "/" + name, { headers: { ...headers, ...extra } });
+    if (preview) return previewRemote(read, check, preview, request.headers.get("Range"));
+    const file = await read();
     check();
     return new Response(file.body, {
       headers: {

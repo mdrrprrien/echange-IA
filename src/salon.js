@@ -1,3 +1,5 @@
+import { previewLocal } from "./media.js";
+import { previewType } from "./ui/formats.js";
 import { Jobs } from "./jobs.js";
 import { DurableObject } from "cloudflare:workers";
 
@@ -398,7 +400,8 @@ export class Salon extends DurableObject {
   }
 
   download(request, path, project, check) {
-    const match = path.match(/^\/(?:api|admin)\/files\/(\d+)$/);
+    const preview = path.startsWith("/admin/media/");
+    const match = path.match(/^\/(?:api\/files|admin\/(?:media|files))\/(\d+)$/);
     if (match && request.method === "GET" && Number.isSafeInteger(+match[1])) {
       const [row] = this.sql.exec(
         "SELECT name,data,path FROM events LEFT JOIN files USING(id) WHERE id=? AND project=? AND name IS NOT NULL",
@@ -406,12 +409,15 @@ export class Salon extends DurableObject {
         project,
       );
       if (!row) fail(404, "Fichier introuvable");
+      const type = preview ? previewType(row.name) : null;
+      if (preview && !type) fail(415, "Aperçu indisponible.");
       if (row.path) {
         const url = new URL(request.url);
         url.search = "";
         url.searchParams.set("path", row.path);
-        return this.projects.files(project, request, url, check);
+        return this.projects.files(project, request, url, check, false, type);
       }
+      if (preview) return previewLocal(row.data, type, request.headers.get("Range"));
       return new Response(row.data, {
         headers: {
           "Content-Type": "application/octet-stream",
