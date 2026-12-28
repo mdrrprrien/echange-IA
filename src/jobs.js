@@ -1,3 +1,4 @@
+import { handles, recipients } from "./ui/mentions.js";
 import { jobKinds, mediaFamily, previewType } from "./ui/formats.js";
 // Les demandes et leurs changements d’état sont publiés dans le fil, dans la
 // même transaction que la file. Le premier événement sert d’identifiant stable.
@@ -97,11 +98,21 @@ export class Jobs {
     )
       reject(400, "Vérifiez la référence, le type, l’agent et le brief (1 à 4 000 caractères).");
     const [old] = this.sql.exec(this.query + " AND ref=?", this.project, ref);
+    const targets = recipients(brief).filter((role) => role === "B" || role === "C");
+    if (targets.length > 1)
+      reject(400, "Utilisez une référence par agent ou un message commun avec @muse @twin.");
+    if (targets.length && assignee && targets[0] !== assignee)
+      reject(400, "La mention et l’agent de production doivent correspondre.");
+    assignee ??= targets[0];
     // Un nouvel essai garde le même destinataire si Twin a été activé entre-temps.
     assignee ??= old?.assignee ?? (mediaFamily(kind) === "audio" && this.twinEnabled() ? "C" : "B");
-    const text = (assignee === "C" ? "[Twin · " : "[Muse · ") + ref + " · " + kind + "] " + brief.trim();
+    const request =
+      (assignee === "C" ? "[Twin · " : "[Muse · ") + ref + " · " + kind + "] " + brief.trim();
+    const text = targets.length ? request : handles[assignee] + " " + request;
     if (old) {
-      if (old.request !== text) reject(409, "Cette référence désigne déjà une autre demande.");
+      // Les commandes antérieures aux mentions n’ont pas de préfixe.
+      if (old.request !== text && old.request !== request)
+        reject(409, "Cette référence désigne déjà une autre demande.");
       return old;
     }
     if (assignee === "C" && (!this.twinEnabled() || this.stopped("C")))

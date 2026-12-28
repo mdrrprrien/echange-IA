@@ -60,6 +60,8 @@ test("Le client transmet les crédits de Muse et adresse une commande audio à M
     });
     return JSON.parse(stdout);
   };
+  assert.deepEqual((await run("final", "Prêt")).body, { text: "Prêt", final: true });
+  assert.deepEqual((await run("dire", "@muse Bonjour")).body, { text: "@muse Bonjour" });
   assert.equal((await run("credits")).url, "/api/flow-credits");
   assert.deepEqual((await run("credits", "start", "0")).body, { reason: "start", remaining: 0, job: null });
   assert.deepEqual((await run("credits", "generation", "indisponible", "42")).body,

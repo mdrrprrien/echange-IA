@@ -201,9 +201,9 @@ test("Statut persistant, les deux modes bloquent les questions sans couper le sa
   assert.equal(q.agent, "A");
   assert.equal(q.kind, "text");
   const resource = "/api/questions/" + q.id;
-  await status(call(resource, { token: b }), 404);
+  await status(call(resource, { token: b }), 200);
   await status(call(resource), 401);
-  assert.equal((await (await call("/api/questions", { token: b })).json()).items.length, 0);
+  assert.equal((await (await call("/api/questions", { token: b })).json()).items[0].id, q.id);
   assert.equal((await (await call("/admin/events", { cookie })).json()).inbox.pending, 1);
   const reply = (text) =>
     call("/admin/questions/" + q.id + "/answer", { method: "POST", cookie, data: { text } });
@@ -214,10 +214,14 @@ test("Statut persistant, les deux modes bloquent les questions sans couper le sa
   assert.ok(["Oui", "Non"].includes(answer.answer.text));
   assert.equal((await (await call("/admin/events", { cookie })).json()).inbox.pending, 0);
   const shared = await (await call("/api/events", { token: b })).json();
-  assert.ok(!shared.items.some((item) => item.text === q.text || item.text === answer.answer.text));
+  const entries = shared.items.filter((item) => item.question === q.id);
+  assert.equal(entries.length, 2);
+  assert.ok(entries[0].text.includes("@utilisateur " + q.text));
+  assert.ok(entries[1].text.includes("@cerveau " + answer.answer.text));
+  assert.equal(entries[0].mentioned, false);
 });
 
-test("Comparatif privé, fichiers partagés, choix validé par le serveur", async () => {
+test("Comparatif partagé, fichiers partagés, choix validé par le serveur", async () => {
   const cookie = await login();
   const a = await issue(cookie, "A");
   const b = await issue(cookie, "B");
@@ -260,7 +264,7 @@ test("Comparatif privé, fichiers partagés, choix validé par le serveur", asyn
   );
   const result = await (await call("/api/questions/" + q.id, { token: a })).json();
   assert.deepEqual(result.answer, { selected: 2, label: "dessin.png", fileId: y, text: "Plus clair" });
-  await status(call("/api/questions/" + q.id, { token: b }), 404);
+  assert.deepEqual((await (await status(call("/api/questions/" + q.id, { token: b }), 200)).json()).answer, result.answer);
   await status(ask({ choices: ["A", " A "] }), 400);
   const choice = await (await status(ask({ choices: ["Plan A", "Plan B"] }), 201)).json();
   const done = await (
@@ -388,19 +392,20 @@ test("Le contexte de reprise reste privé et ne démarre pas une session", async
   await status(post("notes", a, { name: ["REPRISE.md"], text: "invalide" }), 400);
   await status(post("notes", a, { name: "REPRISE.md", text: "# Revoir les plans" }), 200);
   await status(post("messages", b, { text: "Échange partagé" }), 201);
-  await status(post("questions", b, { text: "Privé Muse" }), 201);
-  await status(post("questions", a, { text: "Privé Cerveau" }), 201);
+  await status(post("questions", b, { text: "Question Muse" }), 201);
+  await status(post("questions", a, { text: "Question Cerveau" }), 201);
   await status(call("/api/context", { token: b }), 403);
   const resume = await read(await grant("A"));
   assert.equal(resume.project.id, id);
   assert.equal(resume.project.session, undefined);
   assert.equal(resume.checkpoint.text, "# Revoir les plans");
   assert.deepEqual(resume.notes.map(n => n.name), ["REPRISE.md"]);
-  assert.deepEqual(resume.events.items.map(e => e.text), ["Échange partagé"]);
-  assert.deepEqual(resume.questions.items.map(q => q.text), ["Privé Cerveau"]);
+  assert.equal(resume.events.items[0].text, "Échange partagé");
+  assert.equal(resume.events.items.filter(e => e.question).length, 2);
+  assert.deepEqual(resume.questions.items.map(q => q.text), ["Question Cerveau", "Question Muse"]);
   const other = await read(await issue(cookie, "A"));
   assert.equal(other.checkpoint, null);
-  assert.doesNotMatch(JSON.stringify(other), /Revoir les plans|Échange partagé|Privé Cerveau/);
+  assert.doesNotMatch(JSON.stringify(other), /Revoir les plans|Échange partagé|Question Cerveau/);
   const admin = await (await call("/admin/events?project=" + id, { cookie })).json();
   assert.equal(admin.project.session.calls, 3);
 });
@@ -785,6 +790,101 @@ test("Twin facultatif reçoit sa propre file et livre les sons sans accès au st
   assert.equal((await read(a, "project")).twinEnabled, false);
   assert.equal((await read(a, "work")).work.reason, "twin_stopped");
   await status(post(a, "jobs/" + active.id, { state: "cancelled" }), 200);
+});
+
+test("Mentions du fil, veille ciblée, questions communes et productions simultanées", async () => {
+  const cookie = await login();
+  const data = {
+    title: "Mentions",
+    folder: "mentions",
+    objective: "Produire un son et une image",
+    mode: "auto",
+  };
+  const { id } = await (
+    await status(call("/admin/projects", { method: "POST", cookie, data }), 201)
+  ).json();
+  const admin = (path, data, method = "POST") =>
+    call("/admin/" + path + "?project=" + id, { cookie, method, data });
+  const key = async (role) => (await (await status(admin("tokens/" + role), 201)).json()).token;
+  const a = await key("A"),
+    b = await key("B"),
+    c = await key("C");
+  const read = async (token, path) => (await status(call("/api/" + path, { token }), 200)).json();
+  const post = async (token, path, data, code = 201) =>
+    (await status(call("/api/" + path, { token, method: "POST", data }), code)).json();
+  await status(admin("messages", { text: "@cerveau Lance le projet" }), 201);
+  assert.equal((await read(a, "context")).events.items[0].mentioned, true);
+  const solo = await post(a, "messages", { text: "@Muse, prépare le son. Merci @muse !" });
+  assert.deepEqual(solo.mentions, ["B"]);
+  assert.equal((await read(c, "events")).items.at(-1).mentioned, false);
+  assert.deepEqual((await read(c, "watch")).items, []);
+  await post(c, "seen", { event: solo.id }, 400);
+  const duo = await post(a, "messages", { text: "@muse @twin Synchronisez vos livraisons." });
+  for (const token of [b, c]) {
+    const watch = await read(token, "watch");
+    assert.equal(watch.items.at(-1).mentioned, true);
+    assert.deepEqual(watch.items.at(-1).mentions, ["B", "C"]);
+    assert.deepEqual(watch.jobs, []);
+    await post(token, "seen", { event: duo.id }, 200);
+  }
+  const peer = await post(b, "messages", { text: "@twin Quel format ?" });
+  assert.equal((await read(c, "watch")).items[0].id, peer.id);
+  await post(c, "seen", { event: peer.id }, 200);
+  const job = { ref: "FOLEY", kind: "audio", brief: "@muse Pluie douce" };
+  const [sound, image] = await Promise.all([
+    post(a, "jobs", job),
+    post(a, "jobs", { ref: "STILL", kind: "image", brief: "@twin Un paysage" }),
+  ]);
+  assert.equal(sound.assignee, "B");
+  assert.equal(image.assignee, "C");
+  assert.equal((await post(a, "jobs", job)).id, sound.id);
+  await post(a, "jobs", { ...job, assignee: "C" }, 400);
+  await post(a, "jobs", { ...job, brief: "@muse @twin Bruit" }, 400);
+  assert.deepEqual(
+    (await read(b, "watch")).jobs.map((j) => j.id),
+    [sound.id],
+  );
+  assert.deepEqual(
+    (await read(c, "watch")).jobs.map((j) => j.id),
+    [image.id],
+  );
+  await post(a, "work", { task: "Montage", next: "Mixer", waitFor: [sound.id] }, 200);
+  const form = new FormData();
+  form.set("text", "@muse Utilise ces deux références.");
+  for (const name of ["intro.txt", "fin.txt"]) form.append("file", new Blob([name]), name);
+  const encoded = new globalThis.Response(form);
+  const batch = await (
+    await status(
+      call("/admin/messages?project=" + id, {
+        cookie,
+        method: "POST",
+        body: await encoded.arrayBuffer(),
+        headers: { "Content-Type": encoded.headers.get("content-type") },
+      }),
+      201,
+    )
+  ).json();
+  assert.ok(batch.items.every((item) => item.mentions.join() === "B"));
+  assert.ok(
+    (await read(b, "watch")).items.slice(-2).every((e) => e.mentioned && e.batch === batch.items[0].id),
+  );
+  assert.ok(!(await read(c, "watch")).items.some((e) => e.batch === batch.items[0].id));
+  assert.deepEqual((await read(a, "work")).work.waitFor, [sound.id]);
+  await post(b, "messages", { text: "@cerveau Quel niveau de mixage ?" });
+  assert.equal((await read(a, "work")).work.reason, "mention");
+  const final = await post(a, "messages", { final: true, text: "Prêt." });
+  assert.equal(final.text, "@utilisateur Prêt.");
+  assert.equal((await post(a, "messages", { final: true, text: final.text })).text, final.text);
+  await status(admin("status", { mode: "online" }), 200);
+  const q = await post(c, "questions", { text: "@utilisateur Quel son ?", choices: ["A", "B"] });
+  await status(admin("questions/" + q.id + "/answer", { selected: 2, text: "Plus clair" }), 200);
+  assert.equal((await read(b, "questions/" + q.id)).answer.label, "B");
+  const thread = (await read(b, "watch")).items.filter((e) => e.question === q.id);
+  assert.equal(thread.length, 2);
+  assert.equal(thread[0].text.match(/@utilisateur/g).length, 1);
+  assert.ok(thread[1].text.includes("@twin Plus clair"));
+  const events = (await (await admin("events", undefined, "GET")).json()).items;
+  assert.equal(events.filter((e) => e.mentioned).length, 3);
 });
 
 test("Aperçus privés du fil, lecture partielle et téléchargement séparé", async () => {
@@ -1244,6 +1344,8 @@ test("Un token de l’ancien salon devient consultable à sa prochaine utilisati
           sql.exec("CREATE TABLE projects(id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, objective TEXT NOT NULL, mode TEXT NOT NULL, folder TEXT NOT NULL UNIQUE COLLATE NOCASE, bucket TEXT UNIQUE COLLATE NOCASE, alias TEXT, state TEXT NOT NULL DEFAULT 'ready', last INTEGER, alert INTEGER, reminded INTEGER, seen INTEGER NOT NULL DEFAULT 0, approved INTEGER NOT NULL DEFAULT 0, muse INTEGER)");
           sql.exec("INSERT INTO projects(id,title,objective,mode,folder,bucket,alias) VALUES(1,'Projet historique','Créer un film','auto','film','ancien-test','TEST')");
           sql.exec("INSERT INTO agents VALUES ('A', ?, 123)", hash);
+          sql.exec("CREATE TABLE questions(id INTEGER PRIMARY KEY,agent TEXT,time INTEGER,text TEXT,kind TEXT,options TEXT,answer TEXT,answered INTEGER)");
+          sql.exec("INSERT INTO questions VALUES(1,'B',123,'Confidentiel','text','[]',NULL,NULL)");
           return new Response("OK");
         }
       }
@@ -1271,5 +1373,13 @@ test("Un token de l’ancien salon devient consultable à sa prochaine utilisati
   await status(use("ia_" + "0".repeat(64)), 401);
   await status(read(), 409);
   await status(use(token), 200);
+  const authA = { Authorization: "Bearer " + token };
+  await status(legacy.dispatchFetch(origin + "/api/questions/1", { headers: authA }), 404);
+  const old = await status(legacy.dispatchFetch(origin + "/admin/questions/1/answer", {
+    method: "POST", headers, body: JSON.stringify({ text: "Réponse historique" }),
+  }), 200);
+  assert.equal((await old.json()).shared, false);
+  assert.deepEqual((await (await legacy.dispatchFetch(origin + "/api/events", { headers: authA })).json()).items, []);
+
   assert.equal((await (await status(read(), 200)).json()).token, token);
 });

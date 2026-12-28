@@ -1,11 +1,115 @@
+import { handles, suggest } from "./mentions.js";
+
 const MiB = 1024 * 1024;
+
+export function attachMentions(draft, menu, node, getProject) {
+  draft.setAttribute("aria-controls", menu.id);
+  draft.setAttribute("aria-autocomplete", "list");
+  draft.setAttribute("aria-haspopup", "listbox");
+  menu.setAttribute("role", "listbox");
+  menu.setAttribute("aria-label", "Mentionner un agent");
+  menu.hidden = true;
+  const descriptions = { A: "Coordination", B: "Images, vidéo, audio", C: "Son, images, vidéo" };
+  let match,
+    selected = 0;
+
+  function closeMenu() {
+    menu.hidden = true;
+    draft.removeAttribute("aria-activedescendant");
+    match = null;
+  }
+
+  function select(index) {
+    selected = (index + match.options.length) % match.options.length;
+    for (const [i, row] of Array.from(menu.children).entries())
+      row.setAttribute("aria-selected", String(i === selected));
+    const active = menu.children[selected];
+    draft.setAttribute("aria-activedescendant", active.id);
+    active.scrollIntoView({ block: "nearest" });
+  }
+
+  function insert(role) {
+    const { start, end } = match;
+    const space = /[\s,.:;!?)]/.test(draft.value[end] || "") ? "" : " ";
+    const value = handles[role] + space;
+    if (draft.value.length + value.length - end + start > draft.maxLength) {
+      draft.setCustomValidity("Le message est trop long pour ajouter cette mention.");
+      draft.reportValidity();
+      draft.setCustomValidity("");
+      return;
+    }
+    draft.setRangeText(value, start, end, "end");
+    draft.dispatchEvent(new Event("input", { bubbles: true }));
+    closeMenu();
+    draft.focus();
+  }
+
+  function complete() {
+    const room = getProject();
+    match =
+      draft.selectionStart === draft.selectionEnd &&
+      suggest(draft.value, draft.selectionStart, room?.twinEnabled);
+    if (!match) return closeMenu();
+    menu.replaceChildren(
+      ...match.options.map((role, i) => {
+        const row = node("div", null, "suggestion");
+        row.id = menu.id + "-" + role;
+        row.setAttribute("role", "option");
+        const stopped = role === "B" ? room.watchStopped : role === "C" && room.twinStopped;
+        const badge = node("span", role, "avatar " + role);
+        badge.setAttribute("aria-hidden", "true");
+        row.append(
+          badge,
+          node("strong", handles[role]),
+          node("small", stopped ? "Veille arrêtée" : descriptions[role]),
+        );
+        row.onpointerdown = (e) => e.preventDefault();
+        row.onpointermove = () => select(i);
+        row.onclick = () => insert(role);
+        return row;
+      }),
+    );
+    menu.hidden = false;
+    select(0);
+  }
+
+  draft.addEventListener("input", complete);
+  draft.onblur = closeMenu;
+  draft.onclick = complete;
+  draft.onkeyup = (e) => {
+    if (["ArrowLeft", "ArrowRight", "Home", "End"].includes(e.key)) complete();
+  };
+  draft.addEventListener("keydown", (e) => {
+    if (e.isComposing) return;
+    if (match && !e.shiftKey && ["ArrowUp", "ArrowDown", "Enter", "Tab", "Escape"].includes(e.key)) {
+      e.preventDefault();
+      if (e.key === "Escape") closeMenu();
+      else if (e.key === "ArrowUp" || e.key === "ArrowDown")
+        select(selected + (e.key === "ArrowUp" ? -1 : 1));
+      else insert(match.options[selected]);
+    }
+  });
+  return {
+    closeMenu,
+    refresh: () => {
+      if (match) complete();
+    },
+  };
+}
 
 export function initComposer({ $, node, icon, request, scoped, show, sent }) {
   let queue = [], sending = false, uploading = false, linked = false;
   let generation = 0, listing = 0;
   const draft = $("draft"), status = $("sendStatus"), remote = $("remote");
 
+  let room;
+  const picker = attachMentions(draft, $("suggestions"), node, () => room);
   function update(project, tab) {
+    const changed = room?.twinEnabled !== project?.twinEnabled ||
+      room?.watchStopped !== project?.watchStopped || room?.twinStopped !== project?.twinStopped;
+    room = project;
+    if (tab !== "chat") picker.closeMenu();
+    else if (changed) picker.refresh();
     linked = !!project?.bucket;
     $("composer").hidden = tab !== "chat";
     $("chooseB2").hidden = !linked;
@@ -91,6 +195,7 @@ export function initComposer({ $, node, icon, request, scoped, show, sent }) {
 
   draft.oninput = enableSend;
   draft.onkeydown = e => {
+    if (e.defaultPrevented) return;
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
       e.preventDefault();
       if (!$("send").disabled) $("composer").requestSubmit();
@@ -99,6 +204,7 @@ export function initComposer({ $, node, icon, request, scoped, show, sent }) {
   $("composer").onsubmit = async e => {
     e.preventDefault();
     if ($("send").disabled) return;
+    picker.closeMenu();
     const version = generation;
     sending = true;
     renderQueue();

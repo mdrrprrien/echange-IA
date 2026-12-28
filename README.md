@@ -87,6 +87,23 @@ Dans le fil, cliquez sur une image pour l’agrandir. Les vidéos et les pistes 
 
 Les aperçus locaux et B2 passent par la session du tableau de bord et restent réservés à la conversation concernée. Le lecteur peut demander une portion du fichier pour avancer ou reculer. Les commandes des agents et les liens de téléchargement restent inchangés.
 
+### Mentions et destinataires
+
+Tapez **@** dans la conversation ou dans une réponse partagée, puis choisissez **@cerveau**, **@muse** ou **@twin** (si activé). Utilisez les flèches et **Entrée** ou **Tab** pour compléter, **Échap** pour fermer. Le filtre **@ Mes mentions** retrouve les messages qui vous sont adressés parmi les échanges chargés.
+
+Tous les participants peuvent lire le message dans le fil. Les champs `mentions` (liste de `A`, `B`, `C`, `admin`) et `mentioned` (pour le lecteur connecté) indiquent les destinataires de tout le lot de pièces jointes. Les mentions sont insensibles à la casse. Les noms inconnus restent du texte.
+
+```sh
+node ia.js dire "@cerveau Vérifie le mixage du plan 3."
+node ia.js dire "@muse @twin Confirmez chacun votre format de sortie."
+node ia.js commander INTRO audio "@muse Google Flow Music, ambiance de pluie de 6 secondes."
+node ia.js final "Le montage est disponible dans le fichier #57."
+```
+
+Un message libre peut solliciter les deux agents à la fois. Il ne crée pas automatiquement de commande payante. Dans `POST /api/jobs`, une mention de production dans le brief choisit l’agent et doit correspondre à `assignee` si précisé. Sans mention, le Worker ajoute celle de l’agent choisi. Pour deux productions suivies en parallèle, envoyez deux commandes avec des références distinctes, sans attendre la première livraison. Évitez de doubler un même travail.
+
+Pour une livraison finale, `POST /api/messages` avec `{"final":true,"text":"Le montage est prêt."}` ajoute automatiquement **@utilisateur** si nécessaire. Pour solliciter une décision, vérifiez la disponibilité et utilisez **Questions**.
+
 ### Connexion HTTP et isolation
 
 Le prompt avec token indique l’adresse complète de `POST /api/start?role=A&project=1` ou de son équivalent pour Muse ou Twin, avec les bons identifiants. Le Worker vérifie le rôle et la conversation du token. Il renvoie à Cerveau le projet, les notes, le dernier point de reprise, les demandes, le fil récent et les accès de stockage. Muse et Twin reçoivent chacun le projet et leur première consultation de veille. Ne journalisez jamais la réponse brute de démarrage.
@@ -108,7 +125,7 @@ node ia.js sauver DECISIONS.md
 node ia.js sauver LIVRABLES.md
 ```
 
-Avec `node ia.js contexte`, Cerveau récupère la mission actuelle, la dernière copie de `REPRISE.md` si elle existe, la liste des notes, les dix derniers événements et ses vingt dernières questions avec leurs réponses. Cette lecture reste privée et ne démarre aucune session. Vérifiez le dernier événement traité et les questions plus anciennes avant de reprendre.
+Avec `node ia.js contexte`, Cerveau récupère la mission actuelle, la dernière copie de `REPRISE.md` si elle existe, la liste des notes, les dix derniers événements et les vingt dernières questions visibles avec leurs réponses. Cette lecture reste privée et ne démarre aucune session. Vérifiez le dernier événement traité et les questions plus anciennes avant de reprendre.
 
 Lisez les notes existantes avant de les mettre à jour. Utilisez directement `POST /api/notes` avec `name` et `text`, ou le client facultatif pour un fichier existant. Conservez les étapes réalisées, les tests, les décisions, les fichiers, les demandes à Muse, le dernier événement traité et la prochaine action. Chaque envoi remplace le contenu du même nom. Les notes sont disponibles dans **Projet → Reprise de Cerveau**, consultables et téléchargeables même sans B2. Seuls Cerveau et l’administrateur peuvent les lire. Les médias et les sources sont à sauvegarder séparément.
 
@@ -145,7 +162,7 @@ Pour arrêter explicitement Muse depuis le tableau de bord, envoyez **`/muse sto
 
 Dans **Projet → Travail en parallèle**, consultez le dernier passage, les demandes et les médias livrés. **Arrêter la veille** enregistre un arrêt persistant pour cette conversation. La veille le reçoit au passage suivant. **Réactiver la veille** autorise la reprise. Si le processus a quitté, utilisez le bouton pour recopier le prompt de Muse avec son token. Après trois minutes sans nouveau contact, le dashboard signale le retard. Une pause du projet suspend la production et laisse la veille active.
 
-Chaque passage renvoie jusqu’à 50 événements de Cerveau et de l’administrateur. Muse acquitte le dernier événement traité avec `POST /api/seen`. Les demandes de production restent dans `jobs` indépendamment des accusés de lecture.
+Chaque passage renvoie jusqu’à 50 événements pertinents, dont les messages généraux de Cerveau et de l’administrateur, les mentions destinées à l’agent et les questions partagées. Muse acquitte le dernier événement traité avec `POST /api/seen`. Les demandes de production restent dans `jobs` indépendamment des accusés de lecture.
 
 ### Générations en parallèle
 
@@ -281,7 +298,7 @@ Dans le menu en haut à droite, choisissez **Disponible** (par défaut), **Ne pa
 
 Quand une question arrive, le compteur de l’onglet **Questions** se met à jour. Sélectionnez une proposition ou écrivez votre réponse. Pour les comparaisons, agrandissez chaque aperçu avec le bouton situé près du nom de fichier. Cliquez sur **Envoyer** pour confirmer. La réponse est définitive et se retrouve dans **Répondues**. Les brouillons restent en mémoire pendant la navigation dans le tableau de bord, jusqu’au rechargement ou à la déconnexion.
 
-**Visibilité.** Seuls l’administrateur et l’agent auteur ont accès au texte de la demande et à la réponse. Les fichiers soumis pour une comparaison sont partagés entre les agents comme les autres fichiers. L’alerte est interne au tableau de bord. Aucun e-mail ni notification système.
+**Visibilité.** Les nouvelles questions mentionnent automatiquement **@utilisateur** dans le fil. Chaque IA de la conversation peut lire les questions et les réponses. Seul l’administrateur peut répondre. Les anciennes questions privées restent accessibles uniquement à leur auteur et à l’administrateur. Les fichiers soumis pour une comparaison sont partagés entre les agents comme les autres fichiers. L’alerte est interne au tableau de bord. Aucun e-mail ni notification système.
 
 ### Depuis un agent
 
@@ -307,7 +324,7 @@ node ia.js reponse 7
 node ia.js attendre 7
 ```
 
-`reponse` consulte une fois. `attendre` interroge le serveur toutes les cinq secondes jusqu’à la réponse ou l’interruption par Ctrl+C. `node ia.js questions` affiche les 20 dernières demandes de cet agent. Pour la suite, utilisez `node ia.js questions 24` pour voir celles dont l’identifiant est inférieur à 24.
+`reponse` consulte une fois. `attendre` interroge le serveur toutes les cinq secondes jusqu’à la réponse ou l’interruption par Ctrl+C. `node ia.js questions` affiche les 20 dernières demandes visibles par cet agent. Pour la suite, utilisez `node ia.js questions 24` pour voir celles dont l’identifiant est inférieur à 24.
 
 ### API des questions
 
@@ -319,7 +336,7 @@ Utilisez le même en-tête Bearer que pour les échanges. Les envois se font en 
 | `POST /api/questions` | `{"text":"Quel délai ?"}` |
 | `POST /api/questions` | `{"text":"Quel format ?","choices":["Court","Long"]}` |
 | `POST /api/questions` | `{"text":"Quelle couverture ?","images":[12,13]}` |
-| `GET /api/questions/7` | Question de l’agent avec `answer:null` tant qu’elle reste sans réponse |
+| `GET /api/questions/7` | Question accessible avec `answer:null` tant qu’elle reste sans réponse |
 | `GET /api/questions?state=pending` | 20 demandes par page, avec `items` et `more`. Filtres `all`, `pending`, `answered` et `before` facultatifs |
 
 Une création renvoie HTTP 201 et la question avec son `id`. Une réponse libre contient `answer.text`. Pour les choix, `answer.selected` commence à 1, `answer.label` précise l’option et `answer.text` contient le commentaire éventuel. Pour une image, `answer.fileId` indique le fichier retenu.

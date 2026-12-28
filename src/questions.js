@@ -1,5 +1,6 @@
-// Les demandes sont privées entre l'agent auteur et l'administrateur.
-// Les identifiants du fil partagé et les fichiers existants restent inchangés.
+import { handles, recipients } from "./ui/mentions.js";
+
+// Les anciennes demandes restent réservées à leur auteur et à l’administrateur.
 const modes = ["online", "dnd", "offline"];
 const validId = (n) => Number.isSafeInteger(n) && n > 0;
 const json = (body, status = 200) => Response.json(body, { status });
@@ -22,7 +23,13 @@ export function mediaType(data) {
   return null;
 }
 function decode(row) {
-  return { ...row, options: JSON.parse(row.options), answer: JSON.parse(row.answer) };
+  return {
+    ...row,
+    shared: !!row.shared,
+    mentions: row.shared ? recipients("@utilisateur " + row.text) : ["admin"],
+    options: JSON.parse(row.options),
+    answer: JSON.parse(row.answer),
+  };
 }
 
 export class Questions {
@@ -88,7 +95,7 @@ export class Questions {
   get(id, agent) {
     if (!validId(id)) reject("Identifiant de question invalide.");
     const [row] = this.sql.exec("SELECT * FROM questions WHERE id=? AND project=?", id, this.project);
-    if (!row || (agent && row.agent !== agent)) reject("Question introuvable.", 404);
+    if (!row || (agent && !row.shared && row.agent !== agent)) reject("Question introuvable.", 404);
     return decode(row);
   }
   list(params, agent) {
@@ -99,13 +106,32 @@ export class Questions {
     let sql = "SELECT * FROM questions WHERE project=? AND id < ?";
     const args = [this.project, before];
     if (agent) {
-      sql += " AND agent=?";
+      sql += " AND (shared=1 OR agent=?)";
       args.push(agent);
     }
     if (filter === "pending") sql += " AND answered IS NULL";
     if (filter === "answered") sql += " AND answered IS NOT NULL";
     const rows = this.sql.exec(sql + " ORDER BY id DESC LIMIT 21", ...args).toArray();
     return json({ items: rows.slice(0, 20).map(decode), more: rows.length > 20 });
+  }
+  // Même transaction que la question ou la réponse. Les options et les
+  // noms de fichiers ne doivent pas déclencher de mentions supplémentaires.
+  publish(q, author, role, content, suffix = "") {
+    const reply = author === "admin";
+    const tag = recipients(content).includes(role) ? "" : handles[role] + " ";
+    const title = reply ? "Réponse" : "Question";
+    const text = `[${title} #${q.id}] ${tag}${content}${suffix}`.trim();
+    const targets = recipients(tag + content);
+    this.sql.exec(
+      "INSERT INTO events(project,agent,time,text,mentions,question) VALUES(?,?,?,?,?,?)",
+      this.project,
+      author,
+      reply ? q.answered : q.time,
+      text,
+      JSON.stringify(targets),
+      q.id,
+    );
+    return 512 + new TextEncoder().encode(text).length;
   }
   create(agent, body) {
     const { available, mode } = this.state();
@@ -133,12 +159,11 @@ export class Questions {
         .one();
       if (count >= 10) reject("Dix questions sont déjà en attente pour cet agent.", 429);
       // Réserver la place de la réponse même si les fichiers remplissent ensuite le salon.
-      const cost = 16640 + new TextEncoder().encode(text + JSON.stringify(options)).length;
-      const { bytes } = this.sql.exec("SELECT bytes FROM usage WHERE id=1").one();
-      if (bytes + cost > 256 * 1024 * 1024) reject("Quota du salon atteint.", 507);
+      // Réserver aussi le futur événement de réponse dans le fil.
+      const cost = 2 * 16640 + new TextEncoder().encode(text + JSON.stringify(options)).length;
       const row = this.sql
         .exec(
-          "INSERT INTO questions(project,agent,time,text,kind,options) VALUES (?,?,?,?,?,?) RETURNING *",
+          "INSERT INTO questions(project,agent,time,text,kind,options,shared) VALUES (?,?,?,?,?,?,1) RETURNING *",
           this.project,
           agent,
           Date.now(),
@@ -147,7 +172,13 @@ export class Questions {
           JSON.stringify(options),
         )
         .one();
-      this.sql.exec("UPDATE usage SET bytes=bytes+? WHERE id=1", cost);
+      const choices = options
+        .map((o, i) => "\n" + (i + 1) + ". " + o.label + (o.fileId ? " (#" + o.fileId + ")" : ""))
+        .join("");
+      const total = cost + this.publish(row, agent, "admin", text, choices);
+      const { bytes } = this.sql.exec("SELECT bytes FROM usage WHERE id=1").one();
+      if (bytes + total > 256 * 1024 * 1024) reject("Quota du salon atteint.", 507);
+      this.sql.exec("UPDATE usage SET bytes=bytes+? WHERE id=1", total);
       this.sql.exec("UPDATE availability SET revision=revision+1 WHERE id=1");
       return json(decode(row), 201);
     });
@@ -174,7 +205,17 @@ export class Questions {
         )
         .one();
       this.sql.exec("UPDATE availability SET revision=revision+1 WHERE id=1");
-      return json(decode(row));
+      if (row.shared) {
+        const choice = answer.selected
+          ? "Choix " +
+            answer.selected +
+            " · " +
+            answer.label +
+            (answer.fileId ? " (#" + answer.fileId + ")" : "")
+          : "";
+        this.publish(row, "admin", q.agent, text, choice ? (text ? "\n" : "") + choice : "");
+      }
+      return decode(row);
     });
   }
 }

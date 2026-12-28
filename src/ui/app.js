@@ -1,5 +1,6 @@
 import { previewType, jobKinds } from "./formats.js";
-import { initComposer } from "./compose.js";
+import { mentionsIn } from "./mentions.js";
+import { initComposer, attachMentions } from "./compose.js";
 import { agentPrompt } from "./prompt.js";
 const $ = (id) => document.getElementById(id);
 const node = (tag, text, cls) => {
@@ -147,9 +148,6 @@ function updateProjects(result) {
   banner.classList.toggle("withTwin", project.twinEnabled);
   $("twinLane").hidden = !project.twinEnabled;
   $("twinLane").classList.toggle("late", project.twinLate && !project.twinStopped);
-  $("draft").placeholder = project.twinEnabled
-    ? "Écrire à Cerveau, Muse et Twin…"
-    : "Écrire à Cerveau et Muse…";
   for (const [role, stopped, late, last, summary] of [
     ["B", project.watchStopped, project.watchLate, project.muse, "museSummary"],
     ["C", project.twinStopped, project.twinLate, project.twin, "twinSummary"],
@@ -281,6 +279,7 @@ function production(p) {
     done: "Média disponible",
     failed: "Échec de production",
     admin: "Nouvelle consigne",
+    mention: "Cerveau mentionné",
     muse_stopped: "Veille de Muse arrêtée",
     twin_stopped: "Twin à réactiver",
     twin_late: "Twin sans contact",
@@ -727,6 +726,17 @@ function discardRow(row) {
   row.remove();
 }
 
+function markedText(tag, text, cls) {
+  const block = node(tag, null, cls);
+  let start = 0;
+  for (const { index, value, role } of mentionsIn(text)) {
+    block.append(text.slice(start, index), node("span", value, "mention " + role));
+    start = index + value.length;
+  }
+  block.append(text.slice(start));
+  return block;
+}
+
 function entry(parts) {
   const [item] = parts;
   const row = node("div", null, "item");
@@ -739,7 +749,11 @@ function entry(parts) {
     node("span", "#" + item.id, "number"),
   );
   content.append(meta);
-  if (item.text) content.append(node("div", item.text, "message"));
+  if (item.mentioned) {
+    row.classList.add("forMe");
+    meta.append(node("span", "Pour vous", "mention admin"));
+  }
+  if (item.text) content.append(markedText("div", item.text, "message"));
   for (const part of parts) {
     if (!part.name) continue;
     const link = node("a", null);
@@ -767,7 +781,8 @@ function render(bottom = false) {
   const who = $("who").value;
   const groups = new Map();
   for (const item of items) {
-    if ((tab === "folder" && !item.name) || (who && who !== item.agent)) continue;
+    if (tab === "folder" && !item.name) continue;
+    if (who === "mentioned" ? !item.mentioned : who && who !== item.agent) continue;
     const key = tab === "folder" ? item.id : (item.batch ?? item.id);
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(item);
@@ -1237,7 +1252,8 @@ function questionRow(q) {
     node("time", date(q.time)),
     node("span", "#" + q.id, "number"),
   );
-  const text = node("h2", q.text);
+  meta.append(node("small", q.shared ? "Visible par les IA de la conversation" : "Ancienne question privée"));
+  const text = markedText("h2", q.text);
   text.id = "heading-" + q.id;
   article.append(meta, text);
   const form = node("form", null);
@@ -1284,7 +1300,7 @@ function questionRow(q) {
     const answer = node("div", null, "reply");
     answer.append(node("strong", "Votre réponse"), node("time", date(q.answered)));
     if (q.answer.label) answer.append(node("p", q.answer.label));
-    if (q.answer.text) answer.append(node("p", q.answer.text));
+    if (q.answer.text) answer.append(markedText("p", q.answer.text));
     form.append(answer);
   } else {
     const field = node("textarea", null);
@@ -1297,9 +1313,16 @@ function questionRow(q) {
     field.required = q.kind === "text";
     field.placeholder = field.required ? "Votre réponse…" : "Commentaire facultatif…";
     field.setAttribute("aria-label", field.placeholder);
-    const submit = node("button", "Envoyer à " + names[q.agent], "primary");
+    const submit = node("button", q.shared ? "Publier ma réponse" : "Envoyer à " + names[q.agent], "primary");
     submit.append(icon("arrow"));
-    form.append(field, submit);
+    if (q.shared) {
+      const editor = node("div", null, "replyEditor");
+      const menu = node("div", null, "mentionMenu");
+      menu.id = "reply-mentions-" + q.id;
+      attachMentions(field, menu, node, () => project);
+      editor.append(menu, field);
+      form.append(editor, submit);
+    } else form.append(field, submit);
     form.onsubmit = async (e) => {
       e.preventDefault();
       const version = epoch;

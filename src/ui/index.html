@@ -153,8 +153,9 @@
                 />
               </label>
               <label class="pick"
-                ><select id="who" aria-label="Filtrer par auteur">
+                ><select id="who" aria-label="Filtrer par auteur ou mention">
                   <option value="">Tous les auteurs</option>
+                  <option value="mentioned">@ Mes mentions</option>
                   <option value="A">Cerveau</option>
                   <option value="B">Muse</option>
                   <option value="C" hidden>Twin</option>
@@ -182,6 +183,7 @@
               </button>
             </footer>
             <form id="composer" hidden>
+              <div id="suggestions" class="mentionMenu" hidden></div>
               <div id="queued"></div>
               <div id="sendStatus" role="status"></div>
               <div class="composeRow">
@@ -209,7 +211,7 @@
                   maxlength="8000"
                   aria-label="Votre message"
                   title="Entrée pour envoyer, Maj + Entrée pour changer de ligne"
-                  placeholder="Écrire à Cerveau et Muse…"
+                  placeholder="Écrire un message · @ pour mentionner"
                   autocomplete="off"
                 ></textarea>
                 <button id="send" class="primary" aria-label="Envoyer" disabled>

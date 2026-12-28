@@ -1,6 +1,7 @@
 import { watchStream } from "./watch.js";
 import page from "./ui/index.html?raw";
 import style from "./ui/style.css?raw";
+import mentions from "./ui/mentions.js?raw";
 import formats from "./ui/formats.js?raw";
 import app from "./ui/app.js?raw";
 import compose from "./ui/compose.js?raw";
@@ -14,6 +15,7 @@ export { Salon } from "./salon.js";
 
 const assets = new Map([
   ["/", [page, "text/html"]],
+  ["/mentions.js", [mentions, "text/javascript"]],
   ["/formats.js", [formats, "text/javascript"]],
   ["/app.js", [app, "text/javascript"]],
   ["/compose.js", [compose, "text/javascript"]],

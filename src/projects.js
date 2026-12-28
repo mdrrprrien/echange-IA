@@ -14,6 +14,19 @@ function required(s, max, label) {
   return s.trim();
 }
 
+// Les pièces d’un même envoi héritent des destinataires. La veille et son
+// accusé de lecture doivent toujours porter sur le même ensemble de messages.
+const forProducer = `agent<>? AND (
+    question IS NOT NULL OR (mentions IS NULL AND agent IN ('A','admin'))
+    OR EXISTS (SELECT 1 FROM json_each(events.mentions) WHERE value=?)
+  ) AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.id=events.id AND assignee<>?)`;
+
+export function addressedTo(event, role) {
+  if (event.question == null) delete event.question;
+  const mentions = event.mentions ? JSON.parse(event.mentions) : [];
+  return { ...event, mentions, mentioned: mentions.includes(role) };
+}
+
 const projectTable = `
  CREATE TABLE IF NOT EXISTS projects (
  id INTEGER PRIMARY KEY AUTOINCREMENT, title TEXT NOT NULL, objective TEXT NOT NULL,
@@ -39,6 +52,17 @@ export function migrate(storage) {
         sql.exec("ALTER TABLE " + table + " ADD COLUMN project INTEGER NOT NULL DEFAULT 1");
     }
     const eventColumns = sql.exec("PRAGMA table_info(events)").toArray();
+    if (!eventColumns.some((row) => row.name === "question"))
+      sql.exec("ALTER TABLE events ADD COLUMN question INTEGER");
+    if (
+      !sql
+        .exec("PRAGMA table_info(questions)")
+        .toArray()
+        .some((row) => row.name === "shared")
+    )
+      sql.exec("ALTER TABLE questions ADD COLUMN shared INTEGER NOT NULL DEFAULT 0");
+    if (!eventColumns.some((row) => row.name === "mentions"))
+      sql.exec("ALTER TABLE events ADD COLUMN mentions TEXT");
     if (!eventColumns.some((row) => row.name === "batch"))
       sql.exec("ALTER TABLE events ADD COLUMN batch INTEGER");
     if (!eventColumns.some((row) => row.name === "path"))
@@ -493,9 +517,12 @@ export class Projects {
     );
     const items = this.sql
       .exec(
-        "SELECT id,agent,time,text,name,size,batch FROM events WHERE project=? AND agent IN ('A','admin') AND id>? AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.id=events.id AND assignee<>?) ORDER BY id LIMIT 51",
+        `SELECT id,agent,time,text,name,size,batch,mentions,question FROM events
+         WHERE project=? AND id>? AND ${forProducer} ORDER BY id LIMIT 51`,
         id,
         role === "C" ? p.twinSeen : p.seen,
+        role,
+        role,
         role,
       )
       .toArray();
@@ -507,7 +534,7 @@ export class Projects {
       nextPollAt: Date.now() + pollSeconds * 1000,
       mode: p.mode,
       jobs: jobs.active(),
-      items: items.slice(0, 50),
+      items: items.slice(0, 50).map((item) => addressedTo(item, role)),
       more: items.length > 50,
       reminder:
         role === "B" && available && p.alert && !p.reminded
@@ -523,9 +550,11 @@ export class Projects {
       !Number.isSafeInteger(event) ||
       !this.sql
         .exec(
-          "SELECT 1 FROM events WHERE id=? AND project=? AND agent IN ('A','admin') AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.id=events.id AND assignee<>?)",
+          `SELECT 1 FROM events WHERE id=? AND project=? AND ${forProducer}`,
           event,
           id,
+          role,
+          role,
           role,
         )
         .toArray().length

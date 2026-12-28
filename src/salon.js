@@ -4,7 +4,8 @@ import { Jobs } from "./jobs.js";
 import { DurableObject } from "cloudflare:workers";
 
 import { relativePath } from "./storage.js";
-import { Projects, migrate } from "./projects.js";
+import { recipients } from "./ui/mentions.js";
+import { Projects, migrate, addressedTo } from "./projects.js";
 import { Questions } from "./questions.js";
 import { seal, unseal } from "./tokens.js";
 
@@ -294,7 +295,8 @@ export class Salon extends DurableObject {
         return json({ items: [], [twin ? "twinStopped" : "watchStopped"]: stop }, 201);
       }
       const items = this.publish(id, "admin", parts);
-      await this.projects.wake(id, "admin");
+      if (!items[0].mentions.length || items[0].mentions.includes("A"))
+        await this.projects.wake(id, "admin");
       return json({ items }, 201);
     }
     if (path === "/admin/storage" && (method === "GET" || method === "POST"))
@@ -309,7 +311,10 @@ export class Salon extends DurableObject {
     if (reply && method === "POST") {
       const data = await parse(request, 32768);
       requireSession();
-      return questions.answer(+reply[1], data);
+      const result = questions.answer(+reply[1], data);
+      if (result.shared && (result.agent === "A" || recipients(result.answer.text).includes("A")))
+        await this.projects.wake(id, "admin");
+      return json(result);
     }
     const preview = path.match(/^\/admin\/images\/(\d+)$/);
     if (preview && method === "GET") return questions.image(+preview[1], true);
@@ -437,7 +442,7 @@ export class Salon extends DurableObject {
     const order = forward ? "ASC" : "DESC";
     const items = this.sql
       .exec(
-        `SELECT id,agent,time,text,name,size,batch,path FROM events WHERE project=? AND ${where} ORDER BY id ${order} LIMIT ?`,
+        `SELECT id,agent,time,text,name,size,batch,path,mentions,question FROM events WHERE project=? AND ${where} ORDER BY id ${order} LIMIT ?`,
         project,
         after ?? before ?? Number.MAX_SAFE_INTEGER,
         limit + 1,
@@ -450,7 +455,7 @@ export class Salon extends DurableObject {
       if (item.batch === null) delete item.batch;
       if (item.path === null) delete item.path;
     }
-    return { items, more };
+    return { items: items.map((item) => addressedTo(item, agent)), more };
   }
 
   download(request, path, project, check) {
@@ -535,7 +540,7 @@ export class Salon extends DurableObject {
       work: this.projects.work(id),
       checkpoint: this.projects.checkpoint(id),
       notes: this.projects.notes(id),
-      events: this.list(new URLSearchParams("limit=10"), id),
+      events: this.list(new URLSearchParams("limit=10"), id, agent),
       questions: await questions.list(new URLSearchParams(), agent).json(),
     });
     if (path === "/api/start" && request.method === "POST") {
@@ -707,6 +712,10 @@ export class Salon extends DurableObject {
         fail(400, "Message attendu, de 1 à 8 000 caractères");
       }
       text = body.text;
+      if (body.final === true && !recipients(text).includes("admin")) {
+        text = "@utilisateur " + text;
+        if (text.length > 8000) fail(400, "Message final trop long avec la mention.");
+      }
     } else if (path === "/api/files") {
       try {
         name = decodeURIComponent(request.headers.get("X-File-Name") || "").trim();
@@ -744,6 +753,7 @@ export class Salon extends DurableObject {
     authorizeWrite();
     const [event] = this.publish(id, agent, [{ text, name, size: bytes?.byteLength, bytes }]);
     if (agent === "A") await this.projects.activity(id);
+    else if (event.mentions.includes("A")) await this.projects.wake(id, "mention");
     return json(event, 201);
   }
 
@@ -764,11 +774,13 @@ export class Salon extends DurableObject {
       const { bytes: used } = this.sql.exec("SELECT bytes FROM usage WHERE id=1").one();
       if (used + cost > 256 * MiB) fail(507, "Quota du salon atteint");
       this.sql.exec("UPDATE usage SET bytes=bytes+? WHERE id=1", cost);
+      const roles = recipients(parts[0].text || "");
+      const mentions = roles.length ? JSON.stringify(roles) : null;
       let first;
       const events = parts.map(({ text = null, name = null, size = null, bytes, path = null }) => {
         const { id } = this.sql
           .exec(
-            "INSERT INTO events(project,agent,time,text,name,size,batch,path) VALUES(?,?,?,?,?,?,?,?) RETURNING id",
+            "INSERT INTO events(project,agent,time,text,name,size,batch,path,mentions) VALUES(?,?,?,?,?,?,?,?,?) RETURNING id",
             project,
             agent,
             time,
@@ -777,6 +789,7 @@ export class Salon extends DurableObject {
             size,
             first ?? null,
             path,
+            mentions,
           )
           .one();
         if (bytes) this.sql.exec("INSERT INTO files VALUES (?,?)", id, bytes);
@@ -784,16 +797,20 @@ export class Salon extends DurableObject {
           first = id;
           this.sql.exec("UPDATE events SET batch=? WHERE id=?", id, id);
         }
-        return {
-          id,
+        return addressedTo(
+          {
+            mentions,
+            id,
+            agent,
+            time,
+            text,
+            name,
+            size,
+            ...(first && { batch: first }),
+            ...(path && { path }),
+          },
           agent,
-          time,
-          text,
-          name,
-          size,
-          ...(first && { batch: first }),
-          ...(path && { path }),
-        };
+        );
       });
       if (save) save(events[0].id);
       return events;

@@ -23,6 +23,9 @@ for (const agent of ["A","B","C"]) {
       assert.match(prompt, /Livrer deux vidéos/);
       assert.match(prompt, /"agent":"admin"/);
       assert.match(prompt, /même batch/);
+      for (const word of ["@muse", "@twin", "@cerveau", "@utilisateur", "mentioned", "final:true"])
+        assert.ok(prompt.includes(word));
+      assert.match(prompt, /POST \/api\/questions .*@utilisateur/);
       assert.match(prompt, /dnd ou offline/);
       for (const path of ["project", "events", "messages", "files", "status", "questions", "jobs"])
         assert.ok(prompt.includes("/api/" + path));
