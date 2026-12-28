@@ -35,13 +35,36 @@ export function initActivity({
     version = 0,
     before = null,
     previous = "",
-    session,
+    clockStart = null,
     offset = 0,
     busy = false;
 
+  const clock = $("brainTimer");
   function tick() {
-    if (!session || document.hidden) return;
-    $("brainTimer").textContent = elapsed(Date.now() + offset - session.started);
+    if (clockStart == null || document.hidden) return;
+    const ms = Date.now() + offset - clockStart;
+    const duration = elapsed(ms);
+    clock.textContent = duration;
+    clock.dateTime = "PT" + Math.max(0, Math.floor(ms / 1000)) + "S";
+    const label = clock.classList.contains("disconnected")
+      ? "Cerveau déconnecté depuis "
+      : "Session de Cerveau en cours depuis ";
+    $("watchBanner").setAttribute("aria-label", label + duration + ". Suivre le travail des agents");
+  }
+  function updateClock(project, serverTime) {
+    const offline = project?.disconnectedSince != null;
+    clockStart = project?.disconnectedSince ?? project?.session?.started ?? null;
+    clock.hidden = clockStart === null;
+    clock.classList.toggle("disconnected", offline);
+    if (clock.hidden) {
+      clock.title = clock.textContent = "";
+      clock.removeAttribute("datetime");
+      $("watchBanner").setAttribute("aria-label", "Suivre le travail des agents");
+      return;
+    }
+    offset = serverTime - Date.now();
+    clock.title = (offline ? "Perte de contact depuis le " : "Session de Cerveau depuis le ") + date(clockStart);
+    tick();
   }
   setInterval(tick, 1000);
 
@@ -171,12 +194,7 @@ export function initActivity({
   });
 
   function update({ project, generationTotals, serverTime }) {
-    session = project.alert ? null : project.session;
-    offset = serverTime - Date.now();
-    const clock = $("brainTimer");
-    clock.hidden = !session;
-    clock.title = session ? "Session de Cerveau depuis le " + date(session.started) : "";
-    tick();
+    updateClock(project, serverTime);
     const next = project.jobs.filter((j) => ["running", "queued"].includes(j.state));
     // list() contient toutes les demandes actives et au moins les dix
     // dernières clôtures s’il en existe autant, dans le même ordre que history().
@@ -201,13 +219,12 @@ export function initActivity({
   function reset() {
     version++;
     history.clear();
-    before = session = null;
+    before = null;
     previous = "";
     active = [];
     $("moreGenerations").disabled = busy = false;
     for (const group of [...$("generations").children]) discardRow(group);
-    $("brainTimer").hidden = true;
-    $("brainTimer").textContent = $("brainTimer").title = "";
+    updateClock(null);
   }
   return { update, reset };
 }

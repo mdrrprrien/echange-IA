@@ -102,6 +102,8 @@ test("Muse suit la perte de contact avant et après le rappel, indépendamment d
     disconnectedSince: start + idle,
     disconnectedSeconds: 180,
   });
+  assert.equal(projects.info(2, true).disconnectedSince, data.brain.disconnectedSince);
+  assert.equal(projects.info(3, true).disconnectedSince, null);
   assert.equal((await poll(3)).brain.disconnectedSeconds, null);
   assert.equal((await (await projects.watch(2, true, "C")).json()).brain, undefined);
   const { reminder } = await poll();
@@ -110,8 +112,11 @@ test("Muse suit la perte de contact avant et après le rappel, indépendamment d
   const after = await poll();
   assert.equal(after.reminder, null);
   assert.equal(after.brain.disconnectedSeconds, 270);
+  assert.equal(projects.info(2, true).disconnectedSince, start + idle);
   await projects.activity(2);
   assert.equal((await poll()).brain.disconnectedSince, null);
+  assert.equal(projects.info(2, true).disconnectedSince, null);
+  assert.equal(projects.info(2, true).session.started, Date.now());
   assert.equal((await poll()).brain.silentSeconds, 0);
   await projects.transition(2, "paused", true);
   t.mock.timers.tick(idle + 1);
@@ -289,6 +294,7 @@ test("Une attente explicite reste distincte du travail en parallèle et survit a
   assert.equal(waiting.status, "waiting");
   assert.equal(waiting.disconnected, false);
   assert.equal(waiting.disconnectedSeconds, null);
+  assert.equal(projects.info(2, true).disconnectedSince, null);
   const resumed = Date.now();
   await projects.wake(2, "done", 42);
   assert.deepEqual(projects.work(2).waitFor, [41]);
@@ -305,6 +311,7 @@ test("Une attente explicite reste distincte du travail en parallèle et survit a
   assert.ok(projects.get(2).alert);
   const lost = (await (await projects.watch(2, true)).json()).brain;
   assert.equal(lost.disconnectedSince, resumed + idle);
+  assert.equal(projects.info(2, true).disconnectedSince, lost.disconnectedSince);
   assert.equal(lost.disconnectedSeconds, 0);
   assert.ok(lost.silentSeconds > 600);
   await projects.setWork(2, { ...task, waitFor: [42] });

@@ -8,6 +8,14 @@ export function reject(status, error) {
 const json = (value, status = 200) => Response.json(value, { status });
 export const idle = 10 * 60 * 1000;
 const contactTimeout = 3 * 60 * 1000;
+
+// La date de l’incident identifie la dernière activité. La déconnexion
+// commence au seuil d’alerte, décalé si une production a suspendu le délai.
+function disconnectedSince(p, work) {
+  if (p.state !== "running" || p.alert === null) return null;
+  return Math.max(p.last, work?.resumed ?? 0) + idle;
+}
+
 const names = { A: "Cerveau", B: "Muse", C: "Twin" };
 const modes = ["plan", "step", "review", "auto"];
 function required(s, max, label) {
@@ -219,6 +227,7 @@ export class Projects {
   }
   info(id, admin = false) {
     const { alias, bucket, ...p } = this.get(id);
+    const work = admin ? this.work(id) : null;
     const jobs = new Jobs(this.sql, id);
     return {
       ...p,
@@ -228,7 +237,8 @@ export class Projects {
       twinLate: !!p.twin && Date.now() - p.twin > contactTimeout,
       ...(admin
         ? {
-            work: this.work(id),
+            work,
+            disconnectedSince: disconnectedSince(p, work),
             jobs: jobs.list(),
             watchLate: !!p.muse && Date.now() - p.muse > contactTimeout,
           }
@@ -629,13 +639,11 @@ export class Projects {
     if (!note) reject(404, "Note introuvable.");
     return json(note);
   }
-  // L’incident est identifié par la dernière activité. Son seuil est décalé
-  // lorsqu’une attente de production a suspendu la surveillance du silence.
   brainContact(p, now = Date.now()) {
     const running = p.state === "running";
     const work = running ? this.work(p.id) : null;
-    const disconnected = running && p.alert !== null;
-    const since = disconnected ? Math.max(p.last, work?.resumed ?? 0) + idle : null;
+    const since = disconnectedSince(p, work);
+    const disconnected = since !== null;
     const seconds = (time) => (time == null ? null : Math.max(0, Math.floor((now - time) / 1000)));
     let status = p.state;
     if (running) status = disconnected ? "disconnected" : work?.waitFor.length ? "waiting" : "active";

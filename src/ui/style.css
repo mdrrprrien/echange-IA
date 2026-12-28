@@ -2228,7 +2228,14 @@ dialog .actions {
   box-shadow: 0 0 0 2px var(--paper);
 }
 .receipts .read { color: var(--green); }
+#brainTimer.disconnected,
+#brainTimer.disconnected + #brainSummary {
+  color: #b02630;
+  font-weight: 650;
+}
+.lane:has(#brainTimer.disconnected) i { background: #b02630; }
 #brainTimer {
+  font-variant-numeric: tabular-nums;
   grid-column: 2;
   color: #934425;
   font-weight: 600;

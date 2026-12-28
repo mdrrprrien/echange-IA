@@ -144,7 +144,7 @@ function updateProjects(result) {
   const banner = $("watchBanner");
   banner.hidden = !project.objective;
   banner.dataset.late = String(project.watchLate && !project.watchStopped);
-  const brain = brainSummary(project);
+  const brain = project.disconnectedSince != null ? "Déconnecté" : brainSummary(project);
   $("brainSummary").textContent = brain;
   $("brainSummary").title = brain;
   banner.classList.toggle("withTwin", project.twinEnabled);

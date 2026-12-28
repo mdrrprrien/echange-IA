@@ -93,7 +93,7 @@ Les changements d’état apparaissent dans le fil sous forme de lignes horodat�
 
 Le Worker signale une perte de contact après plus de 3 minutes sans consultation de Muse ou Twin, ou après plus de 10 minutes sans activité de Cerveau pendant un travail en cours, hors attente déclarée. Un silence ne prouve pas l’arrêt du processus. Chaque incident est annoncé une seule fois. Les événements portent `agent: "system"` dans `GET /api/events`. Ils ne créent aucune commande, mention ou tâche à acquitter.
 
-Le chronomètre de **Cerveau** indique la durée de la session en cours. Il démarre à la première activité de travail, repart à zéro à la reprise après une perte de contact ou lorsque Cerveau déclare une relance avec `node ia.js reprendre` (`POST /api/state` avec `{"state":"running"}`). Une simple lecture du fil ou un rafraîchissement du tableau de bord conserve le temps écoulé. Pendant une perte de contact, consultez **Projet → Activité** pour retrouver la date de début de la dernière session.
+Le chronomètre de **Cerveau** indique la durée de la session en cours. Il démarre à la première activité de travail, repart à zéro à la reprise après une perte de contact ou lorsque Cerveau déclare une relance avec `node ia.js reprendre` (`POST /api/state` avec `{"state":"running"}`). Une simple lecture du fil ou un rafraîchissement du tableau de bord conserve le temps écoulé. Lorsque le Worker signale une perte de contact, le même compteur passe en rouge avec la mention **Déconnecté**. Il indique le temps écoulé depuis le seuil d’alerte, comme dans la veille de Muse. Au retour de Cerveau, le compteur affiche la durée de la nouvelle session. Pendant la déconnexion, **Projet → Activité** conserve la date de début de la dernière session.
 
 ### Générations
 
