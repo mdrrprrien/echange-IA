@@ -9,6 +9,7 @@ import formats from "./ui/formats.js?raw";
 import activity from "./ui/activity.js?raw";
 import app from "./ui/app.js?raw";
 import compose from "./ui/compose.js?raw";
+import explorer from "./ui/explorer.js?raw";
 import promptModule from "./ui/prompt.js?raw";
 import client from "../ia.js?raw";
 import display from "@fontsource-variable/space-grotesk/files/space-grotesk-latin-wght-normal.woff2?inline";
@@ -32,6 +33,7 @@ const assets = new Map([
   ["/activity.js", [activity, "text/javascript"]],
   ["/app.js", [app, "text/javascript"]],
   ["/compose.js", [compose, "text/javascript"]],
+  ["/explorer.js", [explorer, "text/javascript"]],
   ["/prompt.js", [promptModule, "text/javascript"]],
   ["/ia.js", [client, "text/plain"]],
   ["/style.css", [style.replace("DM_FONT", body).replace("GROTESK_FONT", display), "text/css"]],

@@ -166,10 +166,54 @@ async function appendChecksum(body, output) {
     throw e;
   }
 }
+// Même recherche littérale pour les pièces du fil et les objets B2.
+export function fileSearch(value) {
+  const fold = (s) => s.normalize("NFD").replace(/\p{M}/gu, "").toLowerCase();
+  if (value && value.length > 200) error("Recherche limitée à 200 caractères.");
+  const term = fold(value?.trim() || "");
+  return term ? (s) => fold(s).includes(term) : null;
+}
+
+async function listDirectory(call, check, root, directory, match, cursor) {
+  const prefix = root + directory;
+  if (cursor && !cursor.startsWith(directory)) error("Curseur hors du dossier.", 403);
+  const data = await call("list_file_names", {
+    prefix,
+    maxFileCount: match ? 1000 : 100,
+    ...(match ? {} : { delimiter: "/" }),
+    ...(cursor ? { startFileName: root + cursor } : {}),
+  });
+  check();
+  const items = [];
+  const folders = new Set();
+  for (const f of data.files) {
+    if (!f.fileName.startsWith(prefix)) continue;
+    const relative = f.fileName.slice(prefix.length);
+    if (!relative) continue;
+    const slash = relative.indexOf("/");
+    if (!match && slash !== -1) {
+      const name = relative.slice(0, slash);
+      if (name && !folders.has(name)) items.push({ path: directory + name, folder: true });
+      folders.add(name);
+    } else if (!relative.endsWith("/") && (!match || match(relative))) {
+      items.push({ path: directory + relative, size: f.contentLength, edited: f.uploadTimestamp });
+    }
+  }
+  const next = data.nextFileName?.startsWith(prefix) ? data.nextFileName.slice(root.length) : null;
+  if (next && next === cursor) error("Pagination B2 interrompue. Actualisez le dossier.", 502);
+  return Response.json({ items, next });
+}
+
 export async function remote(env, project, request, url, check, wholeBucket = false, preview = null) {
   const query = url.searchParams;
   const path = query.has("path") ? relativePath(query.get("path")) : null;
-  const cursor = query.has("cursor") ? relativePath(query.get("cursor")) : null;
+  const browsing = url.pathname === "/admin/storage" && request.method === "GET" && !path && query.has("dir");
+  const directory = browsing && query.get("dir") ? relativePath(query.get("dir")) + "/" : "";
+  const match = browsing ? fileSearch(query.get("q")) : null;
+  // En mode dossier le curseur B2 peut désigner un préfixe terminé par /.
+  // C’est une clé de tri opaque, jamais un chemin de lecture ou d’écriture.
+  const cursor = browsing ? query.get("cursor") : query.has("cursor") ? relativePath(query.get("cursor")) : null;
+  if (browsing && cursor && cursor.length > 1024) error("Curseur trop long.");
   const size = Number(request.headers.get("content-length"));
   const sha = request.headers.get("X-Content-Sha1");
   if (request.method === "POST") {
@@ -189,6 +233,7 @@ export async function remote(env, project, request, url, check, wholeBucket = fa
   if ((path && !(prefix + path).startsWith(scope)) || (cursor && !(prefix + cursor).startsWith(scope)))
     error("Ce chemin dépasse le dossier autorisé sur B2.", 403);
   check();
+  if (browsing) return listDirectory(call, check, folder, directory, match, cursor);
   if (!path) {
     const data = await call("list_file_names", {
       prefix: scope,

@@ -1663,8 +1663,7 @@ dialog .actions {
   box-shadow: 0 0 0 2px #0677541c;
 }
 .composeRow,
-#queued,
-.stored {
+#queued {
   display: flex;
   align-items: center;
   gap: 5px;
@@ -1711,8 +1710,7 @@ dialog .actions {
   background: #eef2ef;
   padding: 8px;
 }
-#queued button span,
-.stored a span {
+#queued button span {
   overflow: hidden;
   text-overflow: ellipsis;
   white-space: nowrap;
@@ -1727,28 +1725,8 @@ dialog .actions {
   font-size: 14px;
   overflow-wrap: anywhere;
 }
-#bucketDocs {
-  margin-bottom: 12px;
-}
 #uploadDocs {
   margin: 15px 0 6px;
-}
-.stored {
-  border-bottom: 1px solid var(--faint);
-  padding: 5px 0;
-}
-.stored .fileRow {
-  flex: 1;
-  border: 0;
-  padding: 10px 5px;
-  gap: 6px;
-}
-.stored a span {
-  flex: 1;
-  white-space: normal;
-}
-#remote > button {
-  margin-top: 9px;
 }
 #history footer {
   padding-top: 3px;
@@ -1780,12 +1758,6 @@ dialog .actions {
   }
   .filters .pick select {
     max-width: 139px;
-  }
-  .stored .fileRow {
-    flex-wrap: wrap;
-  }
-  .stored .fileRow span {
-    flex-basis: 100%;
   }
   #history footer button {
     padding-block: 6px;
@@ -2365,4 +2337,142 @@ dialog .actions {
   .heading { gap: 6px; }
   #live { font-size: 0; gap: 0; }
   #title { font-size: clamp(20px, 6vw, 29px); }
+}
+
+/* Explorateur de fichiers */
+#fileManager {
+  flex: 1;
+  min-height: 0;
+  display: flex;
+  flex-direction: column;
+  gap: 12px;
+}
+.fileTools, #sources, #folderTrail, #crumbs, .explorerRow {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+}
+.fileTools { flex-wrap: wrap; }
+#sources {
+  padding: 3px;
+  background: #e9eae6;
+  border-radius: 9px;
+  gap: 2px;
+}
+#sources button { padding: 8px 14px; color: var(--dim); }
+#sources [aria-pressed="true"] {
+  background: white;
+  color: var(--ink);
+  box-shadow: 0 1px 3px #1a1b1e20;
+}
+#reloadFiles { margin-left: auto; padding: 10px; }
+#addFiles { padding: 10px 14px; }
+#fileManager .filters { margin: 0; }
+#fileManager .find { width: auto; }
+#folderTrail { gap: 4px; }
+#parentFolder { padding: 8px; }
+#parentFolder svg { transform: rotate(-90deg); }
+#parentFolder:disabled { cursor: default; opacity: .35; }
+#crumbs {
+  overflow: auto;
+  white-space: nowrap;
+  color: var(--dim);
+  gap: 1px;
+}
+#crumbs button {
+  flex: none;
+  padding: 8px;
+  font-weight: 500;
+  max-width: min(58vw, 350px);
+  display: block;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+#crumbs button[aria-current] { color: var(--ink); font-weight: 700; }
+#crumbs svg { vertical-align: middle; margin-right: 7px; }
+#storageError:empty { display: none; }
+#storageError { font-size: 14px; color: #a42621; }
+#fileScroll {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-block: 1px solid var(--faint);
+}
+.explorerRow {
+  padding: 6px 2px;
+  gap: 0 8px;
+  flex-wrap: wrap;
+  border-bottom: 1px solid var(--faint);
+}
+.explorerRow:last-child { border-bottom: 0; }
+.explorerRow .getFile, .openFolder {
+  flex: 1;
+  justify-content: flex-start;
+  text-align: left;
+  padding: 8px;
+  gap: 12px;
+  font-size: 15px;
+}
+.explorerRow svg { flex: none; }
+.explorerRow strong { display: block; font-weight: 600; overflow-wrap: anywhere; }
+.explorerRow small {
+  display: block;
+  white-space: normal;
+  overflow-wrap: anywhere;
+  color: var(--dim);
+  font-size: 12px;
+  font-weight: 450;
+  margin-top: 4px;
+}
+.fileNote {
+  flex-basis: 100%;
+  margin: 0 8px 6px 56px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+  color: var(--dim);
+}
+.explorerRow .getFile > svg:first-child,
+.openFolder svg:first-child {
+  padding: 7px;
+  width: 36px;
+  height: 36px;
+  border-radius: 9px;
+  background: #e8ecfd;
+  color: #384fb8;
+}
+.openFolder svg:first-child { background: #ffe6d9; color: #b74921; }
+.openFolder svg:last-child, .getFile > svg:last-child { margin-left: auto; color: var(--dim); width: 17px; }
+.explorerRow .secondary { font-size: 13px; padding: 9px 12px; }
+.explorerRow .fileLocation {
+  flex-basis: 100%;
+  justify-content: flex-start;
+  text-align: left;
+  padding: 3px 8px 6px 56px;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  color: var(--green);
+}
+.fileLocation svg { width: 16px; height: 16px; }
+#moreFiles { display: flex; margin: 12px auto; }
+#fileStatus { color: var(--dim); font-size: 14px; }
+@media (max-width: 590px) {
+  #fileManager { gap: 7px; }
+  .fileTools { gap: 4px; }
+  #sources button, #addFiles, #reloadFiles { font-size: 12px; padding: 8px; }
+  #addFiles { gap: 4px; }
+  #addFiles svg { width: 16px; }
+  .explorerRow .getFile, .openFolder { font-size: 14px; gap: 8px; padding: 8px 2px; }
+  .explorerRow .secondary { padding-inline: 8px; }
+  .explorerRow .fileLocation { padding-left: 46px; }
+  .fileNote { margin-left: 46px; }
+  #fileStatus { font-size: 12px; }
+}
+@media (max-width: 350px) {
+  #sources button, #addFiles, #reloadFiles { padding-inline: 5px; }
+}
+@media (max-height: 580px) {
+  #fileManager { overflow-y: auto; }
+  #fileScroll { min-height: 160px; }
 }

@@ -19,6 +19,21 @@
       <symbol id="folder" viewBox="0 0 24 24">
         <path d="M2 7V5a2 2 0 0 1 2-2h5l3 3h8a2 2 0 0 1 2 2v10a2 2 0 0 1-2 2H4a2 2 0 0 1-2-2zM2 10h20" />
       </symbol>
+      <symbol id="refresh" viewBox="0 0 24 24">
+        <path d="M20 5v6h-6M4 19v-6h6M5 8a8 8 0 0 1 15 3M4 13a8 8 0 0 0 15 3" />
+      </symbol>
+      <symbol id="image" viewBox="0 0 24 24">
+        <rect x="3" y="3" width="18" height="18" rx="3"/><circle cx="9" cy="9" r="2"/><path d="M4 19l5-5 3 3 5-6 4 5"/>
+      </symbol>
+      <symbol id="audio" viewBox="0 0 24 24">
+        <path d="M3 10v4m4-8v12m5-15v18m5-14v10m4-7v4"/>
+      </symbol>
+      <symbol id="video" viewBox="0 0 24 24">
+        <rect x="2" y="5" width="14" height="14" rx="3"/><path d="M16 10l6-3v10l-6-3"/>
+      </symbol>
+      <symbol id="document" viewBox="0 0 24 24">
+        <path d="M5 3h9l5 5v13H5zM14 3v5h5M9 13h6m-6 4h4"/>
+      </symbol>
       <symbol id="key" viewBox="0 0 24 24">
         <path d="M14 13a6 6 0 1 0-3-3L2 19v3h4v-3h3v-3h2zM17 7h.1" />
       </symbol>
@@ -149,6 +164,49 @@
             <button id="openGenerations" aria-haspopup="dialog">Générations</button>
             <span id="live" role="status">Synchronisation</span>
           </div>
+          <section id="fileManager" hidden aria-label="Fichiers du projet">
+            <div class="fileTools">
+              <div id="sources" role="group" aria-label="Emplacement des fichiers">
+                <button id="bucketDocs">Bucket B2</button>
+                <button id="sharedDocs">Discussion</button>
+              </div>
+              <button id="reloadFiles" title="Actualiser" aria-label="Actualiser les fichiers">
+                <svg><use href="#refresh" /></svg>
+              </button>
+              <button id="addFiles" class="primary">
+                <svg><use href="#upload" /></svg>Ajouter
+              </button>
+            </div>
+            <div class="filters">
+              <label class="find">
+                <svg><use href="#magnify" /></svg>
+                <input id="fileSearch" type="search" maxlength="200" autocomplete="off" />
+              </label>
+              <label id="fileFilter" class="pick">
+                <select id="fileWho" aria-label="Filtrer les fichiers par auteur ou mention">
+                  <option value="">Tous les auteurs</option>
+                  <option value="mentioned">@ Mes mentions</option>
+                  <option value="A">Cerveau</option>
+                  <option value="B">Muse</option>
+                  <option value="C">Twin</option>
+                  <option value="admin">Vous</option>
+                </select>
+                <svg><use href="#down" /></svg>
+              </label>
+            </div>
+            <div id="folderTrail">
+              <button id="parentFolder" aria-label="Dossier parent" title="Dossier parent">
+                <svg><use href="#arrow" /></svg>
+              </button>
+              <div id="crumbs" role="group" aria-label="Chemin du dossier"></div>
+            </div>
+            <div id="storageError" class="danger" role="alert"></div>
+            <div id="fileScroll" tabindex="0" aria-label="Liste des fichiers">
+              <div id="remote"></div>
+              <button id="moreFiles" hidden>Afficher la suite</button>
+            </div>
+            <div id="fileStatus" role="status"></div>
+          </section>
           <section id="history">
             <div class="filters">
               <label class="find"
@@ -172,9 +230,6 @@
                 ><svg><use href="#down" /></svg
               ></label>
             </div>
-            <button id="bucketDocs" class="secondary" hidden>
-              <svg><use href="#folder" /></svg>Documents B2 · Consulter ou ajouter
-            </button>
             <div id="scroll" tabindex="0" aria-label="Historique">
               <button id="older" hidden>Charger les échanges précédents</button>
               <div id="list"></div>
@@ -592,28 +647,24 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
     </dialog>
     <dialog id="documents" class="sheet" aria-labelledby="documentsTitle">
       <div class="promptHeading">
-        <h2 id="documentsTitle">Documents B2</h2>
+        <h2 id="documentsTitle">Ajouter des fichiers</h2>
         <button data-close="documents" aria-label="Fermer">
           <svg><use href="#cancel" /></svg>
         </button>
       </div>
       <p id="storageFolder"></p>
       <label
-        >Sous-dossier facultatif
-        <input id="subfolder" maxlength="240" placeholder="Ex. documents/briefs" autocomplete="off" />
+        >Dossier de destination, à partir de la racine du projet
+        <input id="subfolder" maxlength="850" placeholder="Ex. documents/briefs" autocomplete="off" />
       </label>
       <small
-        >90 Mio par fichier. Un dépôt au même chemin crée une nouvelle version. « Joindre » ajoute au
-        brouillon un lien vers la version la plus récente.</small
+        >90 Mio par fichier. Un dépôt au même chemin crée une nouvelle version. Vous pourrez ensuite joindre le fichier à la discussion.</small
       >
       <input type="file" id="documentsInput" multiple hidden />
       <button id="uploadDocs" class="primary">
         <svg><use href="#upload" /></svg>Ajouter des documents
       </button>
       <div id="uploadStatus" role="status"></div>
-      <h3>Fichiers du projet</h3>
-      <div id="remote"></div>
-      <div id="storageError" class="danger" role="alert"></div>
     </dialog>
     <dialog id="reader" class="sheet" aria-labelledby="noteTitle">
       <div class="promptHeading">

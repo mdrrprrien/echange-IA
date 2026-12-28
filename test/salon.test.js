@@ -1011,8 +1011,27 @@ async function newSalon(folder) {
         )
       ).json()
     ).id;
-  return { admin, key, post, read, dash, upload };
+  const files = async (filters) => (await status(call("/admin/file-list?" +
+    new URLSearchParams({ project: id, ...filters }), { cookie }), 200)).json();
+  return { admin, key, post, read, dash, upload, files };
 }
+
+test("La recherche de pièces jointes couvre les anciens messages et respecte le projet et l’auteur", async () => {
+  const room = await newSalon("index-fichiers");
+  await status(call("/admin/file-list"), 401);
+  const a = await room.key("A"), b = await room.key("B");
+  const original = await room.upload(a, encodeURIComponent("Relevé.WAV"), "ancien");
+  for (let i = 0; i < 51; i++) await room.post(a, "messages", { text: "Test " + i });
+  await room.upload(b, "exemple.wav", "RIFF0000WAVE");
+  assert.ok(!(await room.dash()).items.some(item => item.id === original));
+  const result = await room.files({ q: "reLEVE" });
+  assert.deepEqual(result.items.map(item => item.id), [original]);
+  assert.equal((await room.files({ q: "releve", who: "B" })).items.length, 0);
+  assert.equal((await room.files({ q: ".wav" })).items.length, 2);
+  assert.equal((await room.files({ q: "%" })).items.length, 0);
+  const other = await newSalon("index-prive");
+  assert.equal((await other.files({ q: ".wav" })).items.length, 0);
+});
 
 test("Questions avec fichiers titrés du projet, pièces jointes et sélection vérifiée", async () => {
   const { admin, key, post, read, dash, upload } = await newSalon("variantes");
@@ -1217,7 +1236,23 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
         authorizationToken: "upload-token",
       });
     if (url.pathname.endsWith("/b2_list_file_names")) {
-      const { prefix } = await request.json();
+      const { prefix, delimiter, startFileName, maxFileCount } = await request.json();
+      if (delimiter || maxFileCount === 1000) {
+        const objects = ["archives/", "archives/doc.txt", "archives/audio/",
+          "archives/audio/Été.wav", "archives/audio/mix/été 2.wav", "archives/audio2/test.wav",
+          "extra/other.txt"];
+        const names = new Set(objects.filter(n => n.startsWith(prefix)).map(n => {
+          const index = delimiter ? n.indexOf(delimiter, prefix.length) : -1;
+          return index < 0 ? n : n.slice(0, index + 1);
+        }));
+        const page = [...names].sort().filter(n => !startFileName || n >= startFileName);
+        return reply({
+          files: [...page.slice(0, 2), "intrus/fuite.wav"].map(fileName => ({
+            fileName, contentLength: 3, uploadTimestamp: 123,
+          })),
+          nextFileName: page[2] || null,
+        });
+      }
       return reply({ files: ["archives/doc.txt", "extra/other.txt"].filter(fileName => fileName.startsWith(prefix))
         .map(fileName => ({ fileName, contentLength: 3 })) });
     }
@@ -1391,6 +1426,30 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
     const relative = await (await status(call("/api/storage", { token: key }), 200)).json();
     assert.deepEqual(relative.items.map(item => item.path), [own.slice(prefix.length)]);
   }
+  // Parcours et recherche dans un même bucket, avec marqueurs de dossier et pagination.
+  const browse = (filters, project = id) => call("/admin/storage?" +
+    new URLSearchParams({ project, dir: "", ...filters }), { cookie });
+  const page = async (filters, project) => (await status(browse(filters, project), 200)).json();
+  await status(call("/admin/storage?dir=&project=" + id), 401);
+  const root = await page({});
+  assert.deepEqual(root.items, [{ path: "audio", folder: true }]);
+  assert.equal(root.next, "audio2/");
+  assert.deepEqual((await page({ cursor: root.next })).items.map(f => f.path), ["audio2", "doc.txt"]);
+  const sub = await page({ dir: "audio" });
+  assert.deepEqual(sub.items, [{ path: "audio/mix", folder: true }]);
+  assert.equal((await page({ dir: "audio", cursor: sub.next })).items[0].path, "audio/Été.wav");
+  const firstSearch = await page({ dir: "audio", q: "ETE" });
+  const lastSearch = await page({ dir: "audio", q: "ETE", cursor: firstSearch.next });
+  assert.deepEqual([...firstSearch.items, ...lastSearch.items].map(f => f.path),
+    ["audio/mix/été 2.wav", "audio/Été.wav"]);
+  const empty = await page({ q: "doc.txt" });
+  assert.deepEqual(empty.items, []);
+  assert.ok(empty.next);
+  assert.deepEqual((await page({ q: "fuite" }, other)).items, []);
+  assert.deepEqual((await page({}, other)).items.map(f => f.path), ["other.txt"]);
+  await status(browse({ dir: "../extra" }), 400);
+  await status(browse({ dir: "audio", cursor: "audio2/test.wav" }), 403);
+  await status(browse({ q: "a".repeat(201) }), 400);
   await status(call("/api/files/" + delivered.id, { token: second }), 404);
 });
 

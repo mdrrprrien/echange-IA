@@ -3,7 +3,7 @@ import { mediaFamily, previewType } from "./ui/formats.js";
 import { Jobs } from "./jobs.js";
 import { DurableObject } from "cloudflare:workers";
 
-import { relativePath } from "./storage.js";
+import { fileSearch, relativePath } from "./storage.js";
 import { recipients } from "./ui/mentions.js";
 import { Projects, migrate, addressedTo } from "./projects.js";
 import { Questions } from "./questions.js";
@@ -355,6 +355,26 @@ export class Salon extends DurableObject {
     if (tokenRoute && method === "DELETE") {
       await this.projects.revoke(id, tokenRoute[1], keyId);
       return json({ ok: true });
+    }
+    if (path === "/admin/file-list" && method === "GET") {
+      const before = cursor(url.searchParams, "cursor") ?? Number.MAX_SAFE_INTEGER;
+      const match = fileSearch(url.searchParams.get("q"));
+      const who = url.searchParams.get("who");
+      const rows = this.sql
+        .exec(
+          `SELECT id,agent,time AS edited,name,size,path,mentions,text FROM events
+         WHERE project=? AND name IS NOT NULL AND id<? ORDER BY id DESC LIMIT 101`,
+          id,
+          before,
+        )
+        .toArray();
+      const next = rows.length > 100 ? rows[99].id : null;
+      const items = rows
+        .slice(0, 100)
+        .map((row) => addressedTo(row, "admin"))
+        .filter((f) => !who || (who === "mentioned" ? f.mentioned : f.agent === who))
+        .filter((f) => !match || match([f.name, f.path, f.text].join(" ")));
+      return json({ items, next });
     }
     if (path === "/admin/generations" && method === "GET")
       return json(new Jobs(this.sql, id).history(cursor(url.searchParams, "before")));

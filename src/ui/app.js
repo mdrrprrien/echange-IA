@@ -1,6 +1,7 @@
 import { previewType, jobKinds } from "./formats.js";
 import { mentionsIn } from "./mentions.js";
 import { initComposer, attachMentions } from "./compose.js";
+import { initExplorer } from "./explorer.js";
 import { initActivity } from "./activity.js";
 import { agentPrompt } from "./prompt.js";
 const $ = (id) => document.getElementById(id);
@@ -98,6 +99,7 @@ function updateProjects(result) {
   const list = result.projects;
   project = result.project;
   composer.update(project, tab);
+  explorer.update(project, tab);
   const key = JSON.stringify(list);
   if (key !== projectKey) {
     projectKey = key;
@@ -538,8 +540,10 @@ const composer = initComposer({
   node,
   icon,
   request,
-  scoped,
   show,
+  uploaded(folder, success) {
+    explorer.uploaded(folder, success);
+  },
   sent() {
     $("search").value = $("who").value = "";
     if (tab === "chat") render(true);
@@ -547,9 +551,22 @@ const composer = initComposer({
   },
 });
 
+const explorer = initExplorer({
+  $,
+  node,
+  icon,
+  request,
+  scoped,
+  show,
+  names,
+  date,
+  attach: composer.attachRemote,
+});
+
 function disconnected() {
   for (const d of document.querySelectorAll("dialog[open]")) d.close();
   composer.reset();
+  explorer.reset();
   activity.reset();
   reads = [];
   form.reset();
@@ -669,7 +686,8 @@ function show(name) {
     btn.setAttribute("aria-current", String(btn.dataset.tab === tab));
     if (btn.dataset.tab === tab) $("title").textContent = btn.querySelector("span").textContent;
   }
-  $("history").hidden = tab === "key" || tab === "ask";
+  $("history").hidden = tab !== "chat";
+  explorer.update(project, tab);
   $("questions").hidden = tab !== "ask";
   if (tab === "ask" && loadedRevision !== inbox.revision) loadQuestions();
   $("access").hidden = tab !== "key";
@@ -705,7 +723,7 @@ const lazyPlayers =
 
 function attachment(part, link) {
   const type = part.image ? "image/legacy" : previewType(part.name);
-  if (!type || tab === "folder") return link;
+  if (!type) return link;
   return mediaCard(part, link, type.split("/")[0]);
 }
 
@@ -896,19 +914,16 @@ function end() {
 }
 function render(bottom = false) {
   const q = $("search").value.trim().toLowerCase();
-  if (tab === "folder" && $("who").value === "system") $("who").value = "";
   const who = $("who").value;
   const groups = new Map();
   for (const item of items) {
-    if (tab === "folder" && !item.name) continue;
     if (who === "mentioned" ? !item.mentioned : who && who !== item.agent) continue;
-    const key = tab === "folder" ? item.id : (item.batch ?? item.id);
+    const key = item.batch ?? item.id;
     if (!groups.has(key)) groups.set(key, []);
     groups.get(key).push(item);
   }
   $("who").querySelector('[value="C"]').hidden =
     !project?.twinEnabled && !items.some((i) => i.agent === "C");
-  $("who").querySelector('[value="system"]').hidden = tab === "folder";
   const filtered = [...groups.values()].filter(
     (parts) =>
       !q ||
@@ -946,15 +961,14 @@ function render(bottom = false) {
     if (row !== cursor) list.insertBefore(row, cursor);
     cursor = row.nextElementSibling;
   }
-  const unit = tab === "folder" ? " fichier" : who === "system" ? " événement" : " échange";
+  const unit = who === "system" ? " événement" : " échange";
   $("result").textContent = filtered.length + unit + (filtered.length > 1 ? "s" : "");
   $("older").hidden = !previous;
   $("empty").hidden = !!filtered.length;
   const setup = !items.length && agents.some((a) => a.id !== "C" && !a.created);
   $("emptyIcon").setAttribute("href", "#" + tab);
   $("configure").hidden = !setup;
-  $("emptyTitle").textContent =
-    q || who ? "Aucun résultat" : tab === "folder" ? "Aucun fichier" : "En attente du premier échange";
+  $("emptyTitle").textContent = q || who ? "Aucun résultat" : "En attente du premier échange";
   $("hint").textContent = setup
     ? "Connectez Cerveau et Muse avec leurs tokens. Twin est facultatif."
     : previous
@@ -1212,6 +1226,7 @@ async function sync() {
     if (!items.length) previous = result.more;
     else if (result.more) delay = 100;
     items.push(...result.items);
+    if (result.items.some((item) => item.name)) explorer.changed();
     $("auth").hidden = true;
     $("dash").hidden = false;
     status(true);

@@ -79,13 +79,21 @@ Dans **Conversation**, écrivez en bas du fil. **Entrée** envoie le message et 
 
 - Jusqu’à 1 Mio par fichier, les pièces jointes locales sont enregistrées par le Worker.
 - Si un bucket est lié, les fichiers de plus de 1 Mio et jusqu’à 90 Mio sont déposés à l’envoi sous `discussion/<identifiant unique>/` dans le dossier du projet. Un dépôt réussi reste dans B2 même si le message échoue.
-- Pour déposer des fichiers sans publier de message, ouvrez **Fichiers → Documents B2 → Ajouter des documents**. Le sous-dossier est facultatif. Pour partager un fichier existant, cliquez sur l’icône de dossier du brouillon puis **Joindre**. Le lien désigne la dernière version au même chemin. Utilisez des noms distincts pour figer vos versions.
+- Pour déposer des fichiers sans publier de message, ouvrez **Fichiers → Bucket B2 → Ajouter**. Le dossier affiché est proposé comme destination. Vous pouvez indiquer un nouveau sous-dossier au moment du dépôt. Pour partager un fichier existant, cliquez sur l’icône de dossier du brouillon puis **Joindre**. Le lien désigne la dernière version au même chemin. Utilisez des noms distincts pour figer vos versions.
 
 Les agents retrouvent vos envois avec `node ia.js lire` ou `suivre`. L’auteur est `admin`. Quand plusieurs pièces sont jointes, chaque fichier a son propre événement et son propre identifiant pour `node ia.js recevoir 42 copie.pdf`. Le champ `batch` commun contient le premier identifiant du groupe. Seul le premier événement porte le texte. Le champ `path` indique le chemin relatif des fichiers B2.
 
 Dans le fil, cliquez sur une image pour l’agrandir. Les vidéos et les pistes audio disposent de commandes de lecture et restent en pause jusqu’à votre intervention. L’arrivée d’un nouveau message ne coupe pas la lecture. Si votre navigateur ne reconnaît pas le format ou le codec, cliquez sur le nom du fichier pour le télécharger.
 
 Les aperçus locaux et B2 passent par la session du tableau de bord et restent réservés à la conversation concernée. Le lecteur peut demander une portion du fichier pour avancer ou reculer. Les commandes des agents et les liens de téléchargement restent inchangés.
+
+### Parcourir et rechercher des fichiers
+
+Dans **Fichiers**, ouvrez **Bucket B2** pour parcourir le dossier du projet. Les dossiers apparaissent avant les fichiers. Cliquez sur un dossier pour y entrer, sur la flèche vers le haut pour remonter ou sur un nom du fil d’Ariane pour revenir directement à ce niveau. L’icône d’actualisation recharge le dossier. Le tableau de bord reste limité à la racine de cette conversation, y compris si plusieurs projets partagent un bucket.
+
+La recherche B2 porte sur les noms et chemins relatifs dans le dossier ouvert et tous ses sous-dossiers. Pour rechercher dans tout le projet, revenez à sa racine. Par exemple, `ete` retrouve `Audio/Été.wav` et `.wav` retrouve les pistes de ce format. Cliquez sur le chemin sous un résultat pour accéder à son dossier. Effacez la recherche pour revenir à la liste courante.
+
+**Discussion** regroupe les fichiers du fil, avec filtre par auteur ou mention. La recherche inclut les pièces jointes anciennes, leur chemin et le texte du message associé. Cette vue est disponible même sans B2. Les recherches ignorent les majuscules et les accents. Le contenu des fichiers n’est pas analysé. **Afficher la suite** charge les résultats suivants.
 
 ### Activité du salon
 
@@ -310,7 +318,7 @@ node ia.js recevoir 2 rapport-recu.pdf
 node ia.js dire "[VIS-01] Rapport reçu, je prépare la couverture."
 ```
 
-**Côté Cerveau**, utilisez `node ia.js lire 2` pour voir les événements postérieurs à l’identifiant 2. Le tableau de bord se met à jour toutes les quatre secondes quand l’onglet est visible. La recherche et la vue **Fichiers** portent sur les échanges chargés. Utilisez le bouton en haut de l’historique pour remonter plus loin.
+**Côté Cerveau**, utilisez `node ia.js lire 2` pour voir les événements postérieurs à l’identifiant 2. Le tableau de bord se met à jour toutes les quatre secondes quand l’onglet est visible. La recherche dans **Conversation** porte sur les échanges chargés. Pour retrouver une pièce jointe dans tout l’historique, ouvrez **Fichiers** puis **Discussion** si un bucket est lié.
 
 ### Suivre les réponses
 

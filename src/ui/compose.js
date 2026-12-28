@@ -97,10 +97,10 @@ export function attachMentions(draft, menu, node, getProject) {
   };
 }
 
-export function initComposer({ $, node, icon, request, scoped, show, sent }) {
+export function initComposer({ $, node, icon, request, show, sent, uploaded }) {
   let queue = [], sending = false, uploading = false, linked = false;
-  let generation = 0, listing = 0;
-  const draft = $("draft"), status = $("sendStatus"), remote = $("remote");
+  let generation = 0;
+  const draft = $("draft"), status = $("sendStatus");
 
   let room;
   const picker = attachMentions(draft, $("suggestions"), node, () => room);
@@ -114,7 +114,6 @@ export function initComposer({ $, node, icon, request, scoped, show, sent }) {
     $("composer").hidden = tab !== "chat";
     $("chooseB2").hidden = !linked;
     $("attach").title = "Joindre jusqu’à 5 fichiers · " + (linked ? "90 Mio chacun avec B2" : "1 Mio chacun");
-    $("bucketDocs").hidden = tab !== "folder" || !linked;
     $("storageFolder").textContent = linked ? project.bucket + " / " + project.folder + "/" : "";
   }
 
@@ -145,7 +144,6 @@ export function initComposer({ $, node, icon, request, scoped, show, sent }) {
 
   function reset() {
     generation++;
-    listing++;
     sending = uploading = false;
     queue = [];
     $("composer").reset();
@@ -260,40 +258,6 @@ export function initComposer({ $, node, icon, request, scoped, show, sent }) {
     draft.focus();
   }
 
-  async function browse(cursor) {
-    const version = ++listing;
-    if (!cursor) remote.replaceChildren();
-    $("storageError").textContent = "";
-    try {
-      const data = await request("storage" + (cursor ? "?cursor=" + encodeURIComponent(cursor) : ""));
-      if (version !== listing) return;
-      remote.querySelector(".more")?.remove();
-      for (const f of data.items) {
-        const row = node("div", null, "stored");
-        const a = node("a", null, "fileRow");
-        a.href = scoped("storage?path=" + encodeURIComponent(f.path));
-        a.download = f.path.split("/").at(-1);
-        a.append(node("span", f.path), node("small", Math.ceil(f.size / 1024) + " Kio"), icon("download"));
-        const attach = node("button", "Joindre", "secondary");
-        attach.onclick = () => attachRemote(f);
-        row.append(a, attach);
-        remote.append(row);
-      }
-      if (data.next) {
-        const more = node("button", "Afficher la suite", "more");
-        more.onclick = () => browse(data.next);
-        remote.append(more);
-      } else if (!remote.children.length) remote.append(node("p", "Le dossier est vide."));
-    } catch (error) {
-      if (version === listing) $("storageError").textContent = error.message;
-    }
-  }
-  $("browse").onclick = $("bucketDocs").onclick = $("chooseB2").onclick = () => {
-    $("projectSheet").close();
-    $("documents").showModal();
-    $("documents").scrollTop = 0;
-    browse();
-  };
   $("uploadDocs").onclick = () => $("documentsInput").click();
   $("documentsInput").onchange = async e => {
     const files = Array.from(e.target.files);
@@ -317,9 +281,9 @@ export function initComposer({ $, node, icon, request, scoped, show, sent }) {
     } finally {
       if (version === generation) {
         uploading = $("uploadDocs").disabled = $("subfolder").disabled = false;
-        if (done) browse();
+        if (done) uploaded(folder, done === files.length);
       }
     }
   };
-  return { update, reset };
+  return { update, reset, attachRemote };
 }
