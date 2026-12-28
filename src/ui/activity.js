@@ -1,4 +1,4 @@
-import { jobKinds } from "./formats.js";
+import { jobKinds, mediaFamily } from "./formats.js";
 
 const groups = [
   ["queued", "Demandées"],
@@ -14,7 +14,20 @@ function elapsed(ms) {
     .join(":");
 }
 
-export function initActivity({ $, node, icon, avatar, names, date, scoped, request, notify }) {
+export function initActivity({
+  $,
+  node,
+  icon,
+  avatar,
+  names,
+  date,
+  scoped,
+  request,
+  notify,
+  mediaCard,
+  pausePlayers,
+  discardRow,
+}) {
   const panel = $("generationPanel");
   const history = new Map();
   let active = [],
@@ -50,6 +63,7 @@ export function initActivity({ $, node, icon, avatar, names, date, scoped, reque
     row.append(head, node("p", job.request), node("small", date(job.updated)));
     if (job.detail) row.append(node("p", job.detail));
     const wrapper = node("div", null, "generationWrap");
+    wrapper.dataset.id = job.id;
     wrapper.append(row);
     if (job.state === "running") {
       if (job.stage) wrapper.append(node("div", job.stage, "stageText"));
@@ -62,11 +76,15 @@ export function initActivity({ $, node, icon, avatar, names, date, scoped, reque
       }
     }
     if (job.file) {
-      const file = node("a", "Fichier #" + job.file);
-      file.append(icon("download"));
+      const file = node("a", "Télécharger");
+      const label = job.ref + " · " + names[job.assignee];
+      file.setAttribute("aria-label", "Télécharger " + label);
+      file.prepend(icon("download"));
+      file.append(node("span", "#" + job.file));
       file.href = scoped("files/" + job.file);
       file.download = "";
-      wrapper.append(file);
+      // Le Worker vérifie la famille du média lors de la livraison.
+      wrapper.append(mediaCard({ id: job.file, label }, file, mediaFamily(job.kind)));
     }
     return wrapper;
   }
@@ -74,29 +92,48 @@ export function initActivity({ $, node, icon, avatar, names, date, scoped, reque
   function render() {
     const list = $("generations");
     const expanded = new Set([...list.querySelectorAll(".generation[open]")].map((e) => e.dataset.id));
-    const closed = new Set(
-      [...list.querySelectorAll(".generationGroup:not([open])")].map((e) => e.dataset.state),
-    );
     const jobs = [
       ...active,
       ...[...history.values()].sort((a, b) => b.updated - a.updated || b.id - a.id),
     ];
     const known = new Set(["queued", "running", "done"]);
-    list.replaceChildren();
     for (const [state, label] of groups) {
       const rows = jobs.filter((j) => (state === "other" ? !known.has(j.state) : j.state === state));
       const count = totals[state] ?? rows.length;
-      if (state === "other" && !count) continue;
-      const group = node("details", null, "generationGroup");
-      group.dataset.state = state;
-      group.open = !closed.has(state);
-      const head = node("summary", label);
-      head.append(node("b", String(count)), icon("down"));
-      group.append(head);
-      for (const job of rows) group.append(generation(job, expanded));
+      let group = list.querySelector(`.generationGroup[data-state="${state}"]`);
+      if (state === "other" && !count) {
+        group?.remove();
+        continue;
+      }
+      if (!group) {
+        group = node("details", null, "generationGroup");
+        group.dataset.state = state;
+        group.open = true;
+        group.ontoggle = () => {
+          if (!group.open) pausePlayers(group);
+        };
+        const head = node("summary", label);
+        head.append(node("b", ""), icon("down"));
+        group.append(head);
+        list.append(group);
+      }
+      group.querySelector("summary b").textContent = count;
+      group.querySelector(":scope > small")?.remove();
+      // Les livraisons sont immuables. Garder leurs lecteurs dans le DOM
+      // préserve la lecture lors d’une progression ou du chargement d’une page.
+      const existing = new Map(
+        [...group.querySelectorAll(".generationWrap")].map((el) => [el.dataset.id, el]),
+      );
+      const keep = new Set(state === "done" ? rows.map((job) => String(job.id)) : []);
+      for (const [id, el] of existing) if (!keep.has(id)) discardRow(el);
+      let cursor = group.firstElementChild.nextElementSibling;
+      for (const job of rows) {
+        const card = state === "done" && existing.get(String(job.id));
+        if (card && card === cursor) cursor = cursor.nextElementSibling;
+        else group.insertBefore(card || generation(job, expanded), cursor);
+      }
       if (!rows.length)
         group.append(node("small", count ? "Voir les générations précédentes" : "Aucune génération"));
-      list.append(group);
     }
     $("moreGenerations").hidden = !before;
     $("moreGenerations").textContent = "Générations précédentes";
@@ -125,7 +162,13 @@ export function initActivity({ $, node, icon, avatar, names, date, scoped, reque
     $("generationDialog").append(panel);
     $("generationDialog").showModal();
   };
-  $("generationDialog").onclose = () => $("generationSlot").append(panel);
+  $("generationDialog").onclose = () => {
+    pausePlayers(panel);
+    $("generationSlot").append(panel);
+  };
+  matchMedia("(max-width: 820px)").addEventListener("change", (event) => {
+    if (event.matches && !$("generationDialog").open) pausePlayers(panel);
+  });
 
   function update({ project, generationTotals, serverTime }) {
     session = project.alert ? null : project.session;
@@ -162,7 +205,7 @@ export function initActivity({ $, node, icon, avatar, names, date, scoped, reque
     previous = "";
     active = [];
     $("moreGenerations").disabled = busy = false;
-    $("generations").replaceChildren();
+    for (const group of [...$("generations").children]) discardRow(group);
     $("brainTimer").hidden = true;
     $("brainTimer").textContent = $("brainTimer").title = "";
   }

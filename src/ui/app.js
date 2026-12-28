@@ -519,7 +519,20 @@ $("reader").onclose = () => {
   $("downloadNote").removeAttribute("href");
   $("markdown").textContent = "";
 };
-const activity = initActivity({ $, node, icon, avatar, names, date, scoped, request, notify });
+const activity = initActivity({
+  $,
+  node,
+  icon,
+  avatar,
+  names,
+  date,
+  scoped,
+  request,
+  notify,
+  mediaCard,
+  pausePlayers,
+  discardRow,
+});
 const composer = initComposer({
   $,
   node,
@@ -693,7 +706,10 @@ const lazyPlayers =
 function attachment(part, link) {
   const type = part.image ? "image/legacy" : previewType(part.name);
   if (!type || tab === "folder") return link;
-  const kind = type.split("/")[0];
+  return mediaCard(part, link, type.split("/")[0]);
+}
+
+function mediaCard(part, link, kind) {
   const src = scoped((part.image ? "images/" : "media/") + part.id);
   const title = part.label || part.name;
   const card = node("div", null, "attachment " + kind);
@@ -718,7 +734,7 @@ function attachment(part, link) {
     media.setAttribute("aria-label", "Lire " + title);
     media.controls = true;
     media.preload = "metadata";
-    media.onplay = () => pausePlayers($("workspace"), media);
+    media.onplay = () => pausePlayers(document, media);
     if (kind === "video") media.playsInline = true;
     if (lazyPlayers) {
       media.dataset.src = src;

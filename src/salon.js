@@ -637,7 +637,12 @@ export class Salon extends DurableObject {
       role("A");
       return json(await context());
     }
-    if (path === "/api/project" && get) return json(info());
+    if (path === "/api/project" && get) {
+      if (agent === "B") this.projects.expire();
+      const p = info();
+      if (agent === "B") p.brain = this.projects.brainContact(p);
+      return json(p);
+    }
     if (path === "/api/storage" || path === "/api/bucket") {
       role("A");
       if (!get && request.method !== "POST") fail(405, "Méthode refusée");

@@ -52,6 +52,8 @@ test("Muse garde la veille sans recevoir de chemin, de procédure B2 ou d’acc�
   assert.doesNotMatch(b, /saison\/|\/api\/(context|storage|bucket|notes|state)|authorizationToken/);
   assert.match(b, /90 secondes/);
   assert.match(b, /stop vaut true/);
+  assert.match(b, /brain\.disconnectedSeconds/);
+  assert.match(b, /brain\.silentSeconds/);
   assert.match(b, /Nano Banana/);
   assert.match(b, /POST \/api\/files/);
   for (const path of ["watch", "seen", "remind"]) assert.ok(b.includes("/api/" + path));

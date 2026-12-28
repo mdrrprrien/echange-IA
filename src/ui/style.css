@@ -2307,8 +2307,42 @@ dialog .actions {
   font-size: 13px;
   color: var(--green);
 }
+#generationPanel .attachment {
+  width: 100%;
+  margin: 4px 0 0;
+  border: 0;
+  border-radius: 7px;
+}
+#generationPanel .attachment img { max-height: min(32dvh, 240px); }
+#generationPanel .attachment audio { margin: 0; padding: 0; }
+#generationPanel .attachment a {
+  display: flex;
+  padding: 9px 2px 2px;
+  gap: 7px;
+}
+#generationPanel .attachment a span {
+  margin-left: auto;
+  color: var(--dim);
+  font-size: 12px;
+}
+#generationPanel .mediaError { font-size: 13px; padding: 10px; }
 #generationDialog { width: min(440px, 93%); padding: 22px 18px; max-height: 88dvh; }
 #generationDialog > button { position: absolute; right: 12px; top: 12px; }
+#generationDialog[open], #generationDialog #generationPanel {
+  display: flex;
+  flex-direction: column;
+  min-height: 0;
+  overflow: hidden;
+}
+#generationDialog #generations {
+  overflow: auto;
+  overscroll-behavior: contain;
+}
+#generationDialog #moreGenerations {
+  align-self: center;
+  margin-top: 8px;
+  flex-shrink: 0;
+}
 @media (max-width:820px) {
   #openGenerations {
     display: inline-flex;

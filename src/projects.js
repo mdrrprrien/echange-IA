@@ -629,13 +629,33 @@ export class Projects {
     if (!note) reject(404, "Note introuvable.");
     return json(note);
   }
+  // L’incident est identifié par la dernière activité. Son seuil est décalé
+  // lorsqu’une attente de production a suspendu la surveillance du silence.
+  brainContact(p, now = Date.now()) {
+    const running = p.state === "running";
+    const work = running ? this.work(p.id) : null;
+    const disconnected = running && p.alert !== null;
+    const since = disconnected ? Math.max(p.last, work?.resumed ?? 0) + idle : null;
+    const seconds = (time) => (time == null ? null : Math.max(0, Math.floor((now - time) / 1000)));
+    let status = p.state;
+    if (running) status = disconnected ? "disconnected" : work?.waitFor.length ? "waiting" : "active";
+    return {
+      status,
+      disconnected,
+      lastActivityAt: p.last,
+      silentSeconds: seconds(p.last),
+      disconnectedSince: since,
+      disconnectedSeconds: seconds(since),
+    };
+  }
   async watch(id, available, role = "B") {
     this.expire();
     const p = this.get(id);
     const jobs = new Jobs(this.sql, id, role);
-    if (jobs.stopped())
-      return json({ project: id, stop: true, items: [], jobs: [], more: false, reminder: null });
     const now = Date.now();
+    const brain = role === "B" ? this.brainContact(p, now) : undefined;
+    if (jobs.stopped())
+      return json({ project: id, stop: true, items: [], jobs: [], more: false, reminder: null, brain });
     const [previous] = this.sql.exec(
       "SELECT deadline FROM watch_deadlines WHERE project=? AND role=?",
       id,
@@ -672,6 +692,7 @@ export class Projects {
     return json({
       project: id,
       state: p.state,
+      brain,
       stop: false,
       pollSeconds,
       nextPollAt: Date.now() + pollSeconds * 1000,

@@ -97,7 +97,7 @@ Le chronomètre de **Cerveau** indique la durée de la session en cours. Il dém
 
 ### Générations
 
-Le panneau latéral regroupe les commandes de Cerveau par état, avec le nom de Muse ou Twin, le type de média et la référence. Dépliez une commande pour revoir sa consigne. Les étapes et le pourcentage apparaissent dès que l’agent les transmet. Les productions terminées donnent accès au fichier livré. Les échecs et annulations sont regroupés séparément. Sur mobile, ouvrez **Générations** en haut de la conversation.
+Le panneau latéral regroupe les commandes de Cerveau par état, avec le nom de Muse ou Twin, le type de média et la référence. Dépliez une commande pour revoir sa consigne. Les étapes et le pourcentage apparaissent dès que l’agent les transmet. Les productions terminées affichent directement une image agrandissable ou un lecteur vidéo ou audio, y compris dans l’historique. Le téléchargement reste disponible si le navigateur ne peut pas lire le format. Les échecs et annulations sont regroupés séparément. Sur mobile, ouvrez **Générations** en haut de la conversation.
 
 Toutes les commandes actives sont visibles, suivies des dix dernières clôtures. Les compteurs incluent tout l’historique de la conversation. **Générations précédentes** charge la suite par groupes de dix. Une mention seule ne crée aucune commande. Utilisez `POST /api/jobs` pour faire suivre une production.
 
@@ -214,6 +214,10 @@ La commande sans identifiant signifie que Cerveau continue de travailler. Avec u
 La surveillance du silence démarre à la reprise ou au premier envoi de Cerveau sur un projet configuré. Après **plus de dix minutes** sans message, fichier, note, question ou reprise de Cerveau, une alarme du Worker signale la conversation. Les lectures, les veilles de Muse et de Twin et les actions de l’administrateur ne sont pas des signes d’activité de Cerveau. Les états en pause, en validation et terminé suspendent le suivi. Aucune durée maximale ni limite de commandes n’arrête Cerveau.
 
 Dans **Projet → Activité**, le Worker affiche le temps écoulé et le nombre d’appels authentifiés de Cerveau depuis `reprendre` ou le premier envoi. À partir de 60 minutes ou 75 appels, il signale une session longue uniquement à l’administrateur. Ces indicateurs sont approximatifs. Une commande peut produire plusieurs requêtes et les opérations effectuées hors du Worker restent invisibles. Seul le silence déclenche une demande de relance.
+
+Muse reçoit `brain` au démarrage dans `watch`, puis dans `GET /api/watch`, chaque passage de `GET /api/watch/stream` et `GET /api/project`. Le champ `brain.status` vaut `active`, `waiting` (attente déclarée de médias), `disconnected`, `ready`, `paused`, `review` ou `done`. Seul `brain.disconnected: true` signale une perte de contact présumée.
+
+`silentSeconds` mesure le temps depuis la dernière activité de Cerveau. `disconnectedSeconds` mesure le temps depuis le franchissement du seuil d’alerte, en tenant compte des attentes de médias. Par exemple, après 13 minutes de silence sans attente, ces durées valent respectivement 780 et 180 secondes. Les dates correspondantes `lastActivityAt` et `disconnectedSince` sont en millisecondes Unix. Une valeur inconnue ou sans objet vaut `null`. Muse peut toujours consulter ces informations après un rappel ou en mode Ne pas déranger.
 
 Le tableau de bord affiche l’incident même si Muse est absente. Cliquez sur l’alerte pour voir la date du dernier point de reprise et recopier le prompt de Cerveau. Lorsque vous êtes disponible, `missions` renvoie un objet `reminder`. Muse utilise `node ia.js relancer 1790000000000` avec la vraie valeur de `reminder.incident`. La veille continue exécute elle-même cet envoi et renvoie `notification`. Le serveur refuse les doublons et les incidents périmés. Un message extérieur à l’application dépend d’un canal autorisé dans Muse. La reprise de Cerveau efface l’alerte.
 

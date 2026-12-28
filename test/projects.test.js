@@ -83,6 +83,42 @@ test("Les repères de session ne bloquent pas le travail et les lectures ne masq
   assert.equal(projects.info(2, true).session, null);
 });
 
+test("Muse suit la perte de contact avant et après le rappel, indépendamment de la disponibilité", async (t) => {
+  const { projects } = setup(t);
+  const poll = async (id = 2, available = true) => (await projects.watch(id, available)).json();
+  const start = Date.now();
+  assert.equal((await poll()).brain.status, "ready");
+  await projects.activity(2, true);
+  t.mock.timers.tick(idle);
+  assert.equal((await poll()).brain.status, "active");
+  t.mock.timers.tick(180000);
+  const data = await poll(2, false);
+  assert.equal(data.reminder, null);
+  assert.deepEqual(data.brain, {
+    status: "disconnected",
+    disconnected: true,
+    lastActivityAt: start,
+    silentSeconds: 780,
+    disconnectedSince: start + idle,
+    disconnectedSeconds: 180,
+  });
+  assert.equal((await poll(3)).brain.disconnectedSeconds, null);
+  assert.equal((await (await projects.watch(2, true, "C")).json()).brain, undefined);
+  const { reminder } = await poll();
+  projects.remind(2, reminder.incident, true);
+  t.mock.timers.tick(90000);
+  const after = await poll();
+  assert.equal(after.reminder, null);
+  assert.equal(after.brain.disconnectedSeconds, 270);
+  await projects.activity(2);
+  assert.equal((await poll()).brain.disconnectedSince, null);
+  assert.equal((await poll()).brain.silentSeconds, 0);
+  await projects.transition(2, "paused", true);
+  t.mock.timers.tick(idle + 1);
+  assert.equal((await poll()).brain.status, "paused");
+  assert.equal((await poll()).brain.disconnected, false);
+});
+
 test("Le silence est mesuré par projet et la relance de Muse est unique", async (t) => {
   const { projects, alarm } = setup(t);
   const start = Date.now();
@@ -249,6 +285,11 @@ test("Une attente explicite reste distincte du travail en parallèle et survit a
   }
   assert.equal(projects.get(2).alert, null);
   assert.equal(projects.get(2).last, last);
+  const waiting = (await (await projects.watch(2, true)).json()).brain;
+  assert.equal(waiting.status, "waiting");
+  assert.equal(waiting.disconnected, false);
+  assert.equal(waiting.disconnectedSeconds, null);
+  const resumed = Date.now();
   await projects.wake(2, "done", 42);
   assert.deepEqual(projects.work(2).waitFor, [41]);
   await projects.wake(2, "done", 41);
@@ -262,6 +303,10 @@ test("Une attente explicite reste distincte du travail en parallèle et survit a
   t.mock.timers.tick(idle - 180000);
   projects.expire();
   assert.ok(projects.get(2).alert);
+  const lost = (await (await projects.watch(2, true)).json()).brain;
+  assert.equal(lost.disconnectedSince, resumed + idle);
+  assert.equal(lost.disconnectedSeconds, 0);
+  assert.ok(lost.silentSeconds > 600);
   await projects.setWork(2, { ...task, waitFor: [42] });
   t.mock.timers.tick(180001);
   projects.expire();

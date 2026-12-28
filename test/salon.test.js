@@ -508,6 +508,10 @@ test("Veille persistante, file de production, travail en parallèle et arrêt pa
   await status(post("jobs", a, { ...brief, brief: "Autre" }), 409);
   await status(call("/api/" + path, { token: other }), 404);
   assert.equal((await read("watch", b)).pollSeconds, 90);
+  const muse = await (await status(post("start?role=B", b), 200)).json();
+  assert.equal(muse.watch.brain.status, "active");
+  assert.equal((await read("project", b)).brain.lastActivityAt, muse.watch.brain.lastActivityAt);
+  assert.equal((await read("watch", b)).brain.disconnected, false);
   await status(post("seen", b, { event: job.id }), 200);
   assert.equal((await read("watch", b)).jobs[0].state, "queued");
   await status(post(path, a, { state: "running" }), 403);
