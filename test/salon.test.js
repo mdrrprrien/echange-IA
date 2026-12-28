@@ -887,6 +887,89 @@ test("Mentions du fil, veille ciblée, questions communes et productions simulta
   assert.equal(events.filter((e) => e.mentioned).length, 3);
 });
 
+test("Historique du projet, contrôles de veille et pagination des avis système", async () => {
+  const cookie = await login();
+  const data = {
+    title: "Chronologie",
+    folder: "chronologie",
+    objective: "Livrer le film",
+    mode: "review",
+  };
+  const { id } = await (
+    await status(call("/admin/projects", { method: "POST", cookie, data }), 201)
+  ).json();
+  const admin = (path, data, method = "POST") =>
+    call("/admin/" + path + "?project=" + id, { cookie, method, data });
+  const key = async (role) => (await (await status(admin("tokens/" + role), 201)).json()).token;
+  const a = await key("A"),
+    b = await key("B"),
+    c = await key("C");
+  const history = async () =>
+    (await (await status(admin("events", undefined, "GET"), 200)).json()).items;
+  const state = (state, code = 200) =>
+    status(call("/api/state", { token: a, method: "POST", data: { state } }), code);
+  const read = async (token, path) => (await status(call("/api/" + path, { token }), 200)).json();
+  await state("running");
+  await state("running");
+  await state("done", 409);
+  await state("review");
+  await status(admin("state", { state: "approve" }), 200);
+  await state("running");
+  await state("done");
+  await status(admin("state", { state: "ready" }), 200);
+  await status(admin("state", { state: "ready" }), 409);
+  await status(admin("state", { state: "paused" }), 200);
+  await status(admin("state", { state: "ready" }), 200);
+  const entries = await history();
+  assert.deepEqual(
+    entries.map((row) => row.notice),
+    ["online", "review", "done", "online", "done", "resume", "pause", "resume"],
+  );
+  assert.match(entries[4].text, /terminé le projet/);
+  assert.match(entries[5].text, /rouvert le projet/);
+  assert.ok(entries.every((e) => e.agent === "system" && !e.mentioned && e.time));
+  for (const [role, token] of [
+    ["muse", b],
+    ["twin", c],
+  ]) {
+    const before = (await history()).at(-1).id;
+    const watch = () => read(token, "watch");
+    assert.deepEqual((await watch()).items, []);
+    await status(admin(role, { stop: true }), 200);
+    await status(admin("messages", { text: "/" + role + " stop" }), 201);
+    assert.ok((await watch()).stop);
+    await status(admin("messages", { text: "/" + role + " start" }), 201);
+    assert.deepEqual((await watch()).items, []);
+    await status(admin(role, { stop: false }), 200);
+    await watch();
+    const page = await read(a, "events?after=" + before + "&limit=3");
+    assert.ok(page.more);
+    assert.deepEqual(
+      page.items.map((row) => row.notice),
+      ["online", "pause", "resume"],
+    );
+    const rest = await read(token, "events?after=" + page.items.at(-1).id);
+    assert.deepEqual(
+      rest.items.map((row) => row.notice),
+      ["online"],
+    );
+    await status(call("/api/seen", { method: "POST", token, data: { event: rest.items[0].id } }), 400);
+  }
+  await status(admin("tokens/C", undefined, "DELETE"), 200);
+  assert.match((await history()).at(-1).text, /révoqué l’accès de Twin/);
+  await status(
+    call("/api/messages", {
+      token: a,
+      method: "POST",
+      data: { agent: "system", notice: "done", text: "Imitation" },
+    }),
+    201,
+  );
+  const imitation = (await history()).at(-1);
+  assert.equal(imitation.agent, "A");
+  assert.equal(imitation.notice, undefined);
+});
+
 test("Aperçus privés du fil, lecture partielle et téléchargement séparé", async () => {
   const cookie = await login();
   const token = await issue(cookie, "A");

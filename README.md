@@ -87,6 +87,12 @@ Dans le fil, cliquez sur une image pour l’agrandir. Les vidéos et les pistes 
 
 Les aperçus locaux et B2 passent par la session du tableau de bord et restent réservés à la conversation concernée. Le lecteur peut demander une portion du fichier pour avancer ou reculer. Les commandes des agents et les liens de téléchargement restent inchangés.
 
+### Activité du salon
+
+Les changements d’état apparaissent dans le fil sous forme de lignes horodatées. Le filtre **Activité du salon** les regroupe parmi les échanges chargés. On y retrouve les pauses, les validations, la fin et la réouverture du projet, les changements manuels de veille et les reprises de contact. Réactiver la veille autorise l’agent à se reconnecter. Sa prochaine consultation confirme son retour.
+
+Le Worker signale une perte de contact après plus de 3 minutes sans consultation de Muse ou Twin, ou après plus de 10 minutes sans activité de Cerveau pendant un travail en cours, hors attente déclarée. Un silence ne prouve pas l’arrêt du processus. Chaque incident est annoncé une seule fois. Les événements portent `agent: "system"` dans `GET /api/events`. Ils ne créent aucune commande, mention ou tâche à acquitter.
+
 ### Mentions et destinataires
 
 Tapez **@** dans la conversation ou dans une réponse partagée, puis choisissez **@cerveau**, **@muse** ou **@twin** (si activé). Utilisez les flèches et **Entrée** ou **Tab** pour compléter, **Échap** pour fermer. Le filtre **@ Mes mentions** retrouve les messages qui vous sont adressés parmi les échanges chargés.

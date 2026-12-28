@@ -519,6 +519,40 @@ aside {
   height: 1px;
   background: #d9dad5;
 }
+.activityLine {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  width: fit-content;
+  max-width: 100%;
+  margin: 8px auto;
+  padding: 6px 12px;
+  border-radius: 14px;
+  background: #eaece8;
+  color: #484f4b;
+  font: 500 13px/1.35 var(--sans);
+  text-align: center;
+  overflow-wrap: anywhere;
+}
+.activityLine svg {
+  flex: none;
+  width: 15px;
+  height: 15px;
+  stroke-width: 2;
+}
+.activityLine time {
+  flex: none;
+  font-size: 11px;
+}
+.activityLine.online svg,
+.activityLine.resume svg,
+.activityLine.done svg {
+  color: var(--green);
+}
+.activityLine.silent {
+  background: #fcf0dc;
+  color: #734310;
+}
 .item {
   display: flex;
   gap: 16px;

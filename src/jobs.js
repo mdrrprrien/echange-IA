@@ -55,21 +55,23 @@ export class Jobs {
   }
   setStopped(stop) {
     if (typeof stop !== "boolean") reject(400, "Indiquez stop avec un booléen.");
+    if (this.role === "C" && !this.twinEnabled()) reject(409, "Activez Twin dans Accès API.");
+    if (this.stopped() === stop) return false;
     if (this.role === "C") {
-      if (!this.twinEnabled()) reject(409, "Activez Twin dans Accès API.");
       this.sql.exec(
         "UPDATE projects SET twinStopped=?,twin=CASE WHEN ? THEN twin ELSE NULL END WHERE id=?",
         +stop,
         +stop,
         this.project,
       );
-      return;
+      return true;
     }
     this.sql.exec(
       stop ? "INSERT OR IGNORE INTO muse_stops VALUES(?)" : "DELETE FROM muse_stops WHERE project=?",
       this.project,
     );
     if (!stop) this.sql.exec("UPDATE projects SET muse=NULL WHERE id=?", this.project);
+    return true;
   }
   list() {
     // Au plus 24 demandes actives, puis les dernières livraisons.

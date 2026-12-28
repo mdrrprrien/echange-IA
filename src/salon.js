@@ -256,10 +256,7 @@ export class Salon extends DurableObject {
       requireSession();
       return this.projects.save(data, id, requireSession);
     }
-    const setWatch = async (role, stop) => {
-      new Jobs(this.sql, id, role).setStopped(stop);
-      if (stop) await this.projects.stopWaitingFor(id, role);
-    };
+    const setWatch = (role, stop) => this.projects.setWatch(id, role, stop);
     if (["/admin/muse", "/admin/twin"].includes(path) && method === "POST") {
       const { stop } = await parse(request);
       requireSession();
@@ -356,11 +353,7 @@ export class Salon extends DurableObject {
       return json({ token, created }, 201);
     }
     if (tokenRoute && method === "DELETE") {
-      this.sql.exec("DELETE FROM agents WHERE id=?", keyId);
-      if (tokenRoute[1] === "C") {
-        this.sql.exec("UPDATE projects SET twin=NULL, twinStopped=0 WHERE id=?", id);
-        await this.projects.stopWaitingFor(id, "C");
-      }
+      await this.projects.revoke(id, tokenRoute[1], keyId);
       return json({ ok: true });
     }
     if (path === "/admin/events" && method === "GET") {
@@ -442,7 +435,7 @@ export class Salon extends DurableObject {
     const order = forward ? "ASC" : "DESC";
     const items = this.sql
       .exec(
-        `SELECT id,agent,time,text,name,size,batch,path,mentions,question FROM events WHERE project=? AND ${where} ORDER BY id ${order} LIMIT ?`,
+        `SELECT id,agent,time,text,name,size,batch,path,mentions,question,notice FROM events WHERE project=? AND ${where} ORDER BY id ${order} LIMIT ?`,
         project,
         after ?? before ?? Number.MAX_SAFE_INTEGER,
         limit + 1,
@@ -546,7 +539,7 @@ export class Salon extends DurableObject {
     if (path === "/api/start" && request.method === "POST") {
       if (url.searchParams.has("role")) role(url.searchParams.get("role"));
       if (producer) {
-        const watch = await this.projects.watch(id, questions.state().available, agent).json();
+        const watch = await (await this.projects.watch(id, questions.state().available, agent)).json();
         authenticate();
         const result = { agent, project: info(), watch };
         if (agent === "B" && !watch.stop) result.flowCreditCheck = "start";

@@ -7,6 +7,8 @@ export function reject(status, error) {
 }
 const json = (value, status = 200) => Response.json(value, { status });
 export const idle = 10 * 60 * 1000;
+const contactTimeout = 3 * 60 * 1000;
+const names = { A: "Cerveau", B: "Muse", C: "Twin" };
 const modes = ["plan", "step", "review", "auto"];
 function required(s, max, label) {
   if (typeof s !== "string" || !s.trim() || s.length > max)
@@ -22,6 +24,7 @@ const forProducer = `agent<>? AND (
   ) AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.id=events.id AND assignee<>?)`;
 
 export function addressedTo(event, role) {
+  if (event.notice == null) delete event.notice;
   if (event.question == null) delete event.question;
   const mentions = event.mentions ? JSON.parse(event.mentions) : [];
   return { ...event, mentions, mentioned: mentions.includes(role) };
@@ -52,6 +55,8 @@ export function migrate(storage) {
         sql.exec("ALTER TABLE " + table + " ADD COLUMN project INTEGER NOT NULL DEFAULT 1");
     }
     const eventColumns = sql.exec("PRAGMA table_info(events)").toArray();
+    if (!eventColumns.some((row) => row.name === "notice"))
+      sql.exec("ALTER TABLE events ADD COLUMN notice TEXT");
     if (!eventColumns.some((row) => row.name === "question"))
       sql.exec("ALTER TABLE events ADD COLUMN question INTEGER");
     if (
@@ -89,6 +94,10 @@ export function migrate(storage) {
    project INTEGER PRIMARY KEY, task TEXT NOT NULL, next TEXT NOT NULL,
    waiting TEXT, updated INTEGER NOT NULL, resumed INTEGER, reason TEXT
  );
+ CREATE TABLE IF NOT EXISTS watch_deadlines (
+   project INTEGER NOT NULL, role TEXT NOT NULL, deadline INTEGER, PRIMARY KEY(project,role)
+ );
+ CREATE INDEX IF NOT EXISTS next_watch ON watch_deadlines(deadline);
  CREATE TABLE IF NOT EXISTS brain_sessions(project INTEGER PRIMARY KEY, started INTEGER NOT NULL, calls INTEGER NOT NULL);
  INSERT OR IGNORE INTO brain_sessions SELECT id,last,0 FROM projects WHERE state='running' AND last IS NOT NULL;
  `);
@@ -130,6 +139,66 @@ export class Projects {
     this.sql = ctx.storage.sql;
     this.env = env;
   }
+  // Ces lignes partagent le curseur du fil. Seul le Worker peut en créer.
+  notice(id, kind, text) {
+    const cost = 512 + new TextEncoder().encode(text).length;
+    // Un salon plein doit toujours permettre d’arrêter une veille ou de clore un projet.
+    const [reserved] = this.sql.exec(
+      "UPDATE usage SET bytes=bytes+? WHERE id=1 AND bytes+?<=? RETURNING id",
+      cost,
+      cost,
+      256 * 1024 * 1024,
+    );
+    if (reserved)
+      this.sql.exec(
+        "INSERT INTO events(project,agent,time,notice,text) VALUES(?,'system',?,?,?)",
+        id,
+        Date.now(),
+        kind,
+        text,
+      );
+  }
+  readyNotice(id, previous) {
+    if (previous === "done") this.notice(id, "resume", "L’utilisateur a rouvert le projet.");
+    else if (previous === "paused")
+      this.notice(id, "resume", "L’utilisateur a levé la pause du projet.");
+    else if (previous === "review") this.notice(id, "review", "L’utilisateur a demandé une révision.");
+  }
+  async setWatch(id, role, stop) {
+    const jobs = new Jobs(this.sql, id, role);
+    const changed = this.storage.transactionSync(() => {
+      if (!jobs.setStopped(stop)) return false;
+      this.sql.exec("DELETE FROM watch_deadlines WHERE project=? AND role=?", id, role);
+      this.notice(
+        id,
+        stop ? "pause" : "resume",
+        "L’utilisateur a " + (stop ? "arrêté" : "réactivé") + " la veille de " + names[role] + ".",
+      );
+      return true;
+    });
+    if (!changed) return;
+    if (stop) await this.stopWaitingFor(id, role);
+    await this.schedule();
+  }
+  async revoke(id, role, keyId) {
+    const [removed] = this.sql.exec(
+      "DELETE FROM agents WHERE id=? AND project=? RETURNING id",
+      keyId,
+      id,
+    );
+    if (!removed) return;
+    this.notice(id, "pause", "L’utilisateur a révoqué l’accès de " + names[role] + ".");
+    if (role === "A") return;
+    this.sql.exec("DELETE FROM watch_deadlines WHERE project=? AND role=?", id, role);
+    this.sql.exec(
+      role === "C"
+        ? "UPDATE projects SET twin=NULL, twinStopped=0 WHERE id=?"
+        : "UPDATE projects SET muse=NULL WHERE id=?",
+      id,
+    );
+    await this.stopWaitingFor(id, role);
+    await this.schedule();
+  }
   get(id) {
     const [p] = this.sql.exec("SELECT * FROM projects WHERE id=?", id);
     if (!p) reject(404, "Conversation introuvable.");
@@ -152,12 +221,12 @@ export class Projects {
       watchStopped: jobs.stopped("B"),
       twinEnabled: jobs.twinEnabled(),
       twinStopped: !!p.twinStopped,
-      twinLate: !!p.twin && Date.now() - p.twin > 180000,
+      twinLate: !!p.twin && Date.now() - p.twin > contactTimeout,
       ...(admin
         ? {
             work: this.work(id),
             jobs: jobs.list(),
-            watchLate: !!p.muse && Date.now() - p.muse > 180000,
+            watchLate: !!p.muse && Date.now() - p.muse > contactTimeout,
           }
         : {}),
       storage: bucket ? "b2" : null,
@@ -276,6 +345,7 @@ export class Projects {
         if ((old.objective && old.folder !== folder) || (old.bucket && old.bucket !== bucket))
           reject(409, "Le dossier et le bucket lié restent fixes.");
         if (old.state === "running") reject(409, "Mettez le projet en pause avant de le modifier.");
+        this.readyNotice(id, old.state);
         this.sql.exec("DELETE FROM brain_work WHERE project=?", id);
         this.sql.exec(
           "UPDATE projects SET title=?,objective=?,mode=?,folder=?,bucket=?,alias=?,state='ready',approved=0,alert=NULL,reminded=NULL WHERE id=?",
@@ -365,14 +435,17 @@ export class Projects {
     const { next } = this.sql
       .exec(
         `
-      SELECT min(CASE WHEN w.waiting IS NOT NULL
+      SELECT min(deadline) AS next FROM (
+        SELECT min(deadline) AS deadline FROM watch_deadlines
+        UNION ALL
+        SELECT min(CASE WHEN w.waiting IS NOT NULL
         THEN max(w.updated, min(
           CASE WHEN ${follows("B")} THEN coalesce(p.muse,0) ELSE 9223372036854775807 END,
           CASE WHEN ${follows("C")} THEN coalesce(p.twin,0) ELSE 9223372036854775807 END
-        ))+180000
+        ))+${contactTimeout}
         ELSE max(p.last,coalesce(w.resumed,0))+? END) AS next
       FROM projects p LEFT JOIN brain_work w ON p.id=w.project
-      WHERE p.state='running' AND p.alert IS NULL`,
+      WHERE p.state='running' AND p.alert IS NULL)`,
         idle,
       )
       .one();
@@ -381,6 +454,12 @@ export class Projects {
   }
   expire() {
     const now = Date.now();
+    // Une échéance nulle signale une perte de contact déjà annoncée.
+    const lost = this.sql
+      .exec("UPDATE watch_deadlines SET deadline=NULL WHERE deadline<? RETURNING project,role", now)
+      .toArray();
+    for (const { project, role } of lost)
+      this.notice(project, "silent", "Sans nouvelles de " + names[role] + " depuis plus de 3 minutes.");
     for (const [role, field] of [
       ["B", "muse"],
       ["C", "twin"],
@@ -391,22 +470,29 @@ export class Projects {
         (SELECT id FROM projects WHERE coalesce(${field},0)<?)`,
         field + "_late",
         now,
-        now - 180000,
-        now - 180000,
+        now - contactTimeout,
+        now - contactTimeout,
       );
     }
-    this.sql.exec(
-      `UPDATE projects SET alert=last WHERE state='running' AND alert IS NULL AND last<?
-      AND id NOT IN (SELECT project FROM brain_work WHERE waiting IS NOT NULL OR resumed>=?)`,
-      now - idle,
-      now - idle,
-    );
+    const silent = this.sql
+      .exec(
+        `UPDATE projects SET alert=last WHERE state='running' AND alert IS NULL AND last<?
+      AND id NOT IN (SELECT project FROM brain_work WHERE waiting IS NOT NULL OR resumed>=?)
+      RETURNING id`,
+        now - idle,
+        now - idle,
+      )
+      .toArray();
+    for (const { id } of silent)
+      this.notice(id, "silent", "Cerveau n’a pas donné de nouvelles depuis plus de 10 minutes.");
   }
   activity(id, explicit = false, keepWork = false) {
     const p = this.get(id);
     if (!p.objective || (!explicit && !["running", "ready"].includes(p.state))) return;
     if (explicit && ["done", "review"].includes(p.state))
       reject(409, "Attendez la décision de l’administrateur.");
+    if (p.alert !== null) this.notice(id, "online", "Cerveau a repris son activité.");
+    else if (explicit && p.state === "ready") this.notice(id, "online", "Cerveau a démarré le travail.");
     if (!keepWork)
       this.sql.exec(
         "UPDATE brain_work SET waiting=NULL,resumed=NULL,reason=NULL WHERE project=? AND (waiting IS NOT NULL OR resumed IS NOT NULL)",
@@ -449,6 +535,13 @@ export class Projects {
           reject(409, "Attendez la livraison ou annulez les demandes de production restantes.");
         if (finish && p.mode === "review" && !approved) reject(409, "Validation finale requise.");
       }
+      if (state === "done") this.notice(id, "done", "Cerveau a terminé le projet.");
+      else if (state === "paused")
+        this.notice(id, "pause", (admin ? "L’utilisateur" : "Cerveau") + " a mis le projet en pause.");
+      else if (state === "review") this.notice(id, "review", "Cerveau attend la validation finale.");
+      else if (p.state === "review")
+        this.notice(id, "done", "L’utilisateur a autorisé la finalisation.");
+      else this.readyNotice(id, p.state);
       this.sql.exec("UPDATE brain_work SET waiting=NULL,resumed=NULL,reason=NULL WHERE project=?", id);
       this.sql.exec("DELETE FROM brain_sessions WHERE project=?", id);
       this.sql.exec(
@@ -504,17 +597,34 @@ export class Projects {
     if (!note) reject(404, "Note introuvable.");
     return json(note);
   }
-  watch(id, available, role = "B") {
+  async watch(id, available, role = "B") {
     this.expire();
     const p = this.get(id);
     const jobs = new Jobs(this.sql, id, role);
     if (jobs.stopped())
       return json({ project: id, stop: true, items: [], jobs: [], more: false, reminder: null });
+    const now = Date.now();
+    const [previous] = this.sql.exec(
+      "SELECT deadline FROM watch_deadlines WHERE project=? AND role=?",
+      id,
+      role,
+    );
+    if (previous?.deadline === null) this.notice(id, "online", names[role] + " a repris contact.");
+    else if ((role === "C" ? p.twin : p.muse) === null)
+      this.notice(id, "online", names[role] + " est en veille.");
+    this.sql.exec(
+      "INSERT OR REPLACE INTO watch_deadlines(project,role,deadline) VALUES(?,?,?)",
+      id,
+      role,
+      now + contactTimeout,
+    );
     this.sql.exec(
       role === "C" ? "UPDATE projects SET twin=? WHERE id=?" : "UPDATE projects SET muse=? WHERE id=?",
-      Date.now(),
+      now,
       id,
     );
+    // Une alarme déjà programmée réévaluera la nouvelle échéance au réveil.
+    if (previous?.deadline == null) await this.schedule();
     const items = this.sql
       .exec(
         `SELECT id,agent,time,text,name,size,batch,mentions,question FROM events

@@ -9,6 +9,8 @@ function setup(t) {
   const db = new DatabaseSync(":memory:");
   t.after(() => db.close());
   db.exec(`
+    CREATE TABLE usage(id INTEGER PRIMARY KEY,bytes INTEGER);
+    INSERT INTO usage VALUES(1,0);
     CREATE TABLE agents(id TEXT PRIMARY KEY,hash BLOB,created INTEGER);
     INSERT INTO agents VALUES ('A',x'0102',123);
     CREATE TABLE events(id INTEGER PRIMARY KEY,agent TEXT,time INTEGER,text TEXT,name TEXT,size INTEGER);
@@ -87,14 +89,14 @@ test("Le silence est mesuré par projet et la relance de Muse est unique", async
   t.mock.timers.tick(100000);
   await projects.activity(3, true);
   t.mock.timers.tick(idle - 100000);
-  assert.equal((await projects.watch(2, true).json()).reminder, null);
+  assert.equal((await (await projects.watch(2, true)).json()).reminder, null);
   t.mock.timers.tick(1);
   projects.expire();
   await projects.schedule();
   assert.equal(alarm(), start + 100000 + 600001);
   assert.equal(projects.get(3).alert, null);
-  assert.equal((await projects.watch(2, false).json()).reminder, null);
-  const { reminder } = await projects.watch(2, true).json();
+  assert.equal((await (await projects.watch(2, false)).json()).reminder, null);
+  const { reminder } = await (await projects.watch(2, true)).json();
   assert.equal(reminder.incident, start);
   assert.throws(
     () => projects.remind(2, start, false),
@@ -105,7 +107,7 @@ test("Le silence est mesuré par projet et la relance de Muse est unique", async
     () => projects.remind(2, start, true),
     (e) => e.status === 409,
   );
-  assert.equal((await projects.watch(2, true).json()).reminder, null);
+  assert.equal((await (await projects.watch(2, true)).json()).reminder, null);
   await projects.activity(2, true);
   assert.equal(projects.get(2).alert, null);
   await projects.transition(3, "paused", true);
@@ -214,12 +216,15 @@ test("B2 impose le dossier du projet même avec une clé couvrant le bucket enti
 
 test("Un contact périmé de Muse est visible sans affecter l’état de Cerveau", async (t) => {
   const { projects, alarm } = setup(t);
-  await projects.watch(2, true).json();
+  await (await projects.watch(2, true)).json();
   assert.equal(projects.info(2, true).watchLate, false);
   t.mock.timers.tick(180001);
   assert.equal(projects.info(2, true).watchLate, true);
   assert.equal(projects.info(3, true).watchLate, false);
   assert.equal(projects.get(2).last, null);
+  assert.equal(alarm(), Date.now());
+  projects.expire();
+  await projects.schedule();
   assert.equal(alarm(), null);
 });
 
@@ -236,7 +241,7 @@ test("Une attente explicite reste distincte du travail en parallèle et survit a
   const last = projects.get(2).last;
   for (let i = 0; i < 12; i++) {
     t.mock.timers.tick(90000);
-    projects.watch(2, true);
+    await projects.watch(2, true);
     projects.expire();
     await projects.schedule();
   }
@@ -246,8 +251,13 @@ test("Une attente explicite reste distincte du travail en parallèle et survit a
   assert.deepEqual(projects.work(2).waitFor, [41]);
   await projects.wake(2, "done", 41);
   assert.equal(projects.work(2).reason, "done");
-  assert.equal(alarm(), Date.now() + idle + 1);
-  t.mock.timers.tick(idle + 1);
+  // L’alarme de veille précède le délai de Cerveau, qui reste intact.
+  assert.equal(alarm(), Date.now() + 180001);
+  t.mock.timers.tick(180001);
+  projects.expire();
+  await projects.schedule();
+  assert.equal(alarm(), Date.now() + idle - 180000);
+  t.mock.timers.tick(idle - 180000);
   projects.expire();
   assert.ok(projects.get(2).alert);
   await projects.setWork(2, { ...task, waitFor: [42] });
@@ -270,7 +280,7 @@ test("Une attente mixte ne masque pas une perte de contact de Twin et inversemen
   assert.equal(alarm(), Date.now() + 180001);
   for (let i = 0; i < 2; i++) {
     t.mock.timers.tick(90000);
-    projects.watch(2, true, "B");
+    await projects.watch(2, true, "B");
   }
   t.mock.timers.tick(1);
   projects.expire();
@@ -278,7 +288,7 @@ test("Une attente mixte ne masque pas une perte de contact de Twin et inversemen
   await wait([42]);
   for (let i = 0; i < 10; i++) {
     t.mock.timers.tick(90000);
-    projects.watch(2, true, "C");
+    await projects.watch(2, true, "C");
     await projects.schedule();
   }
   assert.deepEqual(projects.work(2).waitFor, [42]);
@@ -286,7 +296,7 @@ test("Une attente mixte ne masque pas une perte de contact de Twin et inversemen
   assert.equal(projects.get(2).alert, null);
   await wait([41, 42]);
   t.mock.timers.tick(90000);
-  projects.watch(2, true, "C");
+  await projects.watch(2, true, "C");
   t.mock.timers.tick(90001);
   projects.expire();
   assert.equal(projects.work(2).reason, "muse_late");
@@ -334,4 +344,51 @@ test("Le partage migre les projets existants et conserve les données liées au 
   assert.equal(projects.checkpoint(2).text, "Poursuivre");
   assert.equal(db.prepare("SELECT hex(credentials) AS data FROM b2_connections WHERE project=2").get().data, "0102");
   assert.throws(() => db.exec("UPDATE projects SET folder='LUNE' WHERE id=3"), /UNIQUE/);
+});
+
+test("Une seule annonce par perte de contact et par reprise, même après migration", async (t) => {
+  const { db, projects, storage } = setup(t);
+  const history = () =>
+    db
+      .prepare("SELECT text FROM events WHERE project=2 AND agent='system' ORDER BY id")
+      .all()
+      .map((row) => row.text);
+  await projects.activity(2, true);
+  await projects.watch(2, true);
+  await projects.watch(2, true, "C");
+  await projects.watch(2, true);
+  assert.equal(history().length, 3);
+  t.mock.timers.tick(180000);
+  projects.expire();
+  assert.equal(history().length, 3);
+  t.mock.timers.tick(1);
+  projects.expire();
+  migrate(storage);
+  projects.expire();
+  assert.equal(history().filter((s) => s.includes("3 minutes")).length, 2);
+  await projects.watch(2, true);
+  await projects.watch(2, true);
+  assert.equal(history().filter((s) => s === "Muse a repris contact.").length, 1);
+  await projects.setWatch(2, "B", true);
+  assert.equal((await (await projects.watch(2, true)).json()).stop, true);
+  t.mock.timers.tick(idle - 180000);
+  projects.expire();
+  projects.expire();
+  assert.equal(history().filter((s) => s.includes("3 minutes")).length, 2);
+  assert.equal(history().filter((s) => s.includes("10 minutes")).length, 1);
+  await projects.activity(2);
+  await projects.activity(2);
+  assert.equal(history().filter((s) => s === "Cerveau a repris son activité.").length, 1);
+  assert.equal(db.prepare("SELECT count(*) AS n FROM events WHERE project=3").get().n, 0);
+});
+
+test("Une veille peut être arrêtée et le projet terminé même si le fil est plein", async (t) => {
+  const { db, projects } = setup(t);
+  db.exec("UPDATE usage SET bytes=268435456");
+  await projects.activity(2, true);
+  await projects.setWatch(2, "B", true);
+  await projects.transition(2, "done", false);
+  assert.equal(projects.get(2).state, "done");
+  assert.ok(projects.info(2).watchStopped);
+  assert.equal(db.prepare("SELECT bytes FROM usage").get().bytes, 268435456);
 });

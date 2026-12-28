@@ -737,8 +737,23 @@ function markedText(tag, text, cls) {
   return block;
 }
 
+function displayText(item) {
+  return item.agent === "system" ? item.text.replace(/^L’utilisateur a /, "Vous avez ") : item.text;
+}
+
+function activityLine(item) {
+  const row = node("div", null, "activityLine " + item.notice);
+  const moment = new Date(item.time);
+  const time = node("time", moment.toLocaleTimeString("fr-FR", { timeStyle: "short" }));
+  time.dateTime = moment.toISOString();
+  time.title = date(item.time);
+  row.append(icon(item.notice === "review" ? "eye" : item.notice), node("span", displayText(item)), time);
+  return row;
+}
+
 function entry(parts) {
   const [item] = parts;
+  if (item.agent === "system") return activityLine(item);
   const row = node("div", null, "item");
   const content = node("div", null, "content");
   const meta = node("div", null, "meta");
@@ -778,6 +793,7 @@ function end() {
 }
 function render(bottom = false) {
   const q = $("search").value.trim().toLowerCase();
+  if (tab === "folder" && $("who").value === "system") $("who").value = "";
   const who = $("who").value;
   const groups = new Map();
   for (const item of items) {
@@ -789,9 +805,10 @@ function render(bottom = false) {
   }
   $("who").querySelector('[value="C"]').hidden =
     !project?.twinEnabled && !items.some((i) => i.agent === "C");
+  $("who").querySelector('[value="system"]').hidden = tab === "folder";
   const filtered = [...groups.values()].filter(
     (parts) =>
-      !q || parts.some((i) => [i.name, i.text, i.path].some((s) => s?.toLowerCase().includes(q))),
+      !q || parts.some((i) => [i.name, displayText(i), i.path].some((s) => s?.toLowerCase().includes(q))),
   );
   // Réutiliser les lignes encore présentes. Détacher une vidéo du DOM coupe sa lecture.
   const list = $("list");
@@ -824,8 +841,8 @@ function render(bottom = false) {
     if (row !== cursor) list.insertBefore(row, cursor);
     cursor = row.nextElementSibling;
   }
-  $("result").textContent =
-    filtered.length + (tab === "folder" ? " fichier" : " échange") + (filtered.length > 1 ? "s" : "");
+  const unit = tab === "folder" ? " fichier" : who === "system" ? " événement" : " échange";
+  $("result").textContent = filtered.length + unit + (filtered.length > 1 ? "s" : "");
   $("older").hidden = !previous;
   $("empty").hidden = !!filtered.length;
   const setup = !items.length && agents.some((a) => a.id !== "C" && !a.created);
