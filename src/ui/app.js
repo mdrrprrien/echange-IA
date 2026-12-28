@@ -298,6 +298,17 @@ function production(p) {
   const active = p.jobs.filter((j) => ["queued", "running"].includes(j.state));
   const running = active.filter((j) => j.state === "running").length;
   $("jobCount").textContent = running + " en production · " + (active.length - running) + " en attente";
+  const credits = p.flowCredits;
+  $("flowCredits").textContent =
+    "Google Flow Music · " +
+    (!credits
+      ? "Aucun relevé de Muse"
+      : (credits.remaining === null
+          ? "Solde indisponible"
+          : credits.remaining.toLocaleString("fr-FR") + " crédits restants") +
+        " · " +
+        date(credits.time) +
+        (credits.job ? " · Demande #" + credits.job : ""));
   $("twinPanel").hidden = !p.twinEnabled;
   for (const [prefix, name, stopped, late, last, toggle] of [
     ["watch", "Muse", p.watchStopped, p.watchLate, p.muse, "toggleWatch"],
@@ -548,6 +559,7 @@ function disconnected() {
     "twinHelp",
     "workText",
     "workNext",
+    "flowCredits",
     "watchClock",
     "brainNow",
     "jobCount",

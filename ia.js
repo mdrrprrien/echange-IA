@@ -10,7 +10,7 @@ async function main() {
   const { ECHANGE_URL, ECHANGE_TOKEN } = process.env;
   if (!cmd || cmd === "--help") {
     console.log(
-      'node ia.js moi | lire [après_id] | suivre [après_id] | dire "texte" | envoyer fichier | recevoir id destination | statut | demander "question" | choix "question" option1 option2 … | comparer "question" id1 id2 … | questions | reponse id | attendre id | projet | contexte | reprendre | pause | valider | terminer | notes | note nom.md | sauver fichier.md | missions | veille | vu id | relancer incident | travail ["tâche" "suite" [id…]] | progression id pourcentage|- "étape" | productions [id] | commander ref image|video|audio|voice|sfx|music|song|instrumental [--twin|--muse] "brief" | prendre id | livrer id fichier_id | echec id "motif" | annuler id | dossier [curseur] | deposer fichier [chemin] | retirer chemin destination',
+      'node ia.js moi | lire [après_id] | suivre [après_id] | dire "texte" | envoyer fichier | recevoir id destination | statut | demander "question" | choix "question" option1 option2 … | comparer "question" id1 id2 … | questions | reponse id | attendre id | projet | contexte | reprendre | pause | valider | terminer | notes | note nom.md | sauver fichier.md | missions | veille | vu id | relancer incident | travail ["tâche" "suite" [id…]] | progression id pourcentage|- "étape" | credits [start|generation solde|indisponible [id]] | productions [id] | commander ref image|video|audio|voice|sfx|music|song|instrumental [--twin|--muse] "brief" | prendre id | livrer id fichier_id | echec id "motif" | annuler id | dossier [curseur] | deposer fichier [chemin] | retirer chemin destination',
     );
     return;
   }
@@ -64,6 +64,25 @@ async function main() {
     return current;
   }
   if (cmd === "projet") return print(await get("project"));
+  if (cmd === "credits") {
+    if (!value) return print(await get("flow-credits"));
+    if (
+      !["start", "generation"].includes(value) ||
+      (target !== "indisponible" && !/^\d+(?:\.\d+)?$/.test(target)) ||
+      rest.length > 1 ||
+      (rest.length && (value !== "generation" || !/^\d+$/.test(rest[0])))
+    )
+      throw Error("Utilisez credits start|generation solde|indisponible [id].");
+    const remaining = target === "indisponible" ? null : Number(target);
+    if (remaining > Number.MAX_SAFE_INTEGER) throw Error("Solde invalide.");
+    return print(
+      await post("flow-credits", {
+        reason: value,
+        remaining,
+        job: rest.length ? Number(rest[0]) : null,
+      }),
+    );
+  }
   if (cmd === "contexte") return print(await get("context"));
   const states = new Map([
     ["reprendre", "running"],

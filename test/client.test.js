@@ -45,3 +45,25 @@ test("Le client confine les fichiers au bon dossier, y compris en téléchargeme
   assert.equal(await readFile(join(cwd, "copie"), "utf8"), "texte");
   assert.equal(await readFile(join(cwd, "note.md"), "utf8"), "autorisé");
 });
+
+test("Le client transmet les crédits de Muse et adresse une commande audio à Muse", async (t) => {
+  const server = createServer(async (req, res) => {
+    let raw = "";
+    for await (const chunk of req) raw += chunk;
+    res.end(JSON.stringify({ url: req.url, body: raw && JSON.parse(raw) }));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const run = async (...args) => {
+    const { stdout } = await promisify(execFile)(process.execPath, [resolve("ia.js"), ...args], {
+      env: { ...process.env, ECHANGE_URL: "http://127.0.0.1:" + server.address().port, ECHANGE_TOKEN: "test" },
+    });
+    return JSON.parse(stdout);
+  };
+  assert.equal((await run("credits")).url, "/api/flow-credits");
+  assert.deepEqual((await run("credits", "start", "0")).body, { reason: "start", remaining: 0, job: null });
+  assert.deepEqual((await run("credits", "generation", "indisponible", "42")).body,
+    { reason: "generation", remaining: null, job: 42 });
+  assert.equal((await run("commander", "FLOW", "music", "--muse", "Piano")).body.assignee, "B");
+  await assert.rejects(run("credits", "generation", "-1"), /Utilisez credits/);
+});

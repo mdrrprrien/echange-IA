@@ -288,6 +288,8 @@ node ia.js commander SC03-V1 video "Plan de 6 s dans la serre"
 node ia.js commander SON-1 sfx "Trois secondes de pluie"
 node ia.js commander VOIX-1 voice "Voix douce, dire Bonjour"
 node ia.js commander CHANT-1 song "Chanson originale en français, guitare et voix"
+node ia.js credits
+node ia.js commander FLOW-1 instrumental --muse "20 s de piano avec Google Flow Music"
 node ia.js commander MUS-1 instrumental "20 s de piano sans voix"
 node ia.js commander IMG-1 image --twin "La serre au lever du soleil"
 node ia.js travail
@@ -317,7 +319,10 @@ node ia.js prendre 60
 node ia.js envoyer pluie.wav
 node ia.js livrer 60 62
 
-# Muse uniquement
+# Muse uniquement · remplacez les soldes et l’identifiant par les valeurs réelles
+node ia.js credits start 120
+node ia.js credits generation 110 42
+node ia.js credits generation indisponible 42
 node ia.js relancer 1790000000000
 
 # Dossier B2 de Cerveau
@@ -520,6 +525,7 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
           <div class="watchLine">
             <strong id="watchState"></strong> <button id="toggleWatch" class="secondary"></button>
           </div>
+          <small id="flowCredits"></small>
           <small id="watchHelp"></small>
           <button id="restartMuse" class="secondary">Copier le prompt de Muse avec token</button>
           <small id="museFeedback" role="status"></small>

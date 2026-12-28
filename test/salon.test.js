@@ -584,6 +584,98 @@ test("Seul l’admin arrête Muse et Cerveau peut avancer en parallèle puis att
   await status(wait(), 409);
 });
 
+test("Muse transmet le solde Flow Music à Cerveau et reste en veille après chaque livraison", async () => {
+  const cookie = await login();
+  const data = { title: "Flow", folder: "flow", mode: "auto", objective: "Créer la bande sonore" };
+  const { id } = await (
+    await status(call("/admin/projects", { method: "POST", cookie, data }), 201)
+  ).json();
+  const key = async (role) =>
+    (
+      await (
+        await status(call("/admin/tokens/" + role + "?project=" + id, { cookie, method: "POST" }), 201)
+      ).json()
+    ).token;
+  const post = (token, path, data) => call("/api/" + path, { method: "POST", token, data });
+  const read = async (token, path) => (await status(call("/api/" + path, { token }), 200)).json();
+  const a = await key("A"),
+    b = await key("B");
+  const route = "flow-credits";
+  const report = async (body) => (await (await status(post(b, route, body), 201)).json()).flowCredits;
+  const start = await (await status(post(b, "start?role=B"), 200)).json();
+  assert.equal(start.flowCreditCheck, "start");
+  assert.equal((await read(a, route)).flowCredits, null);
+  const initial = { reason: "start", remaining: 120 };
+  await status(post(a, route, initial), 403);
+  for (const remaining of [-1, "500", {}, undefined])
+    await status(post(b, route, { reason: "start", remaining }), 400);
+  const first = await report(initial);
+  assert.equal(first.remaining, 120);
+  assert.deepEqual((await (await status(post(a, "start?role=A"), 200)).json()).flowCredits, first);
+  const brief = { kind: "instrumental", ref: "FLOW-A", brief: "Piano" };
+  const order = async (body) => (await status(post(a, "jobs", body), 201)).json();
+  const firstJob = await order(brief);
+  assert.equal(firstJob.assignee, "B");
+  const c = await key("C");
+  assert.equal((await order(brief)).id, firstJob.id);
+  await status(post(c, route, initial), 403);
+  await status(call("/api/" + route, { token: c }), 403);
+  const twinJob = await order({ ...brief, ref: "SON" });
+  assert.equal(twinJob.assignee, "C");
+  const update = { reason: "generation", remaining: 105.5 };
+  await status(post(b, route, { ...update, job: twinJob.id }), 404);
+  await status(post(b, route, { ...update, job: firstJob.id }), 409);
+  const second = await order({ ...brief, kind: "audio", assignee: "B", ref: "FLOW-B" });
+  for (const [job, remaining] of [
+    [firstJob, 105.5],
+    [second, 0],
+  ]) {
+    const path = "jobs/" + job.id;
+    await status(post(b, path, { state: "running" }), 200);
+    const latest = await report({ reason: "generation", remaining, job: job.id });
+    const { id: file } = await (
+      await status(
+        call("/api/files", {
+          method: "POST",
+          token: b,
+          body: "RIFF0000WAVEdata",
+          headers: { "X-File-Name": "piano.wav" },
+        }),
+        201,
+      )
+    ).json();
+    const delivery = await (await status(post(b, path, { state: "done", file }), 200)).json();
+    assert.equal(delivery.flowCreditCheck, undefined);
+    assert.equal((await read(b, "watch")).stop, false);
+    for (const route of ["context", "work", "flow-credits"])
+      assert.deepEqual((await read(a, route)).flowCredits, latest);
+    assert.equal(latest.remaining, remaining);
+    const dashboard = await (await status(call("/admin/events?project=" + id, { cookie }), 200)).json();
+    assert.deepEqual(dashboard.project.flowCredits, latest);
+    assert.ok(dashboard.items.find((i) => i.id === latest.event).text.includes(job.ref));
+    assert.equal(
+      (await status(call("/admin/media/" + file + "?project=" + id, { cookie }), 200)).headers.get(
+        "Content-Type",
+      ),
+      "audio/wav",
+    );
+  }
+  const missed = await order({ ...brief, ref: "FLOW-C", assignee: "B" });
+  await status(post(b, "jobs/" + missed.id, { state: "running" }), 200);
+  const failed = await (await status(post(b, "jobs/" + missed.id, { state: "failed" }), 200)).json();
+  assert.equal(failed.flowCreditCheck, "generation");
+  const unavailable = await report({ reason: "generation", job: missed.id, remaining: null });
+  assert.equal(unavailable.remaining, null);
+  const messages = async (token) =>
+    (await read(token, "events")).items.filter((i) => i.text?.startsWith("[Google Flow Music]"));
+  assert.equal((await messages(a)).length, 4);
+  assert.equal((await messages(c)).length, 0);
+  assert.equal((await read(await issue(cookie, "A"), route)).flowCredits, null);
+  await status(call("/admin/muse?project=" + id, { cookie, method: "POST", data: { stop: true } }), 200);
+  await status(post(b, route, initial), 409);
+  assert.equal((await (await status(post(b, "start?role=B"), 200)).json()).flowCreditCheck, undefined);
+});
+
 test("Twin facultatif reçoit sa propre file et livre les sons sans accès au stockage", async () => {
   const cookie = await login();
   const post = (token, path, data) => call("/api/" + path, { token, method: "POST", data });
@@ -610,7 +702,7 @@ test("Twin facultatif reçoit sa propre file et livre les sons sans accès au st
     b = await key("B");
   const sound = { ref: "MIX", kind: "song", brief: "Guitare et chant" };
   assert.equal((await read(a, "project")).twinEnabled, false);
-  await status(post(a, "jobs", sound), 409);
+  await status(post(a, "jobs", { ...sound, assignee: "C" }), 409);
   const c = await key("C");
   assert.notEqual(c, b);
   assert.equal((await (await status(admin("tokens/C", undefined, "GET"), 200)).json()).token, c);
@@ -626,7 +718,7 @@ test("Twin facultatif reçoit sa propre file et livre les sons sans accès au st
     await status(call("/api/" + path, { token: c }), 403);
   await status(post(c, "remind", { incident: 1 }), 403);
   await status(post(c, "jobs", sound), 403);
-  await status(post(a, "jobs", { ...sound, assignee: "B" }), 400);
+  await status(post(a, "jobs", { ...sound, assignee: "A" }), 400);
   const order = async (data) => await (await status(post(a, "jobs", data), 201)).json();
   const video = await order({ ref: "FILM", kind: "video", brief: "Rue" });
   const song = await order(sound);
@@ -666,7 +758,7 @@ test("Twin facultatif reçoit sa propre file et livre les sons sans accès au st
   const upload = (token, name, body) =>
     call("/api/files", { method: "POST", token, headers: { "X-File-Name": name }, body });
   await status(upload(c, "faux.wav", "<html>"), 415);
-  await status(upload(b, "voix.mp3", "ID3musique"), 415);
+  await status(upload(b, "voix.mp3", "invalide"), 415);
   const done = (file) => post(c, path, { state: "done", file });
   const other = await (await status(upload(a, "voix.mp3", "ID3musique"), 201)).json();
   await status(done(other.id), 400);
@@ -883,6 +975,10 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
   });
   await status(media("f.txt", "texte"), 415);
   await status(media("bad.mp4", Buffer.alloc(1048577)), 415);
+  const track = Buffer.alloc(1048577);
+  track.write("ID3");
+  await status(media("piano.mp3", track), 201);
+  assert.match(saved.name, /^archives\/muse\/[0-9a-f-]+\/piano.mp3$/);
   const video = Buffer.alloc(1048577);
   video.write("ftypisom", 4);
   const delivered = await (await status(media("clip.mp4", video), 201)).json();

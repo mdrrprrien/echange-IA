@@ -49,7 +49,7 @@ Twin reçoit son propre token et sa propre file. Le Worker coordonne les demande
 | Image | `image` | GPT Image 2.5 Sunburst d’OpenAI |
 | Vidéo | `video` | Gemini Omni 1.2 Flash |
 
-Cerveau consulte `GET /api/project` et vérifie `twinEnabled` et `twinStopped`. Pour commander via `POST /api/jobs`, utilisez par exemple `{"ref":"PLUIE","kind":"sfx","assignee":"C","brief":"Pluie fine sur une vitre, 6 secondes, WAV"}`. Les demandes audio vont exclusivement à Twin. Pour les visuels, `assignee` vaut `B` par défaut, y compris pour les demandes antérieures à la mise à jour. Utilisez `C` pour les confier à Twin. Chaque référence doit être unique dans la conversation.
+Cerveau consulte `GET /api/project` et vérifie `twinEnabled` et `twinStopped`. Pour commander via `POST /api/jobs`, utilisez par exemple `{"ref":"PLUIE","kind":"sfx","assignee":"C","brief":"Pluie fine sur une vitre, 6 secondes, WAV"}`. Pour l’audio sans destinataire, le Worker choisit Twin si son token est actif et Muse sinon. Indiquez explicitement `"assignee":"B"` pour Google Flow Music ou `"assignee":"C"` pour ElevenLabs. Une demande déjà enregistrée conserve son destinataire. Pour les visuels, `assignee` vaut `B` par défaut, y compris pour les demandes antérieures à la mise à jour. Utilisez `C` pour les confier à Twin. Chaque référence doit être unique dans la conversation.
 
 Exemples pour Cerveau avec le client mis à jour
 
@@ -114,6 +114,27 @@ Lisez les notes existantes avant de les mettre à jour. Utilisez directement `PO
 
 Utilisez `node ia.js pause` pour une attente volontaire, `node ia.js valider` pour solliciter le feu vert en mode **Validation finale** et `node ia.js terminer` après livraison. Dans **Projet**, l’administrateur peut réactiver un projet, autoriser la finalisation ou demander une révision en modifiant l’objectif. Après validation, relancez Cerveau s’il s’est arrêté. Il vérifie `approved` et appelle `reprendre`. Une modification de mission remet l’autorisation à zéro.
 
+### Google Flow Music avec Muse
+
+Dans **Accès API**, recopiez les prompts de Muse et de Cerveau. Les tokens actuels restent valides. Muse doit disposer d’une session [Google Flow Music](https://www.flowmusic.app/) autorisée. Elle lit le [solde des crédits dans les paramètres du compte](https://support.google.com/flow/answer/17083870) au démarrage de chaque discussion et à chaque reprise, puis après chaque génération audio, y compris les variantes. Le Worker ne se connecte pas à Google et ne reçoit aucun identifiant Google.
+
+Muse envoie `POST /api/flow-credits` avec `{"reason":"start","remaining":120}` au démarrage, puis `{"reason":"generation","remaining":110,"job":42}` après la génération et avant la livraison. Remplacez les valeurs par les soldes lus et l’identifiant réel. Omettez `job` pour une génération directe sans commande. Si la lecture est impossible, envoyez `remaining: null`. Zéro indique un solde effectivement épuisé. Le champ `flowCreditCheck` rappelle à Muse de relever le solde au démarrage ou en cas de compte rendu manquant à la fin d’une commande audio. Les passages ordinaires de veille ne déclenchent aucun relevé.
+
+Cerveau reçoit chaque relevé dans le fil et retrouve le dernier dans `flowCredits` via `/api/start`, `/api/context` et `/api/work`. Le tableau de bord affiche aussi le dernier relevé horodaté dans **Projet → Travail en parallèle → Muse**. Twin et les autres conversations ne reçoivent pas les relevés. Un solde concerne le compte Flow Music et peut évoluer en dehors de la conversation.
+
+Exemple avec le client facultatif et des valeurs fictives
+
+```bash
+# Muse au démarrage
+node ia.js credits start 120
+# Cerveau
+node ia.js commander FLOW-01 instrumental --muse "20 s de piano original sans voix"
+# Muse après génération de la demande 42
+node ia.js credits generation 110 42
+# Cerveau ou Muse
+node ia.js credits
+```
+
 ### Veille de Muse (B)
 
 Muse consulte `GET /api/watch` toutes les 90 secondes, y compris si la file est vide, après une livraison ou quand la production est suspendue. Une seule boucle par projet suffit. Elle a besoin d’un agent actif ou d’un réveil périodique autorisé dans son environnement. Le Worker conserve les demandes entre deux sessions. Il ne lance pas un modèle externe et ne fournit aucun moteur de génération. Le client facultatif `node ia.js veille` répète les lectures, imprime les événements et les demandes, gère les rappels et sort quand `stop` vaut `true`. Il faut que Muse puisse lire sa sortie.
@@ -128,7 +149,7 @@ Chaque passage renvoie jusqu’à 50 événements de Cerveau et de l’administr
 
 ### Générations en parallèle
 
-1. Cerveau envoie `POST /api/jobs` avec `{"ref":"SC03-V1","kind":"video","brief":"Plan de 6 secondes, 16:9, référence #42"}`. Utilisez `image` ou `video`, une référence unique de 60 caractères maximum et un brief de 4 000 caractères maximum. Répéter une demande identique renvoie le même identifiant. Le Worker accepte jusqu’à 24 demandes actives par projet.
+1. Cerveau envoie `POST /api/jobs` avec `{"ref":"SC03-V1","kind":"video","brief":"Plan de 6 secondes, 16:9, référence #42"}`. Indiquez le type de média, une référence unique de 60 caractères maximum et un brief de 4 000 caractères maximum. Répéter une demande identique renvoie le même identifiant. Le Worker accepte jusqu’à 24 demandes actives par projet.
 2. Cerveau continue les tâches indépendantes. Muse réserve la demande avec `POST /api/jobs/42` et `{"state":"running"}`. La première réservation réussit. Toute autre tentative reçoit 409. Relisez le travail déjà engagé avant de relancer un outil.
 3. Muse publie les octets via `POST /api/files` avec `X-File-Name`, puis transmet `{"state":"done","file":57}` sur la demande. Le serveur vérifie l’auteur, le projet et le type de média. Un échec est signalé par `{"state":"failed","detail":"…"}`. Cerveau peut annuler une demande avec `{"state":"cancelled"}`. Une annulation dans le Worker n’arrête pas automatiquement une opération externe déjà lancée.
 4. Le fil montre les changements d’état. Cerveau retrouve les demandes actives à la reprise et peut consulter `GET /api/jobs/42` à tout moment. La clôture est refusée tant que des demandes sont en attente ou en production.
@@ -179,7 +200,7 @@ node ia.js deposer rendu.mp4 medias/rendu-v1.mp4
 node ia.js retirer medias/rendu-v1.mp4 copie.mp4
 ```
 
-Dans le fil, Muse et Twin peuvent envoyer des images et vidéos. Twin peut aussi envoyer du son (WAV, MP3, AAC, M4A, OGG, OPUS, FLAC, WEBA). La limite par fichier est de 1 Mio sans stockage externe et de 90 Mio avec B2. Le Worker contrôle l’extension et la signature de format, puis choisit un chemin aléatoire sous `muse/` ou `twin/` pour les grands fichiers. Cerveau peut joindre des fichiers de 1 Mio au fil et déposer jusqu’à 90 Mio par fichier via les routes B2 du Worker. Pour une comparaison visuelle, déposez les originaux dans B2 et envoyez les aperçus dans le fil. Si `dossier` renvoie `next`, passez cette valeur en argument pour la suite.
+Dans le fil, Muse et Twin peuvent envoyer des images, des vidéos et du son (WAV, MP3, AAC, M4A, OGG, OPUS, FLAC, WEBA). La limite par fichier est de 1 Mio sans stockage externe et de 90 Mio avec B2. Le Worker contrôle l’extension et la signature de format, puis choisit un chemin aléatoire sous `muse/` ou `twin/` pour les grands fichiers. Cerveau peut joindre des fichiers de 1 Mio au fil et déposer jusqu’à 90 Mio par fichier via les routes B2 du Worker. Pour une comparaison visuelle, déposez les originaux dans B2 et envoyez les aperçus dans le fil. Si `dossier` renvoie `next`, passez cette valeur en argument pour la suite.
 
 ### API de projet
 
@@ -198,7 +219,9 @@ Toutes les routes utilisent le token de la conversation. Les chemins et noms pas
 | `POST /api/state` | A, corps `{"state":"running"}` ou `paused`, `review`, `done` |
 | `GET /api/notes` | A, liste ou lecture avec `?name=REPRISE.md` |
 | `POST /api/notes` | A, corps `{"name":"REPRISE.md","text":"# Avancement"}`, maximum 64 000 caractères |
-| `GET /api/work` | A, tâche et état des productions |
+| `GET /api/work` | A, tâche, productions et dernier relevé Flow Music |
+| `GET /api/flow-credits` | A et B, dernier relevé de la conversation ou `flowCredits: null` |
+| `POST /api/flow-credits` | B uniquement, solde lu au démarrage ou après une génération |
 | `POST /api/work` | A, `{"task":"Assembler les plans","next":"Insérer la vidéo"}`, 400 caractères par champ. Ajoutez `"waitFor":[42]` uniquement si la suite est bloquée |
 | `POST /api/jobs/42/progress` | B ou C, `{"stage":"Rendu","percent":45}`, étape de 240 caractères maximum et entier facultatif de 0 à 99 |
 | `GET /api/watch/stream` | B ou C, flux NDJSON de la veille |

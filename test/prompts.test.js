@@ -73,3 +73,14 @@ test("Twin utilise les outils désignés, la veille et uniquement ses propres mi
   assert.match(brain, /twinEnabled/);
   assert.match(brain, /"assignee":"C","kind":"song"/);
 });
+
+test("Les prompts de Muse et Cerveau couvrent les crédits Google Flow Music", () => {
+  const b = agentPrompt("B", address, project);
+  const a = agentPrompt("A", address, project);
+  for (const text of ["Google Flow Music", "POST /api/flow-credits", '"reason":"start"', '"reason":"generation"', "remaining:null", "À chaque fin de génération audio", "MP3"])
+    assert.ok(b.includes(text));
+  assert.match(a, /GET \/api\/flow-credits/);
+  assert.match(a, /"assignee":"B","kind":"instrumental"/);
+  assert.doesNotMatch(a, /Ne délègue jamais le son/);
+  assert.doesNotMatch(agentPrompt("C", address, project), /flow-credits/);
+});

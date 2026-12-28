@@ -84,24 +84,22 @@ export class Jobs {
     if (!job) reject(404, "Demande introuvable.");
     return job;
   }
-  create(p, { ref, kind, brief, assignee = mediaFamily(kind) === "audio" ? "C" : "B" }, publish) {
+  create(p, { ref, kind, brief, assignee }, publish) {
     if (
       typeof ref !== "string" ||
       !/^[a-zA-Z0-9_-]{1,60}$/.test(ref) ||
       typeof kind !== "string" ||
       !Object.hasOwn(jobKinds, kind) ||
-      !["B", "C"].includes(assignee) ||
-      (assignee === "B" && mediaFamily(kind) === "audio") ||
+      (assignee !== undefined && !["B", "C"].includes(assignee)) ||
       typeof brief !== "string" ||
       !brief.trim() ||
       brief.length > 4000
     )
-      reject(
-        400,
-        "Vérifiez la référence, le type, l’agent et le brief (1 à 4 000 caractères). Le son est réservé à Twin.",
-      );
-    const text = (assignee === "C" ? "[Twin · " : "[Muse · ") + ref + " · " + kind + "] " + brief.trim();
+      reject(400, "Vérifiez la référence, le type, l’agent et le brief (1 à 4 000 caractères).");
     const [old] = this.sql.exec(this.query + " AND ref=?", this.project, ref);
+    // Un nouvel essai garde le même destinataire si Twin a été activé entre-temps.
+    assignee ??= old?.assignee ?? (mediaFamily(kind) === "audio" && this.twinEnabled() ? "C" : "B");
+    const text = (assignee === "C" ? "[Twin · " : "[Muse · ") + ref + " · " + kind + "] " + brief.trim();
     if (old) {
       if (old.request !== text) reject(409, "Cette référence désigne déjà une autre demande.");
       return old;

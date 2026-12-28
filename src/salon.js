@@ -1,11 +1,11 @@
 import { previewLocal, validate as validMedia } from "./media.js";
-import { previewType } from "./ui/formats.js";
+import { mediaFamily, previewType } from "./ui/formats.js";
 import { Jobs } from "./jobs.js";
 import { DurableObject } from "cloudflare:workers";
 
 import { relativePath } from "./storage.js";
 import { Projects, migrate } from "./projects.js";
-import { Questions, mediaType } from "./questions.js";
+import { Questions } from "./questions.js";
 import { seal, unseal } from "./tokens.js";
 
 const MiB = 1024 * 1024;
@@ -80,24 +80,12 @@ function validateName(name) {
 }
 
 // Le producteur remet un média au fil sans choisir de chemin B2.
-function validateMedia(name, bytes, agent) {
-  if (agent === "C") {
-    if (!validMedia(previewType(name), new Uint8Array(bytes)))
-      fail(415, "Twin doit envoyer un fichier audio, image ou vidéo reconnu.");
-    return;
-  }
-  const b = new Uint8Array(bytes);
-  const marker = String.fromCharCode(...b.subarray(0, 12));
-  const ext = name.toLowerCase().split(".").at(-1);
-  const types = { png: "image/png", jpg: "image/jpeg", jpeg: "image/jpeg", webp: "image/webp" };
-  if (types[ext] && types[ext] === mediaType(bytes)) return;
-  if (ext === "gif" && /^GIF8[79]a/.test(marker)) return;
-  if (["mp4", "m4v", "mov", "avif"].includes(ext) && marker.slice(4, 8) === "ftyp") return;
-  if (ext === "webm" && b[0] === 26 && b[1] === 69 && b[2] === 223 && b[3] === 163) return;
-  fail(415, "Muse peut envoyer une image PNG, JPEG, WebP, GIF, AVIF ou une vidéo MP4, M4V, MOV, WebM.");
+function validateMedia(name, bytes) {
+  if (!validMedia(previewType(name), new Uint8Array(bytes)))
+    fail(415, "Envoyez un fichier audio, image ou vidéo reconnu.");
 }
 
-async function mediaStream(request, name, agent) {
+async function mediaStream(request, name) {
   const [sample, body] = request.body.tee();
   const reader = sample.getReader();
   const header = new Uint8Array(64);
@@ -110,7 +98,7 @@ async function mediaStream(request, name, agent) {
       header.set(bytes, n);
       n += bytes.length;
     }
-    validateMedia(name, header.subarray(0, n), agent);
+    validateMedia(name, header.subarray(0, n));
     return body;
   } catch (e) {
     // Finir la lecture du flux borné pour que le client reçoive bien le 415.
@@ -183,6 +171,11 @@ export class Salon extends DurableObject {
         id INTEGER PRIMARY KEY AUTOINCREMENT, agent TEXT NOT NULL, time INTEGER NOT NULL,
         text TEXT, name TEXT, size INTEGER
       );
+      CREATE TABLE IF NOT EXISTS flow_credits (
+        event INTEGER PRIMARY KEY, project INTEGER NOT NULL, reason TEXT NOT NULL,
+        remaining REAL, job INTEGER
+      );
+      CREATE INDEX IF NOT EXISTS flow_by_project ON flow_credits(project, event);
       CREATE TABLE IF NOT EXISTS files (id INTEGER PRIMARY KEY, data BLOB NOT NULL);
       CREATE TABLE IF NOT EXISTS usage (id INTEGER PRIMARY KEY, bytes INTEGER NOT NULL);
       INSERT OR IGNORE INTO usage VALUES (1, 0);
@@ -375,7 +368,7 @@ export class Salon extends DurableObject {
         .toArray();
       return json({
         ...this.list(url.searchParams, id),
-        project: this.projects.info(id, true),
+        project: { ...this.projects.info(id, true), flowCredits: this.flowCredits(id) },
         projects: this.projects.list(),
         inbox: questions.summary(),
         agents: agents.map((id) => ({
@@ -388,14 +381,59 @@ export class Salon extends DurableObject {
     return this.download(request, path, id, requireSession);
   }
 
-  list(params, project) {
+  flowCredits(project) {
+    const [report] = this.sql.exec(
+      `SELECT c.event, e.time, c.reason, c.remaining, c.job FROM flow_credits c
+       JOIN events e ON e.id=c.event WHERE c.project=? ORDER BY c.event DESC LIMIT 1`,
+      project,
+    );
+    return report ?? null;
+  }
+
+  reportFlow(project, jobs, { reason, remaining, job = null }) {
+    if (
+      !["start", "generation"].includes(reason) ||
+      (remaining !== null &&
+        (!Number.isFinite(remaining) || remaining < 0 || remaining > Number.MAX_SAFE_INTEGER))
+    )
+      fail(400, "Indiquez start ou generation et un solde positif, nul ou indisponible (null).");
+    let label = reason === "start" ? "Début de discussion" : "Après génération audio";
+    if (job !== null) {
+      if (reason !== "generation" || !Number.isSafeInteger(job) || job < 1)
+        fail(400, "Identifiant de génération invalide.");
+      const task = jobs.get(job);
+      if (mediaFamily(task.kind) !== "audio" || task.state === "queued")
+        fail(409, "Cette demande ne correspond pas à une génération audio lancée par Muse.");
+      label += " · " + task.ref;
+    }
+    const balance = remaining === null ? "Solde indisponible" : remaining + " crédits restants";
+    const text = "[Google Flow Music] " + label + " · " + balance;
+    // Le message pour A et le relevé de reprise sont enregistrés ensemble.
+    this.publish(project, "B", [{ text }], (event) =>
+      this.sql.exec(
+        "INSERT INTO flow_credits(event,project,reason,remaining,job) VALUES(?,?,?,?,?)",
+        event,
+        project,
+        reason,
+        remaining,
+        job,
+      ),
+    );
+    return this.flowCredits(project);
+  }
+
+  list(params, project, agent = "admin") {
     const after = cursor(params, "after");
     const before = cursor(params, "before");
     if (after !== null && before !== null) fail(400, "Un seul curseur à la fois");
     const limit = cursor(params, "limit") ?? 50;
     if (!limit || limit > 100) fail(400, "Limite entre 1 et 100");
     const forward = after !== null;
-    const where = forward ? "id > ?" : "id < ?";
+    const range = forward ? "id > ?" : "id < ?";
+    const where =
+      agent === "C"
+        ? range + " AND NOT EXISTS (SELECT 1 FROM flow_credits WHERE event=events.id)"
+        : range;
     const order = forward ? "ASC" : "DESC";
     const items = this.sql
       .exec(
@@ -492,6 +530,7 @@ export class Salon extends DurableObject {
     };
     const context = async () => ({
       project: info(),
+      flowCredits: this.flowCredits(id),
       jobs: jobs.list(),
       work: this.projects.work(id),
       checkpoint: this.projects.checkpoint(id),
@@ -504,7 +543,9 @@ export class Salon extends DurableObject {
       if (producer) {
         const watch = await this.projects.watch(id, questions.state().available, agent).json();
         authenticate();
-        return json({ agent, project: info(), watch });
+        const result = { agent, project: info(), watch };
+        if (agent === "B" && !watch.stop) result.flowCreditCheck = "start";
+        return json(result);
       }
       const state = await context();
       authenticate();
@@ -526,9 +567,22 @@ export class Salon extends DurableObject {
       if (producer && jobs.stopped()) fail(409, "Veille arrêtée par l’administrateur.");
     };
     if (!get) authorizeWrite();
+    if (path === "/api/flow-credits") {
+      if (get && (agent === "A" || agent === "B")) return json({ flowCredits: this.flowCredits(id) });
+      role("B");
+      if (request.method !== "POST") fail(405, "Méthode refusée");
+      const data = await parse(request);
+      authorizeWrite();
+      return json({ flowCredits: this.reportFlow(id, jobs, data) }, 201);
+    }
     if (path === "/api/work") {
       role("A");
-      if (get) return json({ work: this.projects.work(id), jobs: jobs.list() });
+      if (get)
+        return json({
+          work: this.projects.work(id),
+          jobs: jobs.list(),
+          flowCredits: this.flowCredits(id),
+        });
       if (request.method !== "POST") fail(405, "Méthode refusée");
       const data = await parse(request, 8192);
       authorizeWrite();
@@ -559,6 +613,15 @@ export class Salon extends DurableObject {
       if (agent === "A") await this.projects.activity(id);
       else if (["done", "failed"].includes(result.state))
         await this.projects.wake(id, result.state, result.id);
+      if (
+        agent === "B" &&
+        mediaFamily(result.kind) === "audio" &&
+        ["done", "failed"].includes(result.state) &&
+        !this.sql
+          .exec("SELECT 1 FROM flow_credits WHERE project=? AND job=? LIMIT 1", id, result.id)
+          .toArray().length
+      )
+        result.flowCreditCheck = "generation";
       return json(result, number ? 200 : 201);
     }
     if (path === "/api/context" && get) {
@@ -621,7 +684,7 @@ export class Salon extends DurableObject {
           peers: agents.filter((a) => a !== agent && (a !== "C" || jobs.twinEnabled())),
         });
       if (path === "/api/events") {
-        const result = this.list(url.searchParams, id);
+        const result = this.list(url.searchParams, id, agent);
         if (producer) for (const item of result.items) delete item.path;
         return json({ agent, ...result });
       }
@@ -656,7 +719,7 @@ export class Salon extends DurableObject {
         if (!this.projects.get(id).bucket) fail(413, "Sans B2, envoyez un aperçu de 1 Mio maximum.");
         if (!request.body || !Number.isSafeInteger(size) || size > 90 * MiB)
           fail(413, "Média limité à 90 Mio.");
-        const stream = await mediaStream(request, name, agent);
+        const stream = await mediaStream(request, name);
         const remotePath = (agent === "C" ? "twin/" : "muse/") + crypto.randomUUID() + "/" + name;
         const target = new URL(request.url);
         target.search = "";
@@ -674,7 +737,7 @@ export class Salon extends DurableObject {
         return json(event, 201);
       }
       bytes = await readBytes(request, MiB);
-      if (producer) validateMedia(name, bytes, agent);
+      if (producer) validateMedia(name, bytes);
     } else fail(404, "Ressource introuvable");
 
     // Une révocation a pu intervenir pendant la lecture du corps.
