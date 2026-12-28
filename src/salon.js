@@ -356,6 +356,8 @@ export class Salon extends DurableObject {
       await this.projects.revoke(id, tokenRoute[1], keyId);
       return json({ ok: true });
     }
+    if (path === "/admin/generations" && method === "GET")
+      return json(new Jobs(this.sql, id).history(cursor(url.searchParams, "before")));
     if (path === "/admin/events" && method === "GET") {
       this.projects.expire();
       const active = this.sql
@@ -364,8 +366,13 @@ export class Salon extends DurableObject {
           id,
         )
         .toArray();
+      const feed = this.list(url.searchParams, id);
+      questions.addPreviews(feed.items);
       return json({
-        ...this.list(url.searchParams, id),
+        ...feed,
+        serverTime: Date.now(),
+        reads: this.projects.reads(id),
+        generationTotals: new Jobs(this.sql, id).totals(),
         project: { ...this.projects.info(id, true), flowCredits: this.flowCredits(id) },
         projects: this.projects.list(),
         inbox: questions.summary(),
@@ -448,6 +455,7 @@ export class Salon extends DurableObject {
       if (item.batch === null) delete item.batch;
       if (item.path === null) delete item.path;
     }
+    if (agent !== "admin") this.projects.delivered(project, agent, items);
     return { items: items.map((item) => addressedTo(item, agent)), more };
   }
 
@@ -545,6 +553,9 @@ export class Salon extends DurableObject {
         if (agent === "B" && !watch.stop) result.flowCreditCheck = "start";
         return json(result);
       }
+      // Seul un démarrage explicite après une interruption relance ici la session.
+      const current = this.projects.get(id);
+      if (current.state === "running" && current.alert) await this.projects.activity(id, true);
       const state = await context();
       authenticate();
       let bucket = null;
@@ -651,10 +662,7 @@ export class Salon extends DurableObject {
     ) {
       const data = await parse(request, path === "/api/notes" ? 400000 : 4096);
       authorizeWrite();
-      if (path === "/api/seen") {
-        requireProducer();
-        return this.projects.acknowledge(id, data.event, agent);
-      }
+      if (path === "/api/seen") return this.projects.acknowledge(id, data.event, agent);
       if (path === "/api/remind") {
         role("B");
         return this.projects.remind(id, data.incident, questions.state().available);

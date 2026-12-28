@@ -28,6 +28,7 @@ function decode(row) {
     shared: !!row.shared,
     mentions: row.shared ? recipients("@utilisateur " + row.text) : ["admin"],
     options: JSON.parse(row.options),
+    attachments: JSON.parse(row.attachments),
     answer: JSON.parse(row.answer),
   };
 }
@@ -53,6 +54,13 @@ export class Questions {
       CREATE INDEX IF NOT EXISTS latest_pending ON questions(id) WHERE answered IS NULL;
       CREATE INDEX IF NOT EXISTS agent_questions ON questions(agent,id);
     `);
+    if (
+      !sql
+        .exec("PRAGMA table_info(questions)")
+        .toArray()
+        .some((c) => c.name === "attachments")
+    )
+      sql.exec("ALTER TABLE questions ADD COLUMN attachments TEXT NOT NULL DEFAULT '[]'");
   }
   state() {
     const { mode, revision } = this.sql.exec("SELECT mode,revision FROM availability WHERE id=1").one();
@@ -91,6 +99,60 @@ export class Questions {
         headers: { "Content-Type": type, "Content-Disposition": "inline" },
       });
     return { fileId: id, label: row.name };
+  }
+  // Références immuables du fil uniquement. Aucun chemin ou nom fourni par
+  // l’agent ne doit remplacer celui que le Worker utilise pour lire le média.
+  references(values, images = false) {
+    const ids = new Set();
+    return values.map((value) => {
+      const fileId = typeof value === "number" ? value : value?.fileId;
+      if (!validId(fileId)) reject("Identifiant de fichier invalide.");
+      if (ids.has(fileId)) reject("Les fichiers doivent être distincts.");
+      ids.add(fileId);
+      const label = value.label === undefined ? null : clean(value.label, 140);
+      if (images) {
+        const image = this.image(fileId);
+        return { fileId, label: label ?? image.label };
+      }
+      const [file] = this.sql.exec(
+        "SELECT name,size FROM events WHERE project=? AND id=? AND name IS NOT NULL",
+        this.project,
+        fileId,
+      );
+      if (!file) reject("Fichier introuvable.", 404);
+      return { fileId, label: label ?? file.name, ...file };
+    });
+  }
+  // Une seule lecture pour les cartes de toute la page du tableau de bord.
+  addPreviews(items) {
+    const questions = items.filter((item) => item.question && item.agent !== "admin");
+    if (!questions.length) return;
+    const rows = this.sql.exec(
+      "SELECT id,text,kind,options,attachments FROM questions WHERE project=? AND shared=1 AND id IN (SELECT value FROM json_each(?))",
+      this.project,
+      JSON.stringify(questions.map((item) => item.question)),
+    );
+    const cards = new Map();
+    for (const row of rows) {
+      const files = JSON.parse(row.attachments);
+      if (row.kind === "files") files.push(...JSON.parse(row.options));
+      if (row.kind === "images")
+        files.push(...JSON.parse(row.options).map((o) => ({ ...o, image: true })));
+      if (files.length) {
+        const choices =
+          row.kind === "choice"
+            ? JSON.parse(row.options)
+                .map((o, i) => "\n" + (i + 1) + ". " + o.label)
+                .join("")
+            : "";
+        const tag = recipients(row.text).includes("admin") ? "" : handles.admin + " ";
+        cards.set(row.id, {
+          questionFiles: files,
+          questionText: `[Question #${row.id}] ${tag}${row.text}${choices}`,
+        });
+      }
+    }
+    for (const item of questions) Object.assign(item, cards.get(item.question));
   }
   get(id, agent) {
     if (!validId(id)) reject("Identifiant de question invalide.");
@@ -137,17 +199,22 @@ export class Questions {
     const { available, mode } = this.state();
     if (!available) throw json({ error: "Administrateur indisponible.", mode }, 409);
     const text = clean(body.text, 2000);
-    if (body.images !== undefined && body.choices !== undefined)
-      reject("Choisissez les images ou les options.");
-    const kind = body.images !== undefined ? "images" : body.choices !== undefined ? "choice" : "text";
-    const values = kind === "images" ? body.images : body.choices;
+    const types = ["images", "choices", "files"].filter((key) => body[key] !== undefined);
+    if (types.length > 1) reject("Choisissez un seul type de comparaison.");
+    const kind = types[0] === "choices" ? "choice" : (types[0] ?? "text");
+    const values = body[types[0]];
+    const refs = body.attachments === undefined ? [] : body.attachments;
+    if (!Array.isArray(refs) || refs.length > 5) reject("Cinq pièces jointes maximum.");
+    const attachments = this.references(refs);
     let options = [];
     if (kind !== "text") {
       if (!Array.isArray(values) || values.length < 2 || values.length > 4)
         reject("Indiquez de 2 à 4 possibilités.");
-      const unique = kind === "images" ? values : values.map((v) => clean(v, 140));
-      if (new Set(unique).size !== unique.length) reject("Les possibilités doivent être distinctes.");
-      options = unique.map((v) => (kind === "images" ? this.image(v) : { label: v }));
+      if (kind === "choice") {
+        const labels = values.map((v) => clean(v, 140));
+        if (new Set(labels).size !== labels.length) reject("Les possibilités doivent être distinctes.");
+        options = labels.map((label) => ({ label }));
+      } else options = this.references(values, kind === "images");
     }
     return this.storage.transactionSync(() => {
       const { count } = this.sql
@@ -160,22 +227,28 @@ export class Questions {
       if (count >= 10) reject("Dix questions sont déjà en attente pour cet agent.", 429);
       // Réserver la place de la réponse même si les fichiers remplissent ensuite le salon.
       // Réserver aussi le futur événement de réponse dans le fil.
-      const cost = 2 * 16640 + new TextEncoder().encode(text + JSON.stringify(options)).length;
+      const cost =
+        2 * 16640 +
+        new TextEncoder().encode(text + JSON.stringify(options) + JSON.stringify(attachments)).length;
       const row = this.sql
         .exec(
-          "INSERT INTO questions(project,agent,time,text,kind,options,shared) VALUES (?,?,?,?,?,?,1) RETURNING *",
+          "INSERT INTO questions(project,agent,time,text,kind,options,attachments,shared) VALUES (?,?,?,?,?,?,?,1) RETURNING *",
           this.project,
           agent,
           Date.now(),
           text,
           kind,
           JSON.stringify(options),
+          JSON.stringify(attachments),
         )
         .one();
       const choices = options
         .map((o, i) => "\n" + (i + 1) + ". " + o.label + (o.fileId ? " (#" + o.fileId + ")" : ""))
         .join("");
-      const total = cost + this.publish(row, agent, "admin", text, choices);
+      const files = attachments
+        .map((o) => "\nPièce jointe · " + o.label + " (#" + o.fileId + ")")
+        .join("");
+      const total = cost + this.publish(row, agent, "admin", text, choices + files);
       const { bytes } = this.sql.exec("SELECT bytes FROM usage WHERE id=1").one();
       if (bytes + total > 256 * 1024 * 1024) reject("Quota du salon atteint.", 507);
       this.sql.exec("UPDATE usage SET bytes=bytes+? WHERE id=1", total);
@@ -194,7 +267,8 @@ export class Questions {
       } else {
         const selected = body.selected;
         if (!validId(selected) || selected > q.options.length) reject("Sélectionnez une proposition.");
-        answer = { text, selected, ...q.options[selected - 1] };
+        const { label, fileId } = q.options[selected - 1];
+        answer = { text, selected, label, ...(fileId && { fileId }) };
       }
       const row = this.sql
         .exec(

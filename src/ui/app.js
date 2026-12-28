@@ -1,6 +1,7 @@
 import { previewType, jobKinds } from "./formats.js";
 import { mentionsIn } from "./mentions.js";
 import { initComposer, attachMentions } from "./compose.js";
+import { initActivity } from "./activity.js";
 import { agentPrompt } from "./prompt.js";
 const $ = (id) => document.getElementById(id);
 const node = (tag, text, cls) => {
@@ -13,6 +14,7 @@ const date = (ms) => new Date(ms).toLocaleString("fr-FR", { dateStyle: "medium",
 let tab = "chat",
   items = [],
   agents = [],
+  reads = [],
   previous = false,
   epoch = 0,
   pending = false;
@@ -199,7 +201,9 @@ $("testB2").onclick = async () => {
     const result = await request("storage/test", "POST", data);
     if (revision !== b2Revision) return;
     $("b2Status").textContent = result.shared
-      ? "Connexion vérifiée. Cette conversation utilisera le bucket partagé dans " + data.folder.trim() + "/"
+      ? "Connexion vérifiée. Cette conversation utilisera le bucket partagé dans " +
+        data.folder.trim() +
+        "/"
       : "Connexion vérifiée. Aucun fichier créé.";
   } catch (e) {
     if (revision !== b2Revision) return;
@@ -415,12 +419,13 @@ function showInfo() {
       : "");
   $("sessionInfo").hidden = !p.session;
   $("sessionInfo").textContent = p.session
-    ? "Session de Cerveau · " +
-      p.session.minutes +
-      " min · " +
+    ? (p.alert ? "Contact perdu · dernière session commencée le " : "Session de Cerveau depuis le ") +
+      date(p.session.started) +
+      " · " +
+      (p.alert ? "" : p.session.minutes + " min · ") +
       p.session.calls +
       " appels au Worker" +
-      (p.session.prolonged ? " · Session longue, aucune interruption imposée." : "")
+      (!p.alert && p.session.prolonged ? " · Session longue, aucune interruption imposée." : "")
     : "";
   $("restart").hidden = !p.alert;
   if (p.alert) {
@@ -514,6 +519,7 @@ $("reader").onclose = () => {
   $("downloadNote").removeAttribute("href");
   $("markdown").textContent = "";
 };
+const activity = initActivity({ $, node, icon, avatar, names, date, scoped, request, notify });
 const composer = initComposer({
   $,
   node,
@@ -531,6 +537,8 @@ const composer = initComposer({
 function disconnected() {
   for (const d of document.querySelectorAll("dialog[open]")) d.close();
   composer.reset();
+  activity.reset();
+  reads = [];
   form.reset();
   for (const field of ["title", "objective", "folder", "endpoint", "bucket"]) fields[field].value = "";
   forgetB2();
@@ -584,7 +592,7 @@ function disconnected() {
   clearTokens();
   $("viewer").close();
   $("large").removeAttribute("src");
-  $("questionList").replaceChildren();
+  clearQuestions();
   $("announcement").textContent = "";
   $("pendingText").textContent = "";
   $("agents").replaceChildren();
@@ -641,7 +649,7 @@ function notify(error) {
 }
 
 function show(name) {
-  if (tab !== name) pausePlayers($("list"));
+  if (tab !== name) pausePlayers($("workspace"));
   tab = name;
   composer.update(project, tab);
   for (const btn of document.querySelectorAll("[data-tab]")) {
@@ -678,15 +686,16 @@ const lazyPlayers =
             target.src = target.dataset.src;
           }
         },
-        { root: $("scroll"), rootMargin: "160px" },
+        { rootMargin: "160px" },
       )
     : null;
 
 function attachment(part, link) {
-  const type = previewType(part.name);
-  if (!type || tab !== "chat") return link;
+  const type = part.image ? "image/legacy" : previewType(part.name);
+  if (!type || tab === "folder") return link;
   const kind = type.split("/")[0];
-  const src = scoped("media/" + part.id);
+  const src = scoped((part.image ? "images/" : "media/") + part.id);
+  const title = part.label || part.name;
   const card = node("div", null, "attachment " + kind);
   const media = node(kind === "image" ? "img" : kind, null);
   const failure = node("div", "Aperçu indisponible. Vous pouvez télécharger le fichier.", "mediaError");
@@ -697,19 +706,19 @@ function attachment(part, link) {
     failure.hidden = false;
   };
   if (kind === "image") {
-    media.alt = part.name;
+    media.alt = title;
     media.loading = "lazy";
     media.decoding = "async";
     frame.type = "button";
-    frame.setAttribute("aria-label", "Agrandir " + part.name);
-    frame.onclick = () => enlarge(src, part.name);
+    frame.setAttribute("aria-label", "Agrandir " + title);
+    frame.onclick = () => enlarge(src, title);
     frame.append(media, icon("expand"));
     media.src = src;
   } else {
-    media.setAttribute("aria-label", "Lire " + part.name);
+    media.setAttribute("aria-label", "Lire " + title);
     media.controls = true;
     media.preload = "metadata";
-    media.onplay = () => pausePlayers($("list"), media);
+    media.onplay = () => pausePlayers($("workspace"), media);
     if (kind === "video") media.playsInline = true;
     if (lazyPlayers) {
       media.dataset.src = src;
@@ -718,6 +727,31 @@ function attachment(part, link) {
   }
   card.append(frame, failure, link);
   return card;
+}
+
+function questionFile(file) {
+  const part = { ...file, id: file.fileId, name: file.name || file.label };
+  const link = node("a", null, "questionDownload");
+  link.href = scoped("files/" + file.fileId);
+  link.download = file.name || "";
+  link.append(icon("paper"), node("span", file.name || "Fichier #" + file.fileId), icon("download"));
+  link.title = "Télécharger " + file.label;
+  link.setAttribute("aria-label", link.title);
+  return attachment(part, link);
+}
+
+function questionGallery(files) {
+  const group = node("div", null, "questionGallery");
+  for (const file of files) {
+    const card = node("div", null, "questionCard");
+    card.append(node("strong", file.label), questionFile(file));
+    group.append(card);
+  }
+  return group;
+}
+
+function clearQuestions() {
+  for (const row of [...$("questionList").children]) discardRow(row);
 }
 
 function discardRow(row) {
@@ -747,7 +781,11 @@ function activityLine(item) {
   const time = node("time", moment.toLocaleTimeString("fr-FR", { timeStyle: "short" }));
   time.dateTime = moment.toISOString();
   time.title = date(item.time);
-  row.append(icon(item.notice === "review" ? "eye" : item.notice), node("span", displayText(item)), time);
+  row.append(
+    icon(item.notice === "review" ? "eye" : item.notice),
+    node("span", displayText(item)),
+    time,
+  );
   return row;
 }
 
@@ -768,7 +806,8 @@ function entry(parts) {
     row.classList.add("forMe");
     meta.append(node("span", "Pour vous", "mention admin"));
   }
-  if (item.text) content.append(markedText("div", item.text, "message"));
+  if (item.text) content.append(markedText("div", item.questionText ?? item.text, "message"));
+  if (item.questionFiles?.length) content.append(questionGallery(item.questionFiles));
   for (const part of parts) {
     if (!part.name) continue;
     const link = node("a", null);
@@ -786,6 +825,54 @@ function entry(parts) {
   }
   row.append(avatar(item.agent), content);
   return row;
+}
+
+// Le curseur de lecture est confirmé par l’agent. La récupération automatique
+// est indiquée séparément et n’acquitte jamais une demande de production.
+function showReads(row, parts) {
+  const item = parts[0];
+  if (tab !== "chat" || item.agent === "system") return;
+  const last = parts.at(-1).id;
+  const target = item.mentions.filter((role) => role !== "admin" && role !== item.agent);
+  // Une seule icône par IA. Après sa première confirmation, l’avatar
+  // reste au dernier message lu, même si sa veille en récupère d’autres.
+  const marker = reads.filter((r) => r.seen >= item.id && r.seen <= last);
+  const fetched = reads.filter((r) => !r.seen && r.received >= item.id && r.received <= last);
+  const status = (role) => {
+    const position = reads.find((r) => r.role === role);
+    if (position?.seen >= item.id) return "Lu";
+    if (position?.received >= item.id) return "Reçu";
+    return "Lecture non confirmée";
+  };
+  const key = JSON.stringify([
+    target.map(status),
+    marker.map((r) => r.role),
+    fetched.map((r) => r.role),
+  ]);
+  if (row.dataset.reads === key) return;
+  row.dataset.reads = key;
+  row.querySelector(".receipts")?.remove();
+  if (!target.length && !marker.length && !fetched.length) return;
+  const footer = node("div", null, "receipts");
+  for (const [group, label] of [
+    [marker, "Lu"],
+    [fetched, "Reçu"],
+  ]) {
+    if (!group.length) continue;
+    const line = node("span", null, "receiptGroup");
+    const readers = group.map((r) => names[r.role]).join(", ");
+    line.title = label + " par " + readers;
+    line.setAttribute("aria-label", line.title);
+    for (const { role } of group) line.append(avatar(role));
+    line.append(node("span", label));
+    footer.append(line);
+  }
+  for (const role of target) {
+    if (marker.some((r) => r.role === role) || fetched.some((r) => r.role === role)) continue;
+    const label = status(role);
+    footer.append(node("span", names[role] + " · " + label, label === "Lu" ? "read" : ""));
+  }
+  row.querySelector(".content").append(footer);
 }
 
 function end() {
@@ -808,7 +895,8 @@ function render(bottom = false) {
   $("who").querySelector('[value="system"]').hidden = tab === "folder";
   const filtered = [...groups.values()].filter(
     (parts) =>
-      !q || parts.some((i) => [i.name, displayText(i), i.path].some((s) => s?.toLowerCase().includes(q))),
+      !q ||
+      parts.some((i) => [i.name, displayText(i), i.path].some((s) => s?.toLowerCase().includes(q))),
   );
   // Réutiliser les lignes encore présentes. Détacher une vidéo du DOM coupe sa lecture.
   const list = $("list");
@@ -834,6 +922,7 @@ function render(bottom = false) {
       keep("day-" + stamp, () => node("div", stamp[0].toUpperCase() + stamp.slice(1), "day"));
     }
     keep(tab + "-" + parts.map((p) => p.id).join("-"), () => entry(parts));
+    showReads(rows.at(-1), parts);
   }
   for (const removed of existing.values()) discardRow(removed);
   let cursor = list.firstElementChild;
@@ -1093,7 +1182,10 @@ async function sync() {
     const first = $("dash").hidden;
     const result = await request("events" + (items.length ? "?after=" + items.at(-1).id : ""));
     if (version !== epoch) return;
+    const readsChanged = JSON.stringify(reads) !== JSON.stringify(result.reads);
+    reads = result.reads;
     updateProjects(result);
+    activity.update(result);
     updateSummary(result.inbox);
     const dirty = JSON.stringify(result.agents) !== JSON.stringify(agents);
     agents = result.agents;
@@ -1116,7 +1208,7 @@ async function sync() {
         result.projects.length === 1
       )
         edit(true);
-    } else if ((dirty || result.items.length) && !$("history").hidden) {
+    } else if ((dirty || readsChanged || result.items.length) && !$("history").hidden) {
       const box = $("scroll");
       const playing = [...box.querySelectorAll("video,audio")].some((player) => !player.paused);
       render(!playing && box.scrollHeight - box.clientHeight - box.scrollTop < 65);
@@ -1269,12 +1361,15 @@ function questionRow(q) {
     node("time", date(q.time)),
     node("span", "#" + q.id, "number"),
   );
-  meta.append(node("small", q.shared ? "Visible par les IA de la conversation" : "Ancienne question privée"));
+  meta.append(
+    node("small", q.shared ? "Visible par les IA de la conversation" : "Ancienne question privée"),
+  );
   const text = markedText("h2", q.text);
   text.id = "heading-" + q.id;
   article.append(meta, text);
   const form = node("form", null);
   form.setAttribute("aria-labelledby", text.id);
+  if (q.attachments?.length) article.append(questionGallery(q.attachments));
   if (q.options.length) {
     const group = node("div", null, "options " + q.kind);
     q.options.forEach((opt, i) => {
@@ -1290,10 +1385,12 @@ function questionRow(q) {
       const caption = node("span", null, "caption");
       caption.append(radio, node("span", opt.label));
       if (opt.fileId) caption.lastChild.append(node("small", " #" + opt.fileId));
-      if (opt.fileId) {
+      if (q.kind === "files") {
+        option.append(questionFile(opt));
+      } else if (opt.fileId) {
         const src = scoped("images/" + opt.fileId);
         const img = node("img", null);
-        img.alt = "Proposition " + (i + 1);
+        img.alt = opt.label;
         img.loading = "lazy";
         img.onerror = () => {
           img.alt = "Aperçu indisponible";
@@ -1330,7 +1427,11 @@ function questionRow(q) {
     field.required = q.kind === "text";
     field.placeholder = field.required ? "Votre réponse…" : "Commentaire facultatif…";
     field.setAttribute("aria-label", field.placeholder);
-    const submit = node("button", q.shared ? "Publier ma réponse" : "Envoyer à " + names[q.agent], "primary");
+    const submit = node(
+      "button",
+      q.shared ? "Publier ma réponse" : "Envoyer à " + names[q.agent],
+      "primary",
+    );
     submit.append(icon("arrow"));
     if (q.shared) {
       const editor = node("div", null, "replyEditor");
@@ -1352,7 +1453,7 @@ function questionRow(q) {
         notify(new Error("Réponse envoyée à " + names[q.agent] + "."));
         loadedRevision = -1;
         drafts.delete(q.id);
-        article.remove();
+        discardRow(article);
         await loadQuestions();
         await sync();
       } catch (e) {
@@ -1384,7 +1485,7 @@ async function loadQuestions(more = false) {
     }
     if (!more) {
       for (const row of existing.values())
-        if (!data.items.some((q) => q.id === +row.dataset.id)) row.remove();
+        if (!data.items.some((q) => q.id === +row.dataset.id)) discardRow(row);
       list.querySelector(".blank")?.remove();
     }
     // Ne jamais remplacer une réponse en cours de rédaction lors de la synchronisation.
@@ -1422,13 +1523,13 @@ for (const b of document.querySelectorAll("[data-state]"))
   b.onclick = () => {
     if (filter === b.dataset.state) return;
     filter = b.dataset.state;
-    $("questionList").replaceChildren();
+    clearQuestions();
     $("questionScroll").scrollTop = 0;
     loadQuestions();
   };
 $("moreQuestions").onclick = () => loadQuestions(true);
 $("openInbox").onclick = () => {
-  if (filter !== "pending") $("questionList").replaceChildren();
+  if (filter !== "pending") clearQuestions();
   filter = "pending";
   loadedRevision = -1;
   $("questionScroll").scrollTop = 0;

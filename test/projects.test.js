@@ -1,6 +1,7 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
 import { DatabaseSync } from "node:sqlite";
+import { Jobs } from "../src/jobs.js";
 import { Projects, migrate, idle } from "../src/projects.js";
 import { relativePath, connectB2, remote } from "../src/storage.js";
 
@@ -61,14 +62,14 @@ test("Les repères de session ne bloquent pas le travail et les lectures ne masq
   for (let i = 1; i < 76; i++) projects.countCall(2);
   assert.equal(projects.info(2).session, undefined);
   assert.equal(projects.info(3, true).session, null);
-  assert.deepEqual(projects.info(2, true).session, { calls: 76, minutes: 0, prolonged: true });
+  assert.deepEqual(projects.info(2, true).session, { started: 1700000000000, calls: 76, minutes: 0, prolonged: true });
   assert.equal(projects.get(2).state, "running");
   await projects.activity(2, true);
   for (let i = 0; i < 12; i++) {
     t.mock.timers.tick(300000);
     await projects.activity(2);
   }
-  assert.deepEqual(projects.info(2, true).session, { calls: 1, minutes: 60, prolonged: true });
+  assert.deepEqual(projects.info(2, true).session, { started: 1700000000000, calls: 1, minutes: 60, prolonged: true });
   assert.equal(projects.get(2).alert, null);
   t.mock.timers.tick(idle + 1);
   projects.countCall(2);
@@ -77,6 +78,7 @@ test("Les repères de session ne bloquent pas le travail et les lectures ne masq
   await projects.activity(2, true);
   assert.equal(projects.get(2).alert, null);
   assert.equal(projects.info(2, true).session.prolonged, false);
+  assert.equal(projects.info(2, true).session.started, Date.now());
   await projects.transition(2, "paused", true);
   assert.equal(projects.info(2, true).session, null);
 });
@@ -391,4 +393,27 @@ test("Une veille peut être arrêtée et le projet terminé même si le fil est 
   assert.equal(projects.get(2).state, "done");
   assert.ok(projects.info(2).watchStopped);
   assert.equal(db.prepare("SELECT bytes FROM usage").get().bytes, 268435456);
+});
+
+test("Le panneau des générations sépare les projets et pagine uniquement les demandes closes", (t) => {
+  const { db, storage } = setup(t);
+  const jobs = new Jobs(storage.sql, 2);
+  for (let id = 100; id <= 114; id++) {
+    const project = id === 114 ? 3 : 2;
+    const state = id === 112 ? "queued" : id === 113 ? "running" : id === 105 ? "failed" : "done";
+    db.prepare("INSERT INTO events(id,project,agent,time,text) VALUES(?,?,'A',123,'Test')").run(id, project);
+    db.prepare("INSERT INTO jobs(id,project,ref,kind,state,updated) VALUES(?,?,?,'image',?,?)")
+      .run(id, project, "test" + id, state, id);
+  }
+  assert.equal(jobs.active().length, 2);
+  assert.deepEqual({ ...jobs.totals() }, { done: 11, other: 1 });
+  db.prepare("UPDATE jobs SET updated=200 WHERE id=100").run();
+  const first = jobs.history();
+  assert.equal(first.items.length, 10);
+  assert.equal(first.more, true);
+  assert.equal(first.items[0].id, 100);
+  assert.ok(first.items.some(job => job.state === "failed"));
+  const last = jobs.history(first.items.at(-1).id);
+  assert.deepEqual(last.items.map(job => job.id), [102, 101]);
+  assert.equal(last.more, false);
 });

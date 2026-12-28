@@ -62,6 +62,13 @@ test("Le client transmet les crédits de Muse et adresse une commande audio à M
   };
   assert.deepEqual((await run("final", "Prêt")).body, { text: "Prêt", final: true });
   assert.deepEqual((await run("dire", "@muse Bonjour")).body, { text: "@muse Bonjour" });
+  const files = [{ fileId: 12, label: "Avec titre" }, { fileId: 13, label: "Sans titre" }];
+  assert.deepEqual((await run("variantes", "Quel visuel ?", "12", "Avec titre", "13", "Sans titre")).body,
+    { text: "Quel visuel ?", files });
+  assert.deepEqual((await run("joindre", "Un avis ?", "12", "Avec titre")).body,
+    { text: "Un avis ?", attachments: files.slice(0, 1) });
+  await assert.rejects(run("variantes", "Quel visuel ?", "12", "Seul"), /identifiant/);
+  assert.deepEqual(await run("vu", "12"), { url: "/api/seen", body: { event: 12 } });
   assert.equal((await run("credits")).url, "/api/flow-credits");
   assert.deepEqual((await run("credits", "start", "0")).body, { reason: "start", remaining: 0, job: null });
   assert.deepEqual((await run("credits", "generation", "indisponible", "42")).body,

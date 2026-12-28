@@ -140,13 +140,14 @@
           </div>
           <div id="alertLine" role="status" hidden><button id="alertAction"></button></div>
           <button id="watchBanner" hidden aria-label="Suivre le travail des agents">
-            <span class="lane"><i></i><strong>Cerveau</strong><span id="brainSummary"></span></span>
+            <span class="lane"><i></i><strong>Cerveau</strong><time id="brainTimer" hidden></time><span id="brainSummary"></span></span>
             <span class="lane"><i></i><strong>Muse</strong><span id="museSummary"></span></span>
             <span class="lane" id="twinLane" hidden><i></i><strong>Twin</strong><span id="twinSummary"></span></span>
             <svg><use href="#arrow" /></svg>
           </button>
           <div class="heading">
             <h1 id="title">Conversation</h1>
+            <button id="openGenerations" aria-haspopup="dialog">Générations</button>
             <span id="live" role="status">Synchronisation</span>
           </div>
           <section id="history">
@@ -289,6 +290,9 @@ node ia.js statut
 node ia.js demander "Quelle date retenir ?"
 node ia.js choix "Quelle version ?" Courte Longue
 node ia.js comparer "Quelle couverture ?" 12 13
+node ia.js variantes "Quelle version ?" 12 "Avec le titre" 13 "Sans titre, avec logo"
+node ia.js joindre "Quel passage retravailler ?" 57 "Montage de travail"
+node ia.js vu 42
 node ia.js questions
 node ia.js reponse 7
 node ia.js attendre 7
@@ -349,6 +353,13 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
             <div class="signal" aria-hidden="true"></div>
             <div id="agents"></div>
           </div>
+          <section id="generationSlot">
+            <div id="generationPanel">
+              <h2>Générations</h2>
+              <div id="generations"></div>
+              <button id="moreGenerations" hidden>Générations précédentes</button>
+            </div>
+          </section>
           <section id="tracking">
             <h2 id="modeTitle"></h2>
             <p id="progress"></p>
@@ -374,6 +385,9 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
         </aside>
       </div>
     </div>
+    <dialog id="generationDialog" aria-label="Générations">
+      <button data-close="generationDialog" aria-label="Fermer"><svg><use href="#cancel" /></svg></button>
+    </dialog>
     <dialog id="editor" class="sheet" aria-labelledby="editorTitle">
       <form id="brief">
         <div class="promptHeading">

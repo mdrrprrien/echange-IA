@@ -970,6 +970,147 @@ test("Historique du projet, contrôles de veille et pagination des avis système
   assert.equal(imitation.notice, undefined);
 });
 
+async function newSalon(folder) {
+  const cookie = await login();
+  const data = { title: folder, folder, objective: "Préparer une affiche", mode: "auto" };
+  const { id } = await (
+    await status(call("/admin/projects", { method: "POST", cookie, data }), 201)
+  ).json();
+  const admin = (path, data, method = "POST") =>
+    call("/admin/" + path + "?project=" + id, { cookie, method, data });
+  const key = async (role) => (await (await status(admin("tokens/" + role), 201)).json()).token;
+  const post = async (token, path, data, code = 201) =>
+    (await status(call("/api/" + path, { method: "POST", token, data }), code)).json();
+  const read = async (token, path) => (await status(call("/api/" + path, { token }), 200)).json();
+  const dash = async () => (await status(admin("events", undefined, "GET"), 200)).json();
+  const upload = async (token, name, body) =>
+    (
+      await (
+        await status(
+          call("/api/files", { method: "POST", token, headers: { "X-File-Name": name }, body }),
+          201,
+        )
+      ).json()
+    ).id;
+  return { admin, key, post, read, dash, upload };
+}
+
+test("Questions avec fichiers titrés du projet, pièces jointes et sélection vérifiée", async () => {
+  const { admin, key, post, read, dash, upload } = await newSalon("variantes");
+  const a = await key("A"),
+    b = await key("B");
+  await status(admin("status", { mode: "online" }), 200);
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const first = await upload(a, "original.png", png),
+    second = await upload(b, "autre.png", png);
+  const note = await upload(a, "texte.txt", "Contenu de la fiche");
+  const files = [
+    { fileId: first, label: "Avec le titre" },
+    { fileId: second, label: "Sans le titre", name: "faux.txt", path: "interdit" },
+  ];
+  const attachments = [{ fileId: note, label: "Note de @twin" }];
+  const text = "Quelle affiche ?";
+  const q = await post(b, "questions", { text, files, attachments });
+  assert.equal(q.options[1].name, "autre.png");
+  assert.equal(q.options[1].path, undefined);
+  assert.equal(q.attachments[0].label, "Note de @twin");
+  assert.deepEqual(q.mentions, ["admin"]);
+  const card = (await dash()).items.find((i) => i.question === q.id);
+  assert.deepEqual(
+    card.questionFiles.map((f) => f.fileId),
+    [note, first, second],
+  );
+  await status(
+    admin("questions/" + q.id + "/answer", {
+      selected: 2,
+      text: "Très bien",
+      fileId: first,
+      label: "Faux",
+    }),
+    200,
+  );
+  assert.deepEqual((await read(a, "questions/" + q.id)).answer, {
+    selected: 2,
+    text: "Très bien",
+    fileId: second,
+    label: "Sans le titre",
+  });
+  assert.equal((await post(a, "questions", { text, images: files })).options[0].label, files[0].label);
+  assert.equal(
+    (await post(a, "questions", { text, choices: ["Oui", "Non"], attachments })).kind,
+    "choice",
+  );
+  assert.equal(
+    (await post(a, "questions", { text, attachments: [note] })).attachments[0].label,
+    "texte.txt",
+  );
+  for (const fields of [
+    { files: [first, first] },
+    { attachments: [{ fileId: first, label: "a".repeat(141) }] },
+    { files, choices: ["A", "B"] },
+    { attachments: Array(6).fill(first) },
+  ])
+    await post(a, "questions", { text, ...fields }, 400);
+  const other = await newSalon("autre-affiche");
+  const another = await other.key("A");
+  await other.post(another, "questions", { text, files }, 404);
+  await other.post(another, "questions", { text, attachments }, 404);
+});
+
+test("Lecture par destinataire, indépendante de la réception et de la session de Cerveau", async () => {
+  const { admin, key, post, read, dash } = await newSalon("lectures");
+  const a = await key("A"),
+    b = await key("B"),
+    c = await key("C");
+  const send = async (text) =>
+    (await (await status(admin("messages", { text }), 201)).json()).items[0].id;
+  await post(a, "state", { state: "running" }, 200);
+  const started = (await dash()).project.session.started;
+  const first = await send("@cerveau @muse @twin Salut");
+  await post(a, "seen", { event: first }, 400);
+  await read(a, "context");
+  await read(b, "watch");
+  await read(c, "watch");
+  const delivered = (await dash()).reads;
+  assert.deepEqual(
+    delivered.map((r) => r.received),
+    [first, first, first],
+  );
+  assert.deepEqual(
+    delivered.map((r) => r.seen),
+    [0, 0, 0],
+  );
+  for (const agent of [a, b]) await post(agent, "seen", { event: first }, 200);
+  assert.deepEqual(
+    (await dash()).reads.map((r) => r.seen),
+    [first, first, 0],
+  );
+  const next = await send("@cerveau Deuxième message");
+  await read(a, "events");
+  await post(a, "seen", { event: next }, 200);
+  await read(a, "events?before=" + next);
+  await post(a, "seen", { event: first }, 200);
+  const own = await post(a, "messages", { text: "Reçu" });
+  await post(a, "seen", { event: own.id }, 403);
+  const snapshot = await dash();
+  assert.deepEqual(snapshot.reads[0], { role: "A", seen: next, received: next });
+  assert.equal(snapshot.project.session.started, started);
+  assert.ok(snapshot.serverTime >= started);
+  await post(a, "state", { state: "running" }, 200);
+  assert.ok((await dash()).project.session.started > started);
+  await post(a, "state", { state: "paused" }, 200);
+  assert.equal((await dash()).project.session, null);
+  const other = await newSalon("autres-lectures");
+  await other.post(await other.key("A"), "seen", { event: first }, 400);
+  assert.deepEqual(
+    (await other.dash()).reads.map((r) => r.received),
+    [0, 0, 0],
+  );
+});
+
 test("Aperçus privés du fil, lecture partielle et téléchargement séparé", async () => {
   const cookie = await login();
   const token = await issue(cookie, "A");
@@ -1192,6 +1333,13 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
   assert.equal(audio.path,undefined);
   assert.match(saved.name, /^archives\/twin\/[0-9a-f-]+\/prise.wav$/);
   assert.equal((await feed(twin)).at(-1).path,undefined);
+  const compareMedia = await status(call("/api/questions", {
+    token: b, method: "POST",
+    data: { text: "Le montage et le son vont-ils ensemble ?", attachments: [delivered.id, audio.id] },
+  }), 201);
+  const sharedMedia = (await compareMedia.json()).attachments;
+  assert.deepEqual(sharedMedia.map(f => f.fileId), [delivered.id, audio.id]);
+  assert.doesNotMatch(JSON.stringify(sharedMedia), /archives\/|archive-test|temporary/);
 
   // Le bucket déjà utilisé par Cerveau devient partagé avec un deuxième projet.
   extra = [];

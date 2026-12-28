@@ -2141,3 +2141,186 @@ dialog .actions {
     padding-left: 6px;
   }
 }
+
+/* Fichiers joints et variantes à choisir */
+.questionGallery,
+.options.files {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(min(100%, 240px), 1fr));
+  gap: 12px;
+  margin: 14px 0;
+}
+.questionCard,
+.files .option {
+  display: flex;
+  flex-direction: column;
+  border-radius: 12px;
+  overflow: hidden;
+  border: 1px solid #d5d6d1;
+  background: white;
+}
+.questionCard strong {
+  padding: 11px 12px;
+  font-size: 14px;
+  overflow-wrap: anywhere;
+}
+.questionCard .attachment,
+.files .option .attachment {
+  border: 0;
+  border-radius: 0;
+  width: 100%;
+  margin: auto 0 0;
+}
+.files .option label {
+  border-width: 1px 0 0;
+  border-radius: 0;
+  flex: none;
+  margin-top: auto;
+}
+.files .option:has(:checked) {
+  border-color: var(--b);
+  box-shadow: 0 0 0 1px var(--b);
+}
+.questionGallery a.questionDownload,
+.option a.questionDownload {
+  display: flex;
+  gap: 8px;
+  align-items: center;
+  font-size: 13px;
+  padding: 11px;
+  width: 100%;
+  margin: 0;
+  border: 0;
+  border-radius: 0;
+}
+.questionDownload span {
+  flex: 1;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+  overflow: hidden;
+}
+.questionDownload:hover {
+  background: var(--paper);
+}
+
+/* Dernier message reçu et dernier accusé de lecture */
+.receipts,
+.receiptGroup {
+  display: flex;
+  align-items: center;
+  gap: 5px;
+}
+.receipts {
+  flex-wrap: wrap;
+  column-gap: 13px;
+  margin-top: 9px;
+  color: var(--dim);
+  font-size: 12px;
+}
+.receipts .avatar,
+.generation .avatar {
+  width: 21px;
+  height: 21px;
+  font-size: 12px;
+}
+.receipts .avatar + .avatar {
+  margin-left: -6px;
+  box-shadow: 0 0 0 2px var(--paper);
+}
+.receipts .read { color: var(--green); }
+#brainTimer {
+  grid-column: 2;
+  color: #934425;
+  font-weight: 600;
+  letter-spacing: 0.02em;
+}
+.lane:has(#brainTimer:not([hidden])) { grid-template-columns: 9px minmax(0,1fr) auto; }
+.lane #brainSummary { grid-column: 2/-1; }
+@media (min-width: 1000px) and (min-height: 741px) {
+  #brainTimer { grid-row: 1; grid-column: 3; }
+}
+@media (max-width: 999px), (max-height: 740px) {
+  #brainTimer, .lane #brainSummary { grid-column: 1/-1; }
+  .lane:has(#brainTimer:not([hidden])) { grid-template-columns: 9px minmax(0,1fr); }
+}
+
+/* Suivi des générations */
+#openGenerations { display: none; }
+#generationSlot { padding: 18px 0; }
+#generationPanel h2 { font-size: 18px; margin: 0 0 8px; }
+.generationGroup {
+  padding: 4px 0;
+  border-top: 1px solid var(--faint);
+}
+.generationGroup summary {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 14px;
+  cursor: pointer;
+  padding: 6px 0;
+  font-weight: 600;
+  list-style: none;
+}
+.generationGroup summary::-webkit-details-marker { display:none; }
+.generationGroup summary svg,
+.generationWrap a svg { width: 15px; height: 15px; }
+.generationGroup[open] > summary svg,
+.generation[open] summary svg { transform: rotate(180deg); }
+.generationGroup summary b {
+  font-size: 12px;
+  margin-left: auto;
+  padding: 2px 7px;
+  border-radius: 6px;
+  background: #eaece8;
+}
+.generationGroup[data-state="running"] b { background: #e6eaff; color: #3043a5; }
+.generationGroup[data-state="done"] b { background: #d3eee2; color: #075139; }
+.generationGroup > small { display: block; padding: 0 0 6px; }
+.generationWrap {
+  margin: 3px 0 7px;
+  padding: 4px 10px 8px;
+  background: white;
+  border: 1px solid var(--faint);
+  border-radius: 10px;
+}
+.generation summary span:nth-child(2) { flex: 1; min-width: 0; }
+.generation summary strong,
+.generation summary small {
+  display: block;
+  overflow: hidden;
+  white-space: nowrap;
+  text-overflow: ellipsis;
+}
+.generation p, .stageText {
+  margin: 3px 0;
+  font-size: 13px;
+  overflow-wrap: anywhere;
+  white-space: pre-wrap;
+}
+.generationWrap progress { width: 100%; display: block; height: 6px; accent-color: var(--b); }
+.generationWrap a, #moreGenerations {
+  display: inline-flex;
+  align-items: center;
+  gap: 5px;
+  font-weight: 600;
+  font-size: 13px;
+  color: var(--green);
+}
+#generationDialog { width: min(440px, 93%); padding: 22px 18px; max-height: 88dvh; }
+#generationDialog > button { position: absolute; right: 12px; top: 12px; }
+@media (max-width:820px) {
+  #openGenerations {
+    display: inline-flex;
+    font-size: 13px;
+    background: white;
+    padding: 7px;
+    border: 1px solid var(--faint);
+    margin-left: auto;
+  }
+}
+@media (max-width:520px) {
+  .heading { gap: 6px; }
+  #live { font-size: 0; gap: 0; }
+  #title { font-size: clamp(20px, 6vw, 29px); }
+}

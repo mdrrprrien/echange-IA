@@ -82,6 +82,31 @@ export class Jobs {
       )
       .toArray();
   }
+  // Les demandes actives restent toutes disponibles dans list(). Les
+  // productions closes ont leur propre pagination, sans limite d’historique.
+  totals() {
+    return this.sql
+      .exec(
+        `SELECT count(*) FILTER(WHERE state='done') AS done,
+              count(*) FILTER(WHERE state IN ('failed','cancelled')) AS other
+       FROM jobs WHERE project=?`,
+        this.project,
+      )
+      .one();
+  }
+  history(before) {
+    const cursor = before == null ? null : this.get(before);
+    const items = this.sql
+      .exec(
+        this.query +
+          " AND j.state NOT IN ('queued','running') AND (j.updated,j.id)<(?,?) ORDER BY j.updated DESC,j.id DESC LIMIT 11",
+        this.project,
+        cursor?.updated ?? Number.MAX_SAFE_INTEGER,
+        cursor?.id ?? Number.MAX_SAFE_INTEGER,
+      )
+      .toArray();
+    return { items: items.slice(0, 10), more: items.length > 10 };
+  }
   get(id) {
     const [job] = this.sql.exec(this.query + " AND j.id=?", this.project, id);
     if (!job) reject(404, "Demande introuvable.");

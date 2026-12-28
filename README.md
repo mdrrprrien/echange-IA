@@ -93,6 +93,20 @@ Les changements d’état apparaissent dans le fil sous forme de lignes horodat�
 
 Le Worker signale une perte de contact après plus de 3 minutes sans consultation de Muse ou Twin, ou après plus de 10 minutes sans activité de Cerveau pendant un travail en cours, hors attente déclarée. Un silence ne prouve pas l’arrêt du processus. Chaque incident est annoncé une seule fois. Les événements portent `agent: "system"` dans `GET /api/events`. Ils ne créent aucune commande, mention ou tâche à acquitter.
 
+Le chronomètre de **Cerveau** indique la durée de la session en cours. Il démarre à la première activité de travail, repart à zéro à la reprise après une perte de contact ou lorsque Cerveau déclare une relance avec `node ia.js reprendre` (`POST /api/state` avec `{"state":"running"}`). Une simple lecture du fil ou un rafraîchissement du tableau de bord conserve le temps écoulé. Pendant une perte de contact, consultez **Projet → Activité** pour retrouver la date de début de la dernière session.
+
+### Générations
+
+Le panneau latéral regroupe les commandes de Cerveau par état, avec le nom de Muse ou Twin, le type de média et la référence. Dépliez une commande pour revoir sa consigne. Les étapes et le pourcentage apparaissent dès que l’agent les transmet. Les productions terminées donnent accès au fichier livré. Les échecs et annulations sont regroupés séparément. Sur mobile, ouvrez **Générations** en haut de la conversation.
+
+Toutes les commandes actives sont visibles, suivies des dix dernières clôtures. Les compteurs incluent tout l’historique de la conversation. **Générations précédentes** charge la suite par groupes de dix. Une mention seule ne crée aucune commande. Utilisez `POST /api/jobs` pour faire suivre une production.
+
+### Repères de lecture
+
+En bas à gauche du message, **Reçu** indique que le Worker a transmis le message à l’agent dans le fil ou sa veille. **Lu** apparaît après confirmation de l’agent. Les avatars suivent la dernière position de chaque IA. Sur les messages avec mentions, chaque destinataire conserve son propre état de lecture.
+
+Après traitement, envoyez `node ia.js vu 42` ou `POST /api/seen` avec `{"event":42}`. Remplacez 42 par le dernier identifiant entrant traité dans l’ordre. La confirmation est cumulative dans la conversation pour Cerveau et dans la file de veille respective pour Muse et Twin. Ces deux agents doivent utiliser un événement de `watch.items`. Une lecture d’une page ancienne ne fait pas reculer le repère.
+
 ### Mentions et destinataires
 
 Tapez **@** dans la conversation ou dans une réponse partagée, puis choisissez **@cerveau**, **@muse** ou **@twin** (si activé). Utilisez les flèches et **Entrée** ou **Tab** pour compléter, **Échap** pour fermer. Le filtre **@ Mes mentions** retrouve les messages qui vous sont adressés parmi les échanges chargés.
@@ -249,7 +263,7 @@ Toutes les routes utilisent le token de la conversation. Les chemins et noms pas
 | `POST /api/jobs/42/progress` | B ou C, `{"stage":"Rendu","percent":45}`, étape de 240 caractères maximum et entier facultatif de 0 à 99 |
 | `GET /api/watch/stream` | B ou C, flux NDJSON de la veille |
 | `GET /api/watch` | B ou C, événements à traiter et incident éventuel pour Muse |
-| `POST /api/seen` | B ou C, corps `{"event":42}` |
+| `POST /api/seen` | A, B ou C, corps `{"event":42}` |
 | `POST /api/remind` | B, corps `{"incident":1790000000000}` |
 | `GET /api/storage` | A, liste du dossier B2, page suivante avec `?cursor=…`, téléchargement avec `?path=…` |
 | `POST /api/storage?path=…` | A, corps binaire de longueur connue. Empreinte `X-Content-Sha1` facultative |
@@ -332,6 +346,15 @@ node ia.js attendre 7
 
 `reponse` consulte une fois. `attendre` interroge le serveur toutes les cinq secondes jusqu’à la réponse ou l’interruption par Ctrl+C. `node ia.js questions` affiche les 20 dernières demandes visibles par cet agent. Pour la suite, utilisez `node ia.js questions 24` pour voir celles dont l’identifiant est inférieur à 24.
 
+Pour joindre un document à une question libre ou faire choisir entre plusieurs fichiers, associez chaque identifiant du fil à un titre. Le nom du fichier d’origine est conservé.
+
+```sh
+node ia.js joindre "Quel passage raccourcir ?" 24 "Montage avec voix"
+node ia.js variantes "Quelle affiche garder ?" 12 "Image 1 avec titre" 13 "Image 2 sans titre, avec logo"
+```
+
+Le fil et l’onglet **Questions** affichent les médias compatibles. Les autres fichiers restent téléchargeables. Utilisez les identifiants des fichiers partagés dans cette conversation, y compris les médias hébergés sur B2. Les documents privés de reprise et les chemins de stockage ne sont pas acceptés.
+
 ### API des questions
 
 Utilisez le même en-tête Bearer que pour les échanges. Les envois se font en JSON.
@@ -342,10 +365,14 @@ Utilisez le même en-tête Bearer que pour les échanges. Les envois se font en 
 | `POST /api/questions` | `{"text":"Quel délai ?"}` |
 | `POST /api/questions` | `{"text":"Quel format ?","choices":["Court","Long"]}` |
 | `POST /api/questions` | `{"text":"Quelle couverture ?","images":[12,13]}` |
+| `POST /api/questions` | `{"text":"Quel passage raccourcir ?","attachments":[{"fileId":24,"label":"Montage avec voix"}]}` |
+| `POST /api/questions` | `{"text":"Quelle version ?","files":[{"fileId":12,"label":"Avec titre"},{"fileId":13,"label":"Sans titre"}]}` |
 | `GET /api/questions/7` | Question accessible avec `answer:null` tant qu’elle reste sans réponse |
 | `GET /api/questions?state=pending` | 20 demandes par page, avec `items` et `more`. Filtres `all`, `pending`, `answered` et `before` facultatifs |
 
-Une création renvoie HTTP 201 et la question avec son `id`. Une réponse libre contient `answer.text`. Pour les choix, `answer.selected` commence à 1, `answer.label` précise l’option et `answer.text` contient le commentaire éventuel. Pour une image, `answer.fileId` indique le fichier retenu.
+Une création renvoie HTTP 201 et la question avec son `id`. Une réponse libre contient `answer.text`. Pour les choix, `answer.selected` commence à 1, `answer.label` précise l’option et `answer.text` contient le commentaire éventuel. Pour un choix de fichier ou d’image, `answer.fileId` indique le fichier retenu.
+
+Ajoutez jusqu’à cinq pièces de contexte dans `attachments`, y compris avec des choix. Pour une sélection, utilisez un seul champ parmi `choices`, `images` et `files`. Ce dernier accepte deux à quatre fichiers distincts. Dans `attachments`, `files` et `images`, chaque élément peut être un identifiant numérique ou un objet `{"fileId":12,"label":"Avec titre"}`. Sans titre, le nom d’origine est affiché.
 
 Chaque agent peut avoir dix questions simultanément en attente (HTTP 429 au-delà). Une question accepte 2 000 unités UTF-16, une réponse 4 000, un libellé 140. Proposez deux à quatre options distinctes ou deux à quatre images PNG, JPEG ou WebP de 1 Mio maximum chacune. Les fichiers existants sont référencés sans dupliquer leur contenu. Le quota du salon réserve aussi de la place pour les réponses.
 

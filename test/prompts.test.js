@@ -18,6 +18,8 @@ for (const agent of ["A","B","C"]) {
     assert.doesNotMatch(plain, /ia_[0-9a-f]{64}/);
     for (const prompt of [plain, full]) {
       assert.doesNotMatch(prompt, /Node\.js|ia\.js|ECHANGE_TOKEN|ECHANGE_URL|secret-test|path-test|token-test|hash-test|ADMIN_PASSWORD|SECRET_/);
+      for (const word of ["POST /api/seen", "attachments", "fileId", "label"])
+        assert.ok(prompt.includes(word), word);
       assert.match(prompt, /Conversation n°5/);
       assert.match(prompt, /Validation finale/);
       assert.match(prompt, /Livrer deux vidéos/);

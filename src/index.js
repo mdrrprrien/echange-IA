@@ -3,6 +3,7 @@ import page from "./ui/index.html?raw";
 import style from "./ui/style.css?raw";
 import mentions from "./ui/mentions.js?raw";
 import formats from "./ui/formats.js?raw";
+import activity from "./ui/activity.js?raw";
 import app from "./ui/app.js?raw";
 import compose from "./ui/compose.js?raw";
 import promptModule from "./ui/prompt.js?raw";
@@ -17,6 +18,7 @@ const assets = new Map([
   ["/", [page, "text/html"]],
   ["/mentions.js", [mentions, "text/javascript"]],
   ["/formats.js", [formats, "text/javascript"]],
+  ["/activity.js", [activity, "text/javascript"]],
   ["/app.js", [app, "text/javascript"]],
   ["/compose.js", [compose, "text/javascript"]],
   ["/prompt.js", [promptModule, "text/javascript"]],

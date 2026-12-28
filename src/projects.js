@@ -98,6 +98,10 @@ export function migrate(storage) {
    project INTEGER NOT NULL, role TEXT NOT NULL, deadline INTEGER, PRIMARY KEY(project,role)
  );
  CREATE INDEX IF NOT EXISTS next_watch ON watch_deadlines(deadline);
+ CREATE TABLE IF NOT EXISTS read_positions (
+   project INTEGER NOT NULL, role TEXT NOT NULL, received INTEGER NOT NULL DEFAULT 0,
+   confirmed INTEGER NOT NULL DEFAULT 0, PRIMARY KEY(project,role)
+ );
  CREATE TABLE IF NOT EXISTS brain_sessions(project INTEGER PRIMARY KEY, started INTEGER NOT NULL, calls INTEGER NOT NULL);
  INSERT OR IGNORE INTO brain_sessions SELECT id,last,0 FROM projects WHERE state='running' AND last IS NOT NULL;
  `);
@@ -242,13 +246,41 @@ export class Projects {
       notes: admin ? this.notes(id) : undefined,
     };
   }
+  // La récupération du fil et sa lecture explicite restent distinctes.
+  // Une page ancienne, une ligne système ou son propre envoi ne déplacent pas le repère.
+  delivered(id, role, items) {
+    const last = items.findLast((e) => e.agent !== role && e.agent !== "system");
+    if (!last) return;
+    this.sql.exec(
+      `INSERT INTO read_positions(project,role,received) VALUES(?,?,?)
+       ON CONFLICT(project,role) DO UPDATE SET received=excluded.received
+       WHERE excluded.received>received`,
+      id,
+      role,
+      last.id,
+    );
+  }
+  reads(id) {
+    const p = this.get(id);
+    const rows = this.sql.exec("SELECT * FROM read_positions WHERE project=?", id).toArray();
+    return ["A", "B", "C"].map((role) => {
+      const entry = rows.find((row) => row.role === role);
+      const seen = role === "B" ? p.seen : role === "C" ? p.twinSeen : (entry?.confirmed ?? 0);
+      return { role, seen, received: Math.max(seen, entry?.received ?? 0) };
+    });
+  }
   // Indicateurs pour l'administrateur uniquement. Les lectures ne repoussent jamais l'alarme.
   session(id, state) {
     if (state !== "running") return null;
     const [row] = this.sql.exec("SELECT started,calls FROM brain_sessions WHERE project=?", id);
     if (!row) return null;
     const minutes = Math.floor((Date.now() - row.started) / 60000);
-    return { minutes, calls: row.calls, prolonged: minutes >= 60 || row.calls >= 75 };
+    return {
+      started: row.started,
+      minutes,
+      calls: row.calls,
+      prolonged: minutes >= 60 || row.calls >= 75,
+    };
   }
   countCall(id) {
     this.sql.exec("UPDATE brain_sessions SET calls=calls+1 WHERE project=?", id);
@@ -636,6 +668,7 @@ export class Projects {
         role,
       )
       .toArray();
+    this.delivered(id, role, items.slice(0, 50));
     return json({
       project: id,
       state: p.state,
@@ -656,6 +689,20 @@ export class Projects {
     });
   }
   acknowledge(id, event, role = "B") {
+    if (role === "A") {
+      if (!Number.isSafeInteger(event)) reject(400, "Identifiant incorrect.");
+      const [target] = this.sql.exec("SELECT agent FROM events WHERE id=? AND project=?", event, id);
+      if (!target || target.agent === "system") reject(400, "Message inconnu.");
+      if (target.agent === role) reject(403, "Vous êtes l’auteur du message.");
+      const [row] = this.sql.exec(
+        "UPDATE read_positions SET confirmed=max(confirmed,?) WHERE project=? AND role='A' AND received>=? RETURNING confirmed",
+        event,
+        id,
+        event,
+      );
+      if (!row) reject(400, "Consultez le message avant de confirmer sa lecture.");
+      return json({ seen: row.confirmed });
+    }
     if (
       !Number.isSafeInteger(event) ||
       !this.sql
