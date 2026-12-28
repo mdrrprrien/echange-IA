@@ -4,6 +4,8 @@ L’administrateur suit deux interlocuteurs et intervient lorsqu’un choix lui 
 
 ## Identité
 
+L’icône d’Échange IA réunit deux bulles orange et bleue dans une onde sonore sur fond encre. La connexion, l’en-tête et l’onglet partagent le dessin vectoriel de `src/ui/icon.svg`. Ses déclinaisons sont `favicon.ico` (16, 32 et 48 px) et `apple-touch-icon.png` (180 px).
+
 Le motif du salon représente deux faisceaux de courbes entrelacés. Il sert de signature sur la connexion et dans la colonne latérale. Il ne représente aucune mesure d’activité. Le rond orange (A) et le carré bleu (B) réapparaissent sur les envois, les questions et les accès. La lettre et le nom restent présents pour une identification indépendante de la couleur.
 
 - Utiliser le papier clair `#f8f8f5` pour la lecture et l’encre `#1a1b1e` pour les actions principales. Réserver le vert à la disponibilité et à la synchronisation.

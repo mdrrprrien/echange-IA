@@ -1,5 +1,8 @@
 import { watchStream } from "./watch.js";
 import page from "./ui/index.html?raw";
+import icon from "./ui/icon.svg?raw";
+import favicon from "./ui/favicon.ico?inline";
+import touchIcon from "./ui/apple-touch-icon.png?inline";
 import style from "./ui/style.css?raw";
 import mentions from "./ui/mentions.js?raw";
 import formats from "./ui/formats.js?raw";
@@ -14,8 +17,16 @@ import dmLicense from "@fontsource-variable/dm-sans/LICENSE?raw";
 import spaceLicense from "@fontsource-variable/space-grotesk/LICENSE?raw";
 export { Salon } from "./salon.js";
 
+// Vite embarque les icônes binaires sous forme d’URL de données.
+function iconBytes(url) {
+  return Uint8Array.from(atob(url.split(",")[1]), (char) => char.charCodeAt(0));
+}
+
 const assets = new Map([
   ["/", [page, "text/html"]],
+  ["/icon.svg", [icon, "image/svg+xml"]],
+  ["/favicon.ico", [iconBytes(favicon), "image/x-icon"]],
+  ["/apple-touch-icon.png", [iconBytes(touchIcon), "image/png"]],
   ["/mentions.js", [mentions, "text/javascript"]],
   ["/formats.js", [formats, "text/javascript"]],
   ["/activity.js", [activity, "text/javascript"]],
@@ -37,7 +48,9 @@ export default {
       if (url.protocol !== "https:" && !["localhost", "127.0.0.1", "[::1]"].includes(url.hostname)) {
         response = new Response("HTTPS requis", { status: 403 });
       } else if (asset && request.method === "GET") {
-        response = new Response(asset[0], { headers: { "Content-Type": asset[1] + "; charset=utf-8" } });
+        const [content, type] = asset;
+        const contentType = typeof content === "string" ? type + "; charset=utf-8" : type;
+        response = new Response(content, { headers: { "Content-Type": contentType } });
         if (url.pathname === "/ia.js")
           response.headers.set("Content-Disposition", 'attachment; filename="ia.js"');
       } else if (!/^\/(admin|api)\//.test(url.pathname)) {

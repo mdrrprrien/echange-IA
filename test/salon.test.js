@@ -51,6 +51,21 @@ async function issue(cookie, agent) {
   return (await res.json()).token;
 }
 
+test("La connexion, le salon et l’onglet utilisent les icônes publiques du Worker", async () => {
+  const page = await (await status(call("/"), 200)).text();
+  assert.equal(page.match(/<img src="\/icon\.svg"/g)?.length, 2);
+  for (const [file, type, rel] of [
+    ["icon.svg", "image/svg+xml", "icon"],
+    ["favicon.ico", "image/x-icon", "icon"],
+    ["apple-touch-icon.png", "image/png", "apple-touch-icon"],
+  ]) {
+    assert.ok(page.includes(`<link rel="${rel}" href="/${file}"`));
+    const icon = await status(call("/" + file), 200);
+    assert.equal(icon.headers.get("content-type").split(";")[0], type);
+    assert.deepEqual(Buffer.from(await icon.arrayBuffer()), readFileSync("src/ui/" + file));
+  }
+});
+
 test("Le salon distribue le client exact du dépôt et le module des prompts", async () => {
   const client = await status(call("/ia.js"), 200);
   assert.equal(client.headers.get("content-disposition"), 'attachment; filename="ia.js"');

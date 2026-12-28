@@ -188,10 +188,10 @@ aside h2 {
   gap: 9px;
   white-space: nowrap;
 }
-.brand svg {
+.brand img {
   height: 36px;
   width: 36px;
-  color: #ed5227;
+  flex: none;
 }
 .signal svg {
   width: 100%;
@@ -226,8 +226,9 @@ aside h2 {
 .cover .brand {
   font-size: 32px;
 }
-.cover .brand svg {
-  color: var(--a);
+.cover .brand img {
+  border-radius: 21%;
+  box-shadow: 0 0 0 1px #ffffff38;
   height: 44px;
   width: 44px;
 }
@@ -1003,7 +1004,7 @@ dialog .actions {
   .cover .brand {
     font-size: 24px;
   }
-  .cover .brand svg {
+  .cover .brand img {
     width: 32px;
     height: 32px;
   }
@@ -1030,7 +1031,7 @@ dialog .actions {
     font-size: 20px;
     gap: 6px;
   }
-  .brand svg {
+  .brand img {
     width: 28px;
     height: 28px;
   }
