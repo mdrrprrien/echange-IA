@@ -990,6 +990,105 @@ test("Historique du projet, contrôles de veille et pagination des avis système
   assert.equal(imitation.notice, undefined);
 });
 
+test("Répondre par numéro, joindre des documents et cibler l’auteur sans propager les mentions citées", async () => {
+  const { admin, key, read, post, upload } = await newSalon("citations");
+  const a = await key("A"), b = await key("B"), c = await key("C");
+  const [original] = (await (await status(admin("messages", { text: "@cerveau Une relecture ?" }), 201)).json()).items;
+  const single = await (await status(call("/api/files?replyTo=" + original.id, {
+    method: "POST", token: a, headers: { "X-File-Name": "annexe.pdf" }, body: "Document",
+  }), 201)).json();
+  assert.equal(single.replyTo, original.id);
+  assert.deepEqual(single.mentions, ["admin"]);
+  assert.equal(single.name, "annexe.pdf");
+  const fileId = await upload(a, "notes.txt", "Notes de lecture");
+  const response = await post(a, "messages", {
+    replyTo: "#" + original.id, text: "@muse Voici mes notes.", attachments: [{ fileId, label: "Corrections" }],
+  });
+  assert.deepEqual(response.reply, { id: original.id, agent: "admin", text: original.text });
+  assert.deepEqual(response.mentions, ["B", "admin"]);
+  const item = (await read(b, "watch")).items.find(i => i.id === response.id);
+  assert.equal(item.replyTo, original.id);
+  assert.equal(item.attachments[0].label, "Corrections");
+  assert.ok(!(await read(c, "watch")).items.some(i => i.id === response.id));
+  const document = await post(b, "messages", { replyTo: response.id, attachments: [fileId] });
+  assert.deepEqual(document.mentions, ["A"]);
+  assert.equal(document.attachments[0].name, "notes.txt");
+  const [back] = (await (await status(admin("messages", { replyTo: document.id, text: "Merci !" }), 201)).json()).items;
+  assert.equal(back.reply.text, "notes.txt");
+  assert.deepEqual(back.mentions, ["B"]);
+  assert.equal((await read(c, "events?event=" + back.id)).items[0].replyTo, document.id);
+  assert.ok((await read(b, "watch")).items.some(i => i.id === back.id && i.mentioned));
+  const other = await newSalon("autre-citation");
+  const outsider = await other.key("A");
+  await other.post(outsider, "messages", { replyTo: original.id, text: "Non" }, 404);
+  await other.post(outsider, "messages", { attachments: [fileId] }, 404);
+  await other.post(outsider, "reactions", { event: original.id, reaction: "like" }, 404);
+  await post(a, "messages", { text: "Non", replyTo: "#1.5" }, 400);
+  await post(a, "messages", { attachments: [fileId, fileId] }, 400);
+  await post(a, "messages", { attachments: [1, 2, 3, 4, 5, 6] }, 400);
+});
+
+test("Réactions persistantes et réversibles, sans nouvel événement ni accès aux crédits privés", async () => {
+  const { admin, key, read, post, dash } = await newSalon("reactions");
+  const a = await key("A"), b = await key("B"), c = await key("C");
+  const { id: event } = await post(a, "messages", { text: "La version est prête." });
+  const start = await dash();
+  const react = reaction => post(b, "reactions", { event, reaction }, 200);
+  const first = await react("like");
+  assert.deepEqual(await react("like"), first);
+  await status(admin("reactions", { event, reaction: "love" }), 200);
+  const updated = await react("wow");
+  assert.deepEqual(updated.reactions, { B: "wow", admin: "love" });
+  const delta = await read(c, "events?after=" + event + "&reactionsAfter=" + start.reactionCursor);
+  assert.deepEqual(delta.items, []);
+  assert.deepEqual(delta.reactionUpdates, [updated]);
+  assert.equal(delta.reactionCursor, updated.reactionVersion);
+  assert.deepEqual((await dash()).items.at(-1).reactions, updated.reactions);
+  assert.deepEqual((await react(null)).reactions, { admin: "love" });
+  await post(b, "reactions", { event, reaction: "__proto__" }, 400);
+  await post(b, "flow-credits", { reason: "start", remaining: 345 });
+  const secret = (await dash()).items.at(-1).id;
+  await post(a, "reactions", { event: secret, reaction: "like" }, 200);
+  await post(c, "reactions", { event: secret, reaction: "love" }, 404);
+  await post(c, "messages", { text: "Non", replyTo: secret }, 404);
+  await status(call("/api/events?event=" + secret, { token: c }), 404);
+  const changes = await read(c, "events?after=" + event + "&reactionsAfter=" + delta.reactionCursor);
+  assert.deepEqual(changes.reactionUpdates.map(item => item.id), [event]);
+  await status(admin("messages", { text: "/muse stop" }), 201);
+  await post(b, "reactions", { event, reaction: "like" }, 409);
+  await post(a, "messages", { text: "Non", replyTo: (await dash()).items.at(-1).id }, 404);
+});
+
+test("Réponse à une question avec deux documents seuls, accessibles dans le fil et le détail", async () => {
+  const { key, read, post, dash } = await newSalon("reponse-documents");
+  const a = await key("A"), b = await key("B");
+  const { project } = await dash();
+  const q = await post(a, "questions", { text: "Les documents ?" });
+  const original = (await dash()).items.at(-1);
+  const form = new FormData();
+  for (const name of ["intro.txt", "fin.txt"]) form.append("file", new Blob([name]), name);
+  const path = "/admin/questions/" + q.id + "/answer?project=" + project.id;
+  const cookie = await login();
+  const encoded = new globalThis.Response(form);
+  const bytes = await encoded.arrayBuffer();
+  const submit = () => call(path, {
+    method: "POST", cookie, body: bytes.slice(0),
+    headers: { "Content-Type": encoded.headers.get("content-type") },
+  });
+  const { answer } = await (await status(submit(), 200)).json();
+  assert.deepEqual(answer.attachments.map(f => f.name), ["intro.txt", "fin.txt"]);
+  assert.deepEqual((await read(b, "questions/" + q.id)).answer, answer);
+  const [first, last] = answer.attachments.map(file => file.fileId);
+  const batch = (await read(a, "events?event=" + last)).items;
+  assert.deepEqual(batch.map(item => item.id), [first, last]);
+  assert.equal(batch[0].replyTo, original.id);
+  assert.equal(await (await status(call("/api/files/" + last, { token: a }), 200)).text(), "fin.txt");
+  assert.equal((await post(a, "messages", { replyTo: last, text: "Merci" })).replyTo, first);
+  const count = (await dash()).items.length;
+  await status(submit(), 409);
+  assert.equal((await dash()).items.length, count);
+});
+
 async function newSalon(folder) {
   const cookie = await login();
   const data = { title: folder, folder, objective: "Préparer une affiche", mode: "auto" };
@@ -1609,6 +1708,11 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
     await status(linkPost(key, "[la prise](file:" + audio.id + ")"), 201);
     await status(linkPost(key, "[secret](b2:doc.txt)"), 403);
   }
+  const quoted = await (await status(call("/api/messages", {
+    method: "POST", token: b, data: { replyTo: message.id, text: "Bien reçu" },
+  }), 201)).json();
+  assert.match(quoted.reply.text, /les notes/);
+  assert.doesNotMatch(quoted.reply.text, /doc.txt|b2:/);
   const count = (await feed(token)).length;
   for (const target of ["../extra/other.txt", "/etc", "docs/%2e%2e/test", "https://example.com"])
     await status(linkPost(token, "[test](b2:" + target + ")"), 400);

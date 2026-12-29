@@ -1,4 +1,12 @@
 export const handles = { A: "@cerveau", B: "@muse", C: "@twin", admin: "@utilisateur" };
+export const reactions = {
+  like: "J’aime",
+  love: "Coup de cœur",
+  laugh: "Amusant",
+  wow: "Surprenant",
+  question: "À préciser",
+};
+
 const roles = new Map(Object.entries(handles).map(([role, handle]) => [handle, role]));
 const boundary = String.raw`(?<![\p{L}\p{M}\p{N}_.+%/@-])`;
 const pattern = new RegExp(
@@ -22,6 +30,14 @@ export function* fileLinks(text) {
 export function forReader(text, role) {
   if (!text || (role !== "B" && role !== "C")) return text;
   return text.replace(links, (match, label, kind) => (kind.toLowerCase() === "b2" ? label : match));
+}
+
+// Un aperçu ne réinterprète jamais les mentions ou les chemins du message cité.
+export function excerpt(item) {
+  const text = (item.text || "").replace(links, (_, label) => label).replace(/\s+/gu, " ").trim();
+  const value = text || item.name || item.attachments?.[0]?.name || "Pièce jointe";
+  const chars = Array.from(value);
+  return chars.length > 150 ? chars.slice(0, 149).join("") + "…" : value;
 }
 
 export function* mentionsIn(text) {

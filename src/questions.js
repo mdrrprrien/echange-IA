@@ -181,17 +181,15 @@ export class Questions {
   }
   // Même transaction que la question ou la réponse. Les options et les
   // noms de fichiers ne doivent pas déclencher de mentions supplémentaires.
-  publish(q, author, role, content, suffix = "") {
-    const reply = author === "admin";
-    const tag = recipients(content).includes(role) ? "" : handles[role] + " ";
-    const title = reply ? "Réponse" : "Question";
-    const text = `[${title} #${q.id}] ${tag}${content}${suffix}`.trim();
+  publish(q, content, suffix) {
+    const tag = recipients(content).includes("admin") ? "" : handles.admin + " ";
+    const text = `[Question #${q.id}] ${tag}${content}${suffix}`.trim();
     const targets = recipients(tag + content);
     this.sql.exec(
       "INSERT INTO events(project,agent,time,text,mentions,question) VALUES(?,?,?,?,?,?)",
       this.project,
-      author,
-      reply ? q.answered : q.time,
+      q.agent,
+      q.time,
       text,
       JSON.stringify(targets),
       q.id,
@@ -254,7 +252,7 @@ export class Questions {
       const files = attachments
         .map((o) => "\nPièce jointe · " + o.label + " (#" + o.fileId + ")")
         .join("");
-      const total = cost + this.publish(row, agent, "admin", text, choices + files);
+      const total = cost + this.publish(row, text, choices + files);
       const { bytes } = this.sql.exec("SELECT bytes FROM usage WHERE id=1").one();
       if (bytes + total > 256 * 1024 * 1024) reject("Quota du salon atteint.", 507);
       this.sql.exec("UPDATE usage SET bytes=bytes+? WHERE id=1", total);
@@ -262,19 +260,50 @@ export class Questions {
       return json(decode(row), 201);
     });
   }
-  answer(id, body) {
+  answer(id, body, hasFiles, send) {
     return this.storage.transactionSync(() => {
       const q = this.get(id);
+      if (hasFiles && !q.shared)
+        reject("Impossible de publier un fichier dans une ancienne question privée.");
       if (q.answered !== null) reject("Cette question a déjà reçu une réponse.", 409);
       const text = body.text === undefined || body.text === "" ? "" : clean(body.text, 4000);
       let answer = { text };
       if (q.kind === "text") {
-        if (!text || body.selected !== undefined) reject("Saisissez une réponse.");
+        if ((!text && !hasFiles) || body.selected !== undefined) reject("Saisissez une réponse.");
       } else {
         const selected = body.selected;
         if (!validId(selected) || selected > q.options.length) reject("Sélectionnez une proposition.");
         const { label, fileId } = q.options[selected - 1];
         answer = { text, selected, label, ...(fileId && { fileId }) };
+      }
+      if (q.shared) {
+        const choice = answer.selected
+          ? "Choix " +
+            answer.selected +
+            " · " +
+            answer.label +
+            (answer.fileId ? " (#" + answer.fileId + ")" : "")
+          : "";
+        const tag = recipients(text).includes(q.agent) ? "" : handles[q.agent] + " ";
+        const [original] = this.sql.exec(
+          "SELECT id FROM events WHERE project=? AND question=? AND agent=? ORDER BY id LIMIT 1",
+          this.project,
+          id,
+          q.agent,
+        );
+        const events = send({
+          text: (`[Réponse #${id}] ${tag}${text}` + (choice ? (text ? "\n" : "") + choice : "")).trim(),
+          targets: recipients(tag + text),
+          question: id,
+          replyTo: original?.id,
+        });
+        if (hasFiles)
+          answer.attachments = events.map(({ id, name, size }) => ({
+            fileId: id,
+            name,
+            label: name,
+            size,
+          }));
       }
       const row = this.sql
         .exec(
@@ -285,16 +314,6 @@ export class Questions {
         )
         .one();
       this.sql.exec("UPDATE availability SET revision=revision+1 WHERE id=1");
-      if (row.shared) {
-        const choice = answer.selected
-          ? "Choix " +
-            answer.selected +
-            " · " +
-            answer.label +
-            (answer.fileId ? " (#" + answer.fileId + ")" : "")
-          : "";
-        this.publish(row, "admin", q.agent, text, choice ? (text ? "\n" : "") + choice : "");
-      }
       return decode(row);
     });
   }

@@ -2672,3 +2672,157 @@ a.inlineFile svg:last-child {
   .heading .filters select { font-size: 13px; padding-left: 9px; text-overflow: ellipsis; }
   #live { font-size: 0; gap: 0; }
 }
+
+/* Réponses et réactions dans le fil */
+.item .content {
+  min-width: 0;
+}
+.messageActions,
+.reactionBadges,
+.answerActions,
+.answerFiles {
+  display: flex;
+  align-items: center;
+}
+.messageActions {
+  margin-left: auto;
+  color: var(--dim);
+}
+.messageActions button,
+#cancelReply {
+  padding: 6px;
+  min-height: 30px;
+  border-radius: 7px;
+  color: inherit;
+}
+.messageActions button:hover,
+#cancelReply:hover,
+#reactionChoices button:hover {
+  background: #e8e9e5;
+  color: var(--ink);
+}
+.messageActions svg,
+.reactionBadges svg,
+.quoted svg,
+#cancelReply svg,
+.answerFiles svg {
+  width: 16px;
+  height: 16px;
+}
+.quoted,
+#replyDraft {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+  text-align: left;
+  border-left: 3px solid var(--b);
+  border-radius: 4px 9px 9px 4px;
+  background: #eef0fd;
+  color: #344aa9;
+  padding: 8px 11px;
+  font: 13px/1.45 var(--sans);
+}
+.quoted {
+  width: 100%;
+  margin-top: 6px;
+  justify-content: flex-start;
+}
+.quoted:hover {
+  background: #e1e6ff;
+}
+.quoted strong {
+  flex: none;
+}
+#replyDraft {
+  margin-bottom: 7px;
+  padding-block: 6px;
+}
+#replyDraft > div {
+  display: grid;
+  min-width: 0;
+  flex: 1;
+}
+.quoted span,
+#replyText {
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+  color: #505364;
+}
+.item.located {
+  outline: 2px solid var(--b);
+  outline-offset: -2px;
+  border-radius: 10px;
+}
+.reactionBadges,
+.answerActions,
+.answerFiles {
+  gap: 7px;
+  flex-wrap: wrap;
+  margin-top: 10px;
+}
+.reactionBadges button,
+.answerFiles button {
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  gap: 6px;
+  border: 1px solid var(--faint);
+  font-size: 13px;
+  border-radius: 16px;
+  padding: 5px 10px;
+  background: white;
+}
+.reactionBadges button:hover,
+.answerFiles button:hover {
+  border-color: var(--b);
+}
+#reactionPicker {
+  width: min(390px, 94vw);
+}
+#reactionChoices button {
+  width: 100%;
+  justify-content: flex-start;
+  padding: 12px;
+  gap: 12px;
+  text-align: left;
+}
+#reactionChoices small {
+  margin-left: auto;
+  text-align: right;
+  color: var(--dim);
+}
+.reactionBadges [aria-pressed=true],
+#reactionChoices [aria-pressed=true] {
+  background: #eef0fd;
+  border-color: #bac5ff;
+  color: #344aa9;
+}
+.question .answerActions button {
+  margin: 0;
+  font-size: 14px;
+  padding: 10px 12px;
+}
+.answerFiles:empty,
+.answerProgress:empty {
+  display: none;
+}
+@media (max-width: 590px) {
+  .item .meta {
+    gap: 5px;
+  }
+  .messageActions button {
+    min-height: 34px;
+    padding-inline: 7px;
+  }
+  .item .meta .mention {
+    order: 1;
+  }
+  .quoted {
+    display: grid;
+    grid-template-columns: auto minmax(0, 1fr);
+    gap: 2px 6px;
+  }
+  .quoted span {
+    grid-column: 2;
+  }
+}

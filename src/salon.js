@@ -5,7 +5,7 @@ import { agentGuide } from "./guide.js";
 import { DurableObject } from "cloudflare:workers";
 
 import { fileSearch, relativePath } from "./storage.js";
-import { recipients } from "./ui/mentions.js";
+import { excerpt, reactions, recipients } from "./ui/mentions.js";
 import { Projects, migrate, addressedTo } from "./projects.js";
 import { Questions } from "./questions.js";
 import { seal, unseal } from "./tokens.js";
@@ -113,8 +113,9 @@ async function mediaStream(request, name) {
 }
 
 // Petites pièces jointes dans SQLite, références B2 relatives au dossier de la conversation.
-async function adminMessage(request, hasBucket) {
+async function adminMessage(request, hasBucket, answer = null) {
   let text,
+    replyTo,
     references = [],
     files = [];
   if (request.headers.get("content-type")?.startsWith("multipart/form-data;")) {
@@ -126,6 +127,8 @@ async function adminMessage(request, hasBucket) {
         },
       }).formData();
       text = form.get("text") ?? "";
+      replyTo = form.get("replyTo");
+      if (answer && form.has("selected")) answer.selected = Number(form.get("selected"));
       files = form.getAll("file");
       references = JSON.parse(form.get("storage") ?? "[]");
     } catch {
@@ -134,12 +137,13 @@ async function adminMessage(request, hasBucket) {
   } else {
     const body = await parse(request, 128 * 1024);
     text = body.text ?? "";
+    replyTo = body.replyTo;
     references = body.storage ?? [];
   }
   if (typeof text !== "string" || text.length > 8000) fail(400, "Message limité à 8 000 caractères.");
   if (!Array.isArray(references) || files.length + references.length > 5)
     fail(400, "Cinq pièces jointes maximum par message.");
-  if (!text.trim() && !files.length && !references.length)
+  if (!answer && !text.trim() && !files.length && !references.length)
     fail(400, "Écrivez un message ou ajoutez un fichier.");
   if (references.length && !hasBucket) fail(409, "Aucun bucket B2 lié à cette conversation.");
   const parts = [];
@@ -157,6 +161,7 @@ async function adminMessage(request, hasBucket) {
   }
   if (!parts.length) parts.push({});
   parts[0].text = text.trim() || null;
+  parts[0].replyTo = replyTo;
   return parts;
 }
 
@@ -291,11 +296,19 @@ export class Salon extends DurableObject {
         this.projects.sharedBucket(current ?? 0, bucket) ? { ok: true, shared: true } : { ok: true },
       );
     }
+    if (path === "/admin/reactions" && method === "POST") {
+      const data = await parse(request);
+      requireSession();
+      return this.react(id, "admin", data);
+    }
     if (path === "/admin/messages" && method === "POST") {
       const parts = await adminMessage(request, !!this.projects.get(id).bucket);
       await this.projects.checkLinks(id, "admin", parts[0].text, requireSession);
       requireSession();
-      const cmd = parts.length === 1 && !parts[0].name ? parts[0].text?.toLowerCase() : "";
+      const cmd =
+        parts.length === 1 && !parts[0].name && parts[0].replyTo == null
+          ? parts[0].text?.toLowerCase()
+          : "";
       const control = /^\/(muse|twin) (stop|start)$/.exec(cmd);
       if (control) {
         const stop = control[2] === "stop";
@@ -323,10 +336,16 @@ export class Salon extends DurableObject {
     if (path === "/admin/questions" && method === "GET") return questions.list(url.searchParams);
     const reply = path.match(/^\/admin\/questions\/(\d+)\/answer$/);
     if (reply && method === "POST") {
-      const data = await parse(request, 32768);
+      const multipart = request.headers.get("content-type")?.startsWith("multipart/form-data;");
+      const data = multipart ? {} : await parse(request, 32768);
+      const parts = multipart ? await adminMessage(request, !!this.projects.get(id).bucket, data) : [{}];
+      if (multipart) data.text = parts[0].text ?? "";
       await this.projects.checkLinks(id, "admin", data.text, requireSession);
       requireSession();
-      const result = questions.answer(+reply[1], data);
+      const result = questions.answer(+reply[1], data, !!parts[0].name, (message) => {
+        Object.assign(parts[0], message);
+        return this.publish(id, "admin", parts);
+      });
       if (result.shared && (result.agent === "A" || recipients(result.answer.text).includes("A")))
         await this.projects.wake(id, "admin");
       return json(result);
@@ -465,7 +484,93 @@ export class Salon extends DurableObject {
     return this.flowCredits(project);
   }
 
+  // Le serveur choisit l’auteur et l’extrait, y compris pour un envoi groupé.
+  target(project, role, value) {
+    const id = typeof value === "string" && /^#?[1-9]\d*$/.test(value) ? +value.replace("#", "") : value;
+    if (!Number.isSafeInteger(id) || id < 1) fail(400, "Numéro de message invalide.");
+    const [row] = this.sql.exec(
+      `SELECT e.id,e.agent,e.text,e.name,e.attachments,e.reactions,e.reactionVersion,
+              EXISTS(SELECT 1 FROM flow_credits WHERE event=e.id) AS credits
+       FROM events t JOIN events e ON e.id=coalesce(t.batch,t.id)
+       WHERE t.id=? AND t.project=? AND e.project=? AND e.agent<>'system'`,
+      id,
+      project,
+      project,
+    );
+    if (!row || (role === "C" && row.credits)) fail(404, "Message introuvable dans cette conversation.");
+    return row;
+  }
+
+  react(project, agent, { event, reaction }) {
+    if (reaction !== null && (typeof reaction !== "string" || !Object.hasOwn(reactions, reaction)))
+      fail(400, "Réaction inconnue.");
+    const row = this.target(project, agent, event);
+    const current = JSON.parse(row.reactions || "{}");
+    if ((current[agent] ?? null) !== reaction) {
+      if (reaction === null) delete current[agent];
+      else current[agent] = reaction;
+      const { revision } = this.sql
+        .exec(
+          "SELECT coalesce(max(reactionVersion),0)+1 AS revision FROM events WHERE project=? AND reactionVersion IS NOT NULL",
+          project,
+        )
+        .one();
+      this.sql.exec(
+        "UPDATE events SET reactions=?,reactionVersion=? WHERE project=? AND id=?",
+        JSON.stringify(current),
+        revision,
+        project,
+        row.id,
+      );
+      row.reactionVersion = revision;
+    }
+    return json({ id: row.id, reactions: current, reactionVersion: row.reactionVersion ?? 0 });
+  }
+
+  // Les réactions aux anciennes lignes se synchronisent indépendamment du curseur de lecture.
+  reactionUpdates(params, project, agent) {
+    const since = cursor(params, "reactionsAfter");
+    const visible =
+      agent === "C" ? " AND NOT EXISTS (SELECT 1 FROM flow_credits WHERE event=events.id)" : "";
+    if (since === null) {
+      const { reactionCursor } = this.sql
+        .exec(
+          "SELECT coalesce(max(reactionVersion),0) AS reactionCursor FROM events WHERE project=? AND reactionVersion IS NOT NULL" +
+            visible,
+          project,
+        )
+        .one();
+      return { reactionCursor };
+    }
+    const changes = this.sql
+      .exec(
+        "SELECT id,reactions,reactionVersion FROM events WHERE project=? AND reactionVersion>?" +
+          visible +
+          " ORDER BY reactionVersion LIMIT 100",
+        project,
+        since,
+      )
+      .toArray();
+    for (const row of changes) row.reactions = JSON.parse(row.reactions);
+    return { reactionCursor: changes.at(-1)?.reactionVersion ?? since, reactionUpdates: changes };
+  }
+
   list(params, project, agent = "admin") {
+    const event = params.get("event");
+    if (event !== null) {
+      const { id } = this.target(project, agent, event);
+      const rows = this.sql
+        .exec(
+          `SELECT id,agent,time,text,name,size,batch,path,mentions,question,reply,attachments,reactions,reactionVersion
+         FROM events WHERE project=? AND id BETWEEN ? AND ? AND coalesce(batch,id)=? ORDER BY id`,
+          project,
+          id,
+          id + 4,
+          id,
+        )
+        .toArray();
+      return { items: rows.map((row) => addressedTo(row, agent)), more: false };
+    }
     const after = cursor(params, "after");
     const before = cursor(params, "before");
     if (after !== null && before !== null) fail(400, "Un seul curseur à la fois");
@@ -480,7 +585,7 @@ export class Salon extends DurableObject {
     const order = forward ? "ASC" : "DESC";
     const items = this.sql
       .exec(
-        `SELECT id,agent,time,text,name,size,batch,path,mentions,question,notice FROM events WHERE project=? AND ${where} ORDER BY id ${order} LIMIT ?`,
+        `SELECT id,agent,time,text,name,size,batch,path,mentions,question,notice,reply,attachments,reactions,reactionVersion FROM events WHERE project=? AND ${where} ORDER BY id ${order} LIMIT ?`,
         project,
         after ?? before ?? Number.MAX_SAFE_INTEGER,
         limit + 1,
@@ -494,7 +599,11 @@ export class Salon extends DurableObject {
       if (item.path === null) delete item.path;
     }
     if (agent !== "admin") this.projects.delivered(project, agent, items);
-    return { items: items.map((item) => addressedTo(item, agent)), more };
+    return {
+      items: items.map((item) => addressedTo(item, agent)),
+      more,
+      ...this.reactionUpdates(params, project, agent),
+    };
   }
 
   download(request, path, project, check) {
@@ -632,6 +741,11 @@ export class Salon extends DurableObject {
       if (producer && jobs.stopped()) fail(409, "Veille arrêtée par l’administrateur.");
     };
     if (!get) authorizeWrite();
+    if (path === "/api/reactions" && request.method === "POST") {
+      const data = await parse(request);
+      authorizeWrite();
+      return this.react(id, agent, data);
+    }
     if (path === "/api/flow-credits") {
       if (get && (agent === "A" || agent === "B")) return json({ flowCredits: this.flowCredits(id) });
       role("B");
@@ -768,11 +882,24 @@ export class Salon extends DurableObject {
       return result;
     }
     let text = null,
+      replyTo,
+      attachments,
       name = null,
       bytes = null;
     if (path === "/api/messages") {
       const body = await parse(request, 64 * 1024);
-      if (typeof body.text !== "string" || !body.text.trim() || body.text.length > 8000) {
+      replyTo = body.replyTo;
+      if (body.attachments !== undefined) {
+        if (!Array.isArray(body.attachments) || body.attachments.length > 5)
+          fail(400, "Cinq documents maximum.");
+        if (body.attachments.length) attachments = questions.references(body.attachments);
+      }
+      if (attachments && body.text === undefined) body.text = "";
+      if (
+        typeof body.text !== "string" ||
+        (!body.text.trim() && !attachments) ||
+        body.text.length > 8000
+      ) {
         fail(400, "Message attendu, de 1 à 8 000 caractères");
       }
       text = body.text;
@@ -782,6 +909,9 @@ export class Salon extends DurableObject {
       }
       await this.projects.checkLinks(id, agent, text, authorizeWrite);
     } else if (path === "/api/files") {
+      replyTo = url.searchParams.get("replyTo");
+      // Vérifier la cible avant tout dépôt distant.
+      if (replyTo !== null) this.target(id, agent, replyTo);
       try {
         name = decodeURIComponent(request.headers.get("X-File-Name") || "").trim();
       } catch {
@@ -806,7 +936,8 @@ export class Salon extends DurableObject {
         authorizeWrite();
         await this.projects.files(id, upload, target, authenticate);
         authorizeWrite();
-        const [event] = this.publish(id, agent, [{ name, size, path: remotePath }]);
+        const [event] = this.publish(id, agent, [{ name, size, path: remotePath, replyTo }]);
+        if (event.mentions.includes("A")) await this.projects.wake(id, "mention");
         delete event.path;
         return json(event, 201);
       }
@@ -816,7 +947,9 @@ export class Salon extends DurableObject {
 
     // Une révocation a pu intervenir pendant la lecture du corps.
     authorizeWrite();
-    const [event] = this.publish(id, agent, [{ text, name, size: bytes?.byteLength, bytes }]);
+    const [event] = this.publish(id, agent, [
+      { text, name, size: bytes?.byteLength, bytes, replyTo, attachments },
+    ]);
     if (agent === "A") await this.projects.activity(id);
     else if (event.mentions.includes("A")) await this.projects.wake(id, "mention");
     return json(event, 201);
@@ -827,56 +960,81 @@ export class Salon extends DurableObject {
   publish(project, agent, parts, save) {
     const time = Date.now();
     const encoder = new TextEncoder();
+    const head = parts[0];
+    let reply = null,
+      author;
+    if (head.replyTo != null) {
+      const ref = this.target(project, agent, head.replyTo);
+      author = ref.agent;
+      if (ref.attachments) ref.attachments = JSON.parse(ref.attachments);
+      reply = JSON.stringify({
+        id: ref.id,
+        agent: ref.agent,
+        text: ref.credits ? "Relevé de crédits" : excerpt(ref),
+      });
+    }
+    const attachments = head.attachments ? JSON.stringify(head.attachments) : null;
     const cost = parts.reduce(
       (sum, p) =>
         sum +
         512 +
         (p.bytes?.byteLength ?? 0) +
         encoder.encode((p.text ?? "") + (p.path ?? "") + (p.name ?? "")).length,
-      0,
+      encoder.encode((reply || "") + (attachments || "")).length,
     );
     return this.ctx.storage.transactionSync(() => {
       const { bytes: used } = this.sql.exec("SELECT bytes FROM usage WHERE id=1").one();
       if (used + cost > 256 * MiB) fail(507, "Quota du salon atteint");
       this.sql.exec("UPDATE usage SET bytes=bytes+? WHERE id=1", cost);
-      const roles = recipients(parts[0].text || "");
+      const roles = head.targets ?? recipients(head.text || "");
+      if (author && author !== agent && !roles.includes(author)) roles.push(author);
       const mentions = roles.length ? JSON.stringify(roles) : null;
       let first;
-      const events = parts.map(({ text = null, name = null, size = null, bytes, path = null }) => {
-        const { id } = this.sql
-          .exec(
-            "INSERT INTO events(project,agent,time,text,name,size,batch,path,mentions) VALUES(?,?,?,?,?,?,?,?,?) RETURNING id",
-            project,
+      const events = parts.map(
+        ({ text = null, name = null, size = null, bytes, path = null }, index) => {
+          const quote = index === 0 ? reply : null;
+          const documents = index === 0 ? attachments : null;
+          const { id } = this.sql
+            .exec(
+              "INSERT INTO events(project,agent,time,text,name,size,batch,path,mentions,reply,attachments,question) VALUES(?,?,?,?,?,?,?,?,?,?,?,?) RETURNING id",
+              project,
+              agent,
+              time,
+              text,
+              name,
+              size,
+              first ?? null,
+              path,
+              mentions,
+              quote,
+              documents,
+              head.question ?? null,
+            )
+            .one();
+          if (bytes) this.sql.exec("INSERT INTO files VALUES (?,?)", id, bytes);
+          if (!first && parts.length > 1) {
+            first = id;
+            this.sql.exec("UPDATE events SET batch=? WHERE id=?", id, id);
+          }
+          return addressedTo(
+            {
+              mentions,
+              reply: quote,
+              attachments: documents,
+              question: head.question,
+              id,
+              agent,
+              time,
+              text,
+              name,
+              size,
+              ...(first && { batch: first }),
+              ...(path && { path }),
+            },
             agent,
-            time,
-            text,
-            name,
-            size,
-            first ?? null,
-            path,
-            mentions,
-          )
-          .one();
-        if (bytes) this.sql.exec("INSERT INTO files VALUES (?,?)", id, bytes);
-        if (!first && parts.length > 1) {
-          first = id;
-          this.sql.exec("UPDATE events SET batch=? WHERE id=?", id, id);
-        }
-        return addressedTo(
-          {
-            mentions,
-            id,
-            agent,
-            time,
-            text,
-            name,
-            size,
-            ...(first && { batch: first }),
-            ...(path && { path }),
-          },
-          agent,
-        );
-      });
+          );
+        },
+      );
       if (save) save(events[0].id);
       return events;
     });

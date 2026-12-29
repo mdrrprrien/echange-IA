@@ -10,7 +10,7 @@ async function main() {
   const { ECHANGE_URL, ECHANGE_TOKEN } = process.env;
   if (!cmd || cmd === "--help") {
     console.log(
-      'node ia.js moi | lire [après_id] | suivre [après_id] | dire "texte" | final "bilan" | envoyer fichier | recevoir id destination | statut | demander "question" | choix "question" option1 option2 … | comparer "question" id1 id2 … | joindre "question" id "titre" … | variantes "question" id1 "titre 1" id2 "titre 2" … | questions | reponse id | attendre id | projet | contexte | reprendre | pause | valider | terminer | notes | note nom.md | sauver fichier.md | missions | veille | vu id | relancer incident | travail ["tâche" "suite" [id…]] | progression id pourcentage|- "étape" | credits [start|generation solde|indisponible [id]] | productions [id] | commander ref image|video|audio|voice|sfx|music|song|instrumental [--twin|--muse] "brief" | prendre id | livrer id fichier_id | echec id "motif" | annuler id | dossier [curseur] | deposer fichier [chemin] | retirer chemin destination',
+      'node ia.js moi | lire [après_id] | suivre [après_id] | dire "texte" | repondre numéro "texte" [fichier_id…] | reagir numéro like|love|laugh|wow|question|retirer | final "bilan" | envoyer fichier [numéro_message] | recevoir id destination | statut | demander "question" | choix "question" option1 option2 … | comparer "question" id1 id2 … | joindre "question" id "titre" … | variantes "question" id1 "titre 1" id2 "titre 2" … | questions | reponse id | attendre id | projet | contexte | reprendre | pause | valider | terminer | notes | note nom.md | sauver fichier.md | missions | veille | vu id | relancer incident | travail ["tâche" "suite" [id…]] | progression id pourcentage|- "étape" | credits [start|generation solde|indisponible [id]] | productions [id] | commander ref image|video|audio|voice|sfx|music|song|instrumental [--twin|--muse] "brief" | prendre id | livrer id fichier_id | echec id "motif" | annuler id | dossier [curseur] | deposer fichier [chemin] | retirer chemin destination',
     );
     return;
   }
@@ -221,6 +221,22 @@ async function main() {
     } while (true);
   }
   if (cmd === "moi") return print(await (await call("me")).json());
+  if (cmd === "repondre" || cmd === "reagir") {
+    const event = Number(value?.replace(/^#/, ""));
+    if (!Number.isSafeInteger(event) || event <= 0) throw Error("Numéro de message invalide.");
+    if (cmd === "reagir") {
+      if (!["like", "love", "laugh", "wow", "question", "retirer"].includes(target))
+        throw Error("Réaction inconnue.");
+      return print(await post("reactions", { event, reaction: target === "retirer" ? null : target }));
+    }
+    const attachments = rest.map(Number);
+    if (!target?.trim() && !rest.length) throw Error("Texte ou document requis.");
+    if (rest.length > 5 || attachments.some(id => !Number.isSafeInteger(id) || id <= 0))
+      throw Error("Indiquez au plus cinq identifiants de fichiers.");
+    return print(await post("messages", {
+      replyTo: event, text: target, ...(rest.length ? { attachments } : {}),
+    }));
+  }
   if ((cmd === "dire" || cmd === "final") && value)
     return print(await post("messages", { text: value, ...(cmd === "final" && { final: true }) }));
   if (cmd === "envoyer" && value) {
@@ -230,7 +246,7 @@ async function main() {
       throw Error("Fichier trop grand pour le fil. Vérifiez le stockage lié.");
     return print(
       await (
-        await call("files", await readFile(file), {
+        await call(target ? "files?replyTo=" + encodeURIComponent(target) : "files", await readFile(file), {
           "X-File-Name": encodeURIComponent(basename(value)),
           "Content-Type": "application/octet-stream",
         })

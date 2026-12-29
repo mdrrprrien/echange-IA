@@ -40,6 +40,12 @@ const forProducer = `agent<>? AND (
   ) AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.id=events.id AND assignee<>?)`;
 
 export function addressedTo(event, role) {
+  for (const field of ["reply", "attachments", "reactions"]) {
+    if (event[field] == null) delete event[field];
+    else event[field] = JSON.parse(event[field]);
+  }
+  if (event.reply) event.replyTo = event.reply.id;
+  if (event.reactionVersion == null) delete event.reactionVersion;
   if (event.notice == null) delete event.notice;
   if (event.question == null) delete event.question;
   const mentions = event.mentions ? JSON.parse(event.mentions) : [];
@@ -72,6 +78,11 @@ export function migrate(storage) {
         sql.exec("ALTER TABLE " + table + " ADD COLUMN project INTEGER NOT NULL DEFAULT 1");
     }
     const eventColumns = sql.exec("PRAGMA table_info(events)").toArray();
+    for (const field of ["reply", "attachments", "reactions", "reactionVersion"]) {
+      if (!eventColumns.some((row) => row.name === field))
+        sql.exec("ALTER TABLE events ADD COLUMN " + field + (field === "reactionVersion" ? " INTEGER" : " TEXT"));
+    }
+    sql.exec("CREATE INDEX IF NOT EXISTS project_reactions ON events(project,reactionVersion) WHERE reactionVersion IS NOT NULL");
     if (!eventColumns.some((row) => row.name === "notice"))
       sql.exec("ALTER TABLE events ADD COLUMN notice TEXT");
     if (!eventColumns.some((row) => row.name === "question"))
@@ -98,6 +109,7 @@ export function migrate(storage) {
       sql.exec("ALTER TABLE agents ADD COLUMN sealed BLOB");
     sql.exec(`
  CREATE INDEX IF NOT EXISTS project_events ON events(project,id);
+ CREATE INDEX IF NOT EXISTS question_events ON events(project,question) WHERE question IS NOT NULL;
  CREATE INDEX IF NOT EXISTS project_questions ON questions(project,id);
  CREATE INDEX IF NOT EXISTS project_pending ON questions(project,agent,id) WHERE answered IS NULL;
  CREATE UNIQUE INDEX IF NOT EXISTS agent_token ON agents(hash);
@@ -756,7 +768,7 @@ export class Projects {
     if (previous?.deadline == null) await this.schedule();
     const items = this.sql
       .exec(
-        `SELECT id,agent,time,text,name,size,batch,mentions,question FROM events
+        `SELECT id,agent,time,text,name,size,batch,mentions,question,reply,attachments,reactions,reactionVersion FROM events
          WHERE project=? AND id>? AND ${forProducer} ORDER BY id LIMIT 51`,
         id,
         role === "C" ? p.twinSeen : p.seen,

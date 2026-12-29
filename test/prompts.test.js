@@ -54,7 +54,7 @@ for (const agent of ["A", "B", "C"]) {
     assert.ok(guide.includes(agentGuide(agent, project, "questions")));
     assert.equal(agentGuide(agent, project, "__proto__"), null);
     if (agent === "A") assert.match(intro, /Validation finale/);
-    for (const word of ["POST /api/seen", "attachments", "fileId", "label"])
+    for (const word of ["POST /api/seen", "replyTo", "POST /api/reactions", "answer.attachments", "attachments", "fileId", "label"])
       assert.ok(guide.includes(word), word);
     assert.ok(guide.includes("[libellé](file:42)"));
     assert.equal(guide.includes("(b2:"), agent === "A");

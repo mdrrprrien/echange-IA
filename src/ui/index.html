@@ -55,6 +55,13 @@
       <symbol id="clip" viewBox="0 0 24 24">
         <path d="M20 11 11 20a6 6 0 0 1-8-9l9-8a4 4 0 0 1 6 6l-9 9a2 2 0 0 1-3-3l9-9" />
       </symbol>
+      <symbol id="replyIcon" viewBox="0 0 24 24"><path d="M10 5 3 12l7 7M4 12h10a7 7 0 0 1 7 7"/></symbol>
+      <symbol id="reactIcon" viewBox="0 0 24 24"><path d="M13 3a9 9 0 1 0 8 9M9 10v1m6-1v1m-6 4q3 3 6 0M19 2v6m-3-3h6"/></symbol>
+      <symbol id="like" viewBox="0 0 24 24"><path d="M7 10v11H3V10zm0 0 5-7q3-1 2 4l-1 3h6q3 0 2 3l-2 7q0 1-3 1H7"/></symbol>
+      <symbol id="love" viewBox="0 0 24 24"><path d="M12 21 4 13C-3 5 7 0 12 7c5-7 15-2 8 6Z"/></symbol>
+      <symbol id="laugh" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="m6 10 2-2 2 2m4 0 2-2 2 2M7 13h10a5 5 0 0 1-10 0Z"/></symbol>
+      <symbol id="wow" viewBox="0 0 24 24"><path d="m12 2 3 7 7 3-7 3-3 7-3-7-7-3 7-3zM19 2v4m-2-2h4"/></symbol>
+      <symbol id="question" viewBox="0 0 24 24"><circle cx="12" cy="12" r="9.5"/><path d="M9 9a3 3 0 1 1 5 2.3q-2 1.2-2 2.7m0 3v.2"/></symbol>
       <symbol id="sendIcon" viewBox="0 0 24 24"><path d="M4 12 12 4l8 8M12 4v16" /></symbol>
       <symbol id="upload" viewBox="0 0 24 24"><path d="M12 15V3L7 8m5-5 5 5M3 15v5h18v-5" /></symbol>
       <symbol id="download" viewBox="0 0 24 24"><path d="M12 3v13l5-5m-5 5-5-5m-4 5v5h18v-5" /></symbol>
@@ -255,6 +262,10 @@
             </footer>
             <form id="composer" hidden>
               <div id="suggestions" class="mentionMenu" hidden></div>
+              <div id="replyDraft" hidden>
+                <div aria-live="polite"><strong id="replyAuthor"></strong><span id="replyText"></span></div>
+                <button type="button" id="cancelReply" aria-label="Retirer la citation"><svg><use href="#cancel" /></svg></button>
+              </div>
               <div id="queued"></div>
               <div id="sendStatus" role="status"></div>
               <div class="composeRow">
@@ -282,7 +293,7 @@
                   maxlength="8000"
                   aria-label="Votre message"
                   title="Entrée pour envoyer, Maj + Entrée pour changer de ligne"
-                  placeholder="Écrire un message · @ pour mentionner"
+                  placeholder="Écrire · @ mentionner · # répondre"
                   autocomplete="off"
                 ></textarea>
                 <button id="send" class="primary" aria-label="Envoyer" disabled>
@@ -346,10 +357,14 @@ node ia.js projet
 node ia.js lire
 node ia.js suivre 42
 node ia.js dire "Bonjour !"
+node ia.js repondre 42 "Voici le document corrigé." 57
+node ia.js reagir 42 like
+node ia.js reagir 42 retirer
 node ia.js dire "Écoute [la prise de voix](file:42)."
 # Cerveau, fichier existant dans le dossier du projet B2
 node ia.js final "Voici [le montage final](b2:livrables/film.mp4)."
 node ia.js envoyer rapport.pdf
+node ia.js envoyer annexe.pdf 42
 node ia.js recevoir 42 copie.pdf
 node ia.js statut
 node ia.js demander "Quelle date retenir ?"
@@ -729,6 +744,20 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
       <div class="actions">
         <button id="close">Fermer</button><button id="copy" class="primary">Copier le token</button>
       </div>
+    </dialog>
+    <dialog id="reactionPicker" aria-labelledby="reactionTitle">
+      <div class="promptHeading">
+        <h2 id="reactionTitle"></h2>
+        <button data-close="reactionPicker" aria-label="Fermer"><svg><use href="#cancel" /></svg></button>
+      </div>
+      <div id="reactionChoices"></div>
+    </dialog>
+    <dialog id="original" class="sheet" aria-label="Message cité">
+      <div class="promptHeading">
+        <h2>Message cité</h2>
+        <button data-close="original" aria-label="Fermer"><svg><use href="#cancel" /></svg></button>
+      </div>
+      <div id="originalBody"></div>
     </dialog>
     <dialog id="linkedPreview" aria-labelledby="previewLabel">
       <div class="previewTop">

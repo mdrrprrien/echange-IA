@@ -61,6 +61,12 @@ test("Le client transmet les crédits de Muse et adresse une commande audio à M
     return JSON.parse(stdout);
   };
   assert.deepEqual((await run("final", "Prêt")).body, { text: "Prêt", final: true });
+  assert.deepEqual(await run("repondre", "#42", "Merci", "57"), {
+    url: "/api/messages", body: { replyTo: 42, text: "Merci", attachments: [57] },
+  });
+  assert.deepEqual(await run("reagir", "42", "retirer"), {
+    url: "/api/reactions", body: { event: 42, reaction: null },
+  });
   assert.deepEqual((await run("dire", "@muse Bonjour")).body, { text: "@muse Bonjour" });
   const delivery = "Voici [la vidéo](b2:montages/Été (2).mp4) et [le son](file:42).";
   assert.deepEqual((await run("final", delivery)).body, { text: delivery, final: true });

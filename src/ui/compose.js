@@ -1,4 +1,4 @@
-import { handles, suggest } from "./mentions.js";
+import { excerpt, handles, suggest } from "./mentions.js";
 
 const MiB = 1024 * 1024;
 
@@ -97,7 +97,7 @@ export function attachMentions(draft, menu, node, getProject) {
   };
 }
 
-export function initComposer({ $, node, icon, request, show, sent, uploaded }) {
+export function initComposer({ $, node, icon, request, show, sent, uploaded, names }) {
   let queue = [], sending = false, uploading = false, linked = false;
   let generation = 0;
   const draft = $("draft"), status = $("sendStatus");
@@ -117,8 +117,38 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded }) {
     $("storageFolder").textContent = linked ? project.bucket + " / " + project.folder + "/" : "";
   }
 
+  let quote = null, lookup = 0;
   function enableSend() {
-    $("send").disabled = sending || (!draft.value.trim() && !queue.length);
+    $("send").disabled = sending || quote === "pending" || (!draft.value.trim() && !queue.length);
+  }
+
+  function reply(item) {
+    if (sending && item) return;
+    lookup++;
+    quote = item;
+    $("replyDraft").hidden = !item;
+    $("replyAuthor").textContent = item ? "Réponse à " + names[item.agent] + " · #" + item.id : "";
+    $("replyText").textContent = item ? excerpt(item) : "";
+    enableSend();
+    if (item) draft.focus();
+  }
+  $("cancelReply").onclick = () => {
+    reply(null);
+    draft.focus();
+  };
+  async function byNumber(number) {
+    const serial = ++lookup;
+    quote = "pending";
+    $("replyDraft").hidden = false;
+    $("replyAuthor").textContent = "Message #" + number;
+    $("replyText").textContent = "Recherche…";
+    enableSend();
+    try {
+      const result = await request("events?event=" + number);
+      if (serial === lookup) reply(result.items[0]);
+    } catch (error) {
+      if (serial === lookup) $("replyText").textContent = error.message + " Retirez cette citation pour continuer.";
+    }
   }
 
   function renderQueue() {
@@ -138,6 +168,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded }) {
       };
       $("queued").append(button);
     }
+    $("cancelReply").disabled = sending;
     draft.disabled = $("attach").disabled = $("chooseB2").disabled = sending;
     enableSend();
   }
@@ -146,6 +177,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded }) {
     generation++;
     sending = uploading = false;
     queue = [];
+    reply(null);
     $("composer").reset();
     $("documentsInput").value = $("subfolder").value = "";
     $("uploadDocs").disabled = $("subfolder").disabled = false;
@@ -157,6 +189,13 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded }) {
   function validate(file) {
     if (!file.size) throw Error(file.name + " est vide.");
     if (file.size > 90 * MiB) throw Error(file.name + " dépasse 90 Mio.");
+  }
+
+  function validateAttachment(file) {
+    validate(file);
+    if (file.size <= MiB && file.name.trim().length > 150)
+      throw Error("Le nom d’une pièce jointe locale est limité à 150 caractères.");
+    if (!linked && file.size > MiB) throw Error("Liez un bucket B2 pour dépasser 1 Mio par fichier.");
   }
 
   async function upload(file, path, version) {
@@ -176,12 +215,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded }) {
     e.target.value = "";
     try {
       if (files.length + queue.length > 5) throw Error("Cinq pièces jointes maximum par message.");
-      for (const file of files) {
-        validate(file);
-        if (file.size <= MiB && file.name.trim().length > 150)
-          throw Error("Le nom d’une pièce jointe locale est limité à 150 caractères.");
-        if (!linked && file.size > MiB) throw Error("Liez un bucket B2 pour dépasser 1 Mio par fichier.");
-      }
+      files.forEach(validateAttachment);
       for (const file of files) queue.push({ file, name: file.name, size: file.size });
       status.textContent = files.some(f => f.size > MiB) ? "Les fichiers de plus de 1 Mio seront déposés dans B2 à l’envoi." : "";
       renderQueue();
@@ -191,7 +225,12 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded }) {
     }
   };
 
-  draft.oninput = enableSend;
+  draft.oninput = () => {
+    const match = /^#([1-9]\d*)[ \t]+/.exec(draft.value);
+    if (!match) return enableSend();
+    draft.setRangeText("", 0, match[0].length, "preserve");
+    byNumber(match[1]);
+  };
   draft.onkeydown = e => {
     if (e.defaultPrevented) return;
     if (e.key === "Enter" && !e.shiftKey && !e.isComposing) {
@@ -209,25 +248,14 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded }) {
     try {
       const body = new FormData();
       body.set("text", draft.value);
-      const storage = [];
-      for (const part of queue) {
-        if (part.file && part.size > MiB) {
-          status.textContent = "Dépôt B2 de " + part.name + "…";
-          const path = "discussion/" + crypto.randomUUID() + "/" + part.name;
-          const saved = await upload(part.file, path, version);
-          if (version !== generation) return;
-          // Une nouvelle tentative après un échec réutilise le dépôt réussi.
-          part.path = saved.path;
-          delete part.file;
-        }
-        if (part.path) storage.push({ path: part.path, size: part.size });
-        else body.append("file", part.file);
-      }
-      body.set("storage", JSON.stringify(storage));
+      if (quote) body.set("replyTo", quote.id);
+      await prepareFiles(queue, body, status);
+      if (version !== generation) return;
       status.textContent = "Envoi…";
       await request("messages", "POST", body);
       if (version !== generation) return;
       queue = [];
+      reply(null);
       draft.value = status.textContent = "";
       sent();
     } catch (error) {
@@ -243,6 +271,25 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded }) {
       }
     }
   };
+
+  async function prepareFiles(parts, body, progress) {
+    const version = generation;
+    const storage = [];
+    for (const part of parts) {
+      if (part.file && part.size > MiB) {
+        progress.textContent = "Dépôt B2 de " + part.name + "…";
+        const path = "discussion/" + crypto.randomUUID() + "/" + part.name;
+        const saved = await upload(part.file, path, version);
+        if (version !== generation) throw Error("Session fermée.");
+        // Une nouvelle tentative après un échec réutilise le dépôt réussi.
+        part.path = saved.path;
+        delete part.file;
+      }
+      if (part.path) storage.push({ path: part.path, size: part.size });
+      else body.append("file", part.file);
+    }
+    body.set("storage", JSON.stringify(storage));
+  }
 
   function attachRemote(file) {
     if (sending || queue.length >= 5 || queue.some(p => p.path === file.path)) {
@@ -285,5 +332,5 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded }) {
       }
     }
   };
-  return { update, reset, attachRemote };
+  return { update, reset, attachRemote, reply, prepareFiles, validateAttachment };
 }

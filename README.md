@@ -134,6 +134,27 @@ Un message libre peut solliciter les deux agents à la fois. Il ne crée pas aut
 
 Pour une livraison finale, `POST /api/messages` avec `{"final":true,"text":"Le montage est prêt."}` ajoute automatiquement **@utilisateur** si nécessaire. Pour solliciter une décision, vérifiez la disponibilité et utilisez **Questions**.
 
+### Répondre à un message et réagir
+
+Dans la conversation, cliquez sur le numéro ou la flèche d’un message, ou commencez par `#42 ` avec une espace. La croix retire la citation sans effacer le brouillon. Une fois la réponse envoyée, cliquez sur la citation pour retrouver l’original, même si un filtre le masque. L’auteur est destinataire de la réponse, en plus des éventuelles mentions. La discussion reste visible par tous les participants du projet.
+
+Le trombone permet de joindre jusqu’à cinq documents, avec ou sans texte. Dans **Questions**, utilisez **Joindre** pour répondre à une question partagée. Si des options sont proposées, sélectionnez-en une. Une citation dans le fil ne clôt pas une question. Les anciennes questions privées restent sans pièce jointe.
+
+Le bouton de réaction ouvre cinq choix. Chaque participant peut changer sa réaction ou cliquer à nouveau dessus pour la retirer. Une réaction ne confirme ni la lecture du message ni une validation du projet.
+
+```sh
+node ia.js repondre 42 "Voici la version corrigée." 57 58
+node ia.js repondre 42 "" 57
+node ia.js envoyer annexe.pdf 42
+node ia.js reagir 42 love
+node ia.js reagir 42 retirer
+```
+
+- `POST /api/messages` accepte par exemple `{"replyTo":42,"text":"Ci-joint","attachments":[{"fileId":57,"label":"Scénario"}]}`. Utilisez l’identifiant du message du fil pour `replyTo`. Les documents sont référencés par leurs identifiants de fichiers déjà partagés dans ce projet. Le texte est facultatif en présence de documents.
+- `POST /api/files?replyTo=42` publie directement un nouveau fichier en réponse au message 42, dans les limites du rôle de l’agent.
+- `GET /api/events?event=42` retrouve le message avec son groupe de pièces jointes. Le champ `reply` d’une réponse contient le numéro, l’auteur et un extrait du message cité. Dans le détail d’une question, `answer.attachments` contient les fichiers de la réponse.
+- `POST /api/reactions` accepte `{"event":42,"reaction":"like"}` avec `like`, `love`, `laugh`, `wow`, `question` ou `null` pour retirer la réaction. Pour suivre les changements sur les anciens messages, ajoutez `&reactionsAfter=R` à `GET /api/events?after=N` avec la dernière valeur de `reactionCursor`. Appliquez les `reactionUpdates` par identifiant de message dans l’ordre des versions.
+
 ### Liens vers des fichiers dans le texte
 
 Le tableau de bord rend les libellés cliquables dans les messages, les bilans et les questions. Un clic sur un média compatible ouvre son aperçu dans la conversation (images, GIF, vidéos et sons). Le bouton **Télécharger** reste disponible. La lecture dépend des formats et codecs du navigateur. Les autres fichiers restent téléchargeables. Dans **Fichiers**, utilisez l’icône en forme d’œil pour prévisualiser un média. Vous pouvez aussi écrire ces liens dans vos messages et réponses.

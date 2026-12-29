@@ -1,5 +1,6 @@
 import { previewType, jobKinds } from "./formats.js";
 import { fileLinks, mentionsIn } from "./mentions.js";
+import { initThread } from "./thread.js";
 import { initComposer, attachMentions } from "./compose.js";
 import { initExplorer } from "./explorer.js";
 import { initActivity } from "./activity.js";
@@ -574,6 +575,7 @@ const activity = initActivity({
   discardRow,
 });
 const composer = initComposer({
+  names,
   $,
   node,
   icon,
@@ -589,6 +591,18 @@ const composer = initComposer({
   },
 });
 
+const thread = initThread({
+  $,
+  node,
+  icon,
+  names,
+  request,
+  notify,
+  composer,
+  entry,
+  discardRow,
+  getItems: () => items,
+});
 const explorer = initExplorer({
   $,
   node,
@@ -606,6 +620,7 @@ const explorer = initExplorer({
 function disconnected() {
   wideChat(false);
   for (const d of document.querySelectorAll("dialog[open]")) d.close();
+  thread.reset();
   composer.reset();
   explorer.reset();
   activity.reset();
@@ -693,7 +708,7 @@ async function request(path, method = "GET", data, headers = {}) {
   const timeout =
     data instanceof Blob
       ? 180000
-      : ["storage/test", "project", "projects", "messages"].includes(path)
+      : data instanceof FormData || ["storage/test", "project", "projects", "messages"].includes(path)
         ? 45000
         : 15000;
   const res = await fetch(scoped(path), {
@@ -707,7 +722,8 @@ async function request(path, method = "GET", data, headers = {}) {
     disconnected();
     throw new Error("Connexion requise");
   }
-  if (res.status === 404 && path.startsWith("events") && projectId !== 1) location.replace("/");
+  if (res.status === 404 && (path === "events" || path.startsWith("events?after=")) && projectId !== 1)
+    location.replace("/");
   if (!res.ok) throw new Error(result.error || "Erreur de connexion");
   return result;
 }
@@ -990,17 +1006,16 @@ function entry(parts) {
   const content = node("div", null, "content");
   const meta = node("div", null, "meta");
   const time = new Date(item.time).toLocaleTimeString("fr-FR");
-  meta.append(
-    node("strong", names[item.agent]),
-    node("time", time),
-    node("span", "#" + item.id, "number"),
-  );
+  meta.append(node("strong", names[item.agent]), node("time", time));
   content.append(meta);
   if (item.mentioned) {
     row.classList.add("forMe");
     meta.append(node("span", "Pour vous", "mention admin"));
   }
+  row.append(avatar(item.agent), content);
+  thread.decorate(row, content, meta, item);
   if (item.text) content.append(markedText("div", item.questionText ?? item.text, "message"));
+  if (item.attachments?.length) content.append(questionGallery(item.attachments));
   if (item.questionFiles?.length) content.append(questionGallery(item.questionFiles));
   for (const part of parts) {
     if (!part.name) continue;
@@ -1017,7 +1032,7 @@ function entry(parts) {
     link.setAttribute("aria-label", "Télécharger " + part.name);
     content.append(attachment(part, link));
   }
-  row.append(avatar(item.agent), content);
+  thread.badges(row, item);
   return row;
 }
 
@@ -1087,7 +1102,16 @@ function render(bottom = false) {
   const filtered = [...groups.values()].filter(
     (parts) =>
       !q ||
-      parts.some((i) => [i.name, displayText(i), i.path].some((s) => s?.toLowerCase().includes(q))),
+      parts.some((i) =>
+        [
+          i.name,
+          displayText(i),
+          i.path,
+          "#" + i.id,
+          i.reply?.text,
+          ...(i.attachments ?? []).map((f) => f.label),
+        ].some((s) => s?.toLowerCase().includes(q)),
+      ),
   );
   // Réutiliser les lignes encore présentes. Détacher une vidéo du DOM coupe sa lecture.
   const list = $("list");
@@ -1400,7 +1424,9 @@ async function sync() {
   let delay = 4000;
   try {
     const first = $("dash").hidden;
-    const result = await request("events" + (items.length ? "?after=" + items.at(-1).id : ""));
+    const result = await request(
+      "events" + (items.length ? "?after=" + items.at(-1).id + thread.query() : ""),
+    );
     if (version !== epoch) return;
     const readsChanged = JSON.stringify(reads) !== JSON.stringify(result.reads);
     reads = result.reads;
@@ -1416,6 +1442,8 @@ async function sync() {
     if (!items.length) previous = result.more;
     else if (result.more) delay = 100;
     items.push(...result.items);
+    thread.update(result);
+    if (result.reactionUpdates?.length === 100) delay = 100;
     if (result.items.some((item) => item.name)) explorer.changed();
     $("auth").hidden = true;
     $("dash").hidden = false;
@@ -1638,6 +1666,7 @@ function questionRow(q) {
     answer.append(node("strong", "Votre réponse"), node("time", date(q.answered)));
     if (q.answer.label) answer.append(node("p", q.answer.label));
     if (q.answer.text) answer.append(markedText("p", q.answer.text));
+    if (q.answer.attachments?.length) answer.append(questionGallery(q.answer.attachments));
     form.append(answer);
   } else {
     const field = node("textarea", null);
@@ -1645,9 +1674,15 @@ function questionRow(q) {
     field.rows = 3;
     field.name = "text";
     field.value = draft?.text ?? "";
-    form.oninput = () =>
-      drafts.set(q.id, { text: field.value, selected: Number(new FormData(form).get("selected")) });
-    field.required = q.kind === "text";
+    const parts = draft?.parts ?? [];
+    const saveDraft = () =>
+      drafts.set(q.id, {
+        text: field.value,
+        selected: Number(new FormData(form).get("selected")),
+        parts,
+      });
+    form.oninput = saveDraft;
+    field.required = q.kind === "text" && !parts.length;
     field.placeholder = field.required ? "Votre réponse…" : "Commentaire facultatif…";
     field.setAttribute("aria-label", field.placeholder);
     const submit = node(
@@ -1656,13 +1691,56 @@ function questionRow(q) {
       "primary",
     );
     submit.append(icon("arrow"));
+    const progress = node("small", "", "answerProgress");
+    const documents = node("div", null, "answerFiles");
     if (q.shared) {
       const editor = node("div", null, "replyEditor");
       const menu = node("div", null, "mentionMenu");
       menu.id = "reply-mentions-" + q.id;
       attachMentions(field, menu, node, () => project);
       editor.append(menu, field);
-      form.append(editor, submit);
+      const input = node("input", null);
+      input.type = "file";
+      input.multiple = true;
+      input.hidden = true;
+      const attach = node("button", "Joindre", "secondary");
+      attach.prepend(icon("clip"));
+      attach.type = "button";
+      attach.onclick = () => input.click();
+      function listFiles() {
+        field.required = q.kind === "text" && !parts.length;
+        documents.replaceChildren(
+          ...parts.map((part, index) => {
+            const remove = node("button", part.name);
+            remove.type = "button";
+            remove.title = "Retirer " + part.name;
+            remove.append(icon("cancel"));
+            remove.onclick = () => {
+              parts.splice(index, 1);
+              saveDraft();
+              listFiles();
+            };
+            return remove;
+          }),
+        );
+      }
+      input.onchange = () => {
+        try {
+          const files = Array.from(input.files);
+          if (parts.length + files.length > 5) throw Error("Cinq documents maximum.");
+          files.forEach(composer.validateAttachment);
+          parts.push(...files.map((file) => ({ file, size: file.size, name: file.name })));
+          saveDraft();
+          listFiles();
+        } catch (error) {
+          notify(error);
+        }
+        input.value = "";
+      };
+      listFiles();
+      const actions = node("div", null, "answerActions");
+      actions.append(attach, submit);
+      form.append(editor, documents, input, actions, progress);
     } else form.append(field, submit);
     form.onsubmit = async (e) => {
       e.preventDefault();
@@ -1671,7 +1749,16 @@ function questionRow(q) {
       try {
         const data = { text: field.value.trim() };
         if (q.options.length) data.selected = Number(new FormData(form).get("selected"));
-        await request("questions/" + q.id + "/answer", "POST", data);
+        let body = data;
+        if (parts.length) {
+          body = new FormData(form);
+          body.set("text", data.text);
+          for (const control of form.elements) control.disabled = true;
+          await composer.prepareFiles(parts, body, progress);
+          if (version !== epoch) return;
+          progress.textContent = "Envoi…";
+        }
+        await request("questions/" + q.id + "/answer", "POST", body);
         if (version !== epoch) return;
         notify(new Error("Réponse envoyée à " + names[q.agent] + "."));
         loadedRevision = -1;
@@ -1682,7 +1769,8 @@ function questionRow(q) {
       } catch (e) {
         notify(e);
       } finally {
-        submit.disabled = false;
+        progress.textContent = "";
+        for (const control of form.elements) control.disabled = false;
       }
     };
   }
