@@ -409,7 +409,9 @@ function showInfo() {
   $("projectTitle").textContent = p.title;
   $("projectState").textContent =
     labels[p.mode] + " · " + states[p.state] + (p.approved ? " · Version autorisée" : "");
-  $("mission").textContent = p.objective || "Aucun objectif défini.";
+  const objective = p.objective || "Aucun objectif défini.";
+  if ($("mission").textContent !== objective) $("mission").textContent = objective;
+  $("editObjective").hidden = !p.objective;
   $("activity").textContent =
     "Cerveau · " +
     (p.last ? date(p.last) : "Aucune activité enregistrée") +
@@ -444,7 +446,7 @@ function showInfo() {
     ? "Backblaze B2 · " + p.bucket + "/" + p.folder + "/"
     : p.folder + "/ · Stockage local. Vous pouvez associer un bucket B2 en modifiant le projet.";
   $("editProject").hidden = p.state === "running";
-  $("editProject").textContent = p.state === "review" ? "Demander une révision" : "Modifier";
+  $("editProject").textContent = p.state === "review" ? "Demander une révision" : "Paramètres";
   const button = $("transition");
   button.hidden = !p.objective;
   button.textContent =
@@ -470,6 +472,42 @@ function showInfo() {
     if (!p.notes.length) $("notebook").append(node("small", "Aucune note enregistrée."));
   }
 }
+let originalObjective;
+function objectiveEditor(open) {
+  $("objectiveView").hidden = $("projectActions").hidden = open;
+  $("objectiveForm").hidden = !open;
+  $("objectiveError").textContent = "";
+  originalObjective = open ? project.objective : null;
+  $("objectiveText").value = originalObjective ?? "";
+  if (open) $("objectiveText").focus();
+  else if ($("projectSheet").open) $("editObjective").focus();
+}
+$("editObjective").onclick = () => objectiveEditor(true);
+$("cancelObjective").onclick = $("projectSheet").onclose = () => objectiveEditor(false);
+$("objectiveForm").onsubmit = async (e) => {
+  e.preventDefault();
+  const version = epoch;
+  const input = $("objectiveText");
+  const save = $("saveObjective");
+  const cancel = $("cancelObjective");
+  save.disabled = cancel.disabled = input.readOnly = true;
+  $("objectiveError").textContent = "";
+  try {
+    const result = await request("project/objective", "POST", {
+      objective: input.value,
+      previous: originalObjective,
+    });
+    if (version !== epoch) return;
+    project.objective = result.objective;
+    showInfo();
+    objectiveEditor(false);
+    await sync();
+  } catch (error) {
+    if (version === epoch) $("objectiveError").textContent = error.message;
+  } finally {
+    save.disabled = cancel.disabled = input.readOnly = false;
+  }
+};
 function openInfo() {
   $("museFeedback").textContent = $("twinFeedback").textContent = "";
   $("projectError").textContent = "";

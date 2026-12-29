@@ -31,6 +31,9 @@
       <symbol id="video" viewBox="0 0 24 24">
         <rect x="2" y="5" width="14" height="14" rx="3"/><path d="M16 10l6-3v10l-6-3"/>
       </symbol>
+      <symbol id="objective" viewBox="0 0 24 24">
+        <path d="m15 5 4 4M4 20l5-1L21 7a2.83 2.83 0 0 0-4-4L5 15z"/>
+      </symbol>
       <symbol id="document" viewBox="0 0 24 24">
         <path d="M5 3h9l5 5v13H5zM14 3v5h5M9 13h6m-6 4h4"/>
       </symbol>
@@ -587,8 +590,23 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
         </button>
       </div>
       <p id="projectState"></p>
-      <div id="mission"></div>
-      <div class="sheetButtons">
+      <div id="objectiveView">
+        <button id="editObjective" aria-controls="objectiveForm">
+          <svg aria-hidden="true"><use href="#objective" /></svg>Modifier l’objectif
+        </button>
+        <div id="mission"></div>
+      </div>
+      <form id="objectiveForm" hidden>
+        <label for="objectiveText">Objectif du projet</label>
+        <textarea id="objectiveText" rows="8" maxlength="12000" required aria-describedby="objectiveHint"></textarea>
+        <small id="objectiveHint">Les agents verront la nouvelle consigne en relisant le projet. L’état du projet et les accès au stockage restent inchangés.</small>
+        <div id="objectiveError" class="danger" role="alert"></div>
+        <div class="sheetButtons">
+          <button type="button" id="cancelObjective">Annuler</button>
+          <button class="primary" id="saveObjective">Enregistrer</button>
+        </div>
+      </form>
+      <div class="sheetButtons" id="projectActions">
         <button id="editProject">Modifier</button><button id="transition" class="primary"></button>
       </div>
       <section id="production">

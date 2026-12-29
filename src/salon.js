@@ -251,6 +251,11 @@ export class Salon extends DurableObject {
       requireSession();
       return this.projects.save(data, null, requireSession);
     }
+    if (path === "/admin/project/objective" && method === "POST") {
+      const data = await parse(request, 150000);
+      requireSession();
+      return this.projects.updateObjective(id, data);
+    }
     if (path === "/admin/project" && method === "POST") {
       const data = await parse(request, 65536);
       requireSession();

@@ -1016,6 +1016,34 @@ async function newSalon(folder) {
   return { admin, key, post, read, dash, upload, files };
 }
 
+test("Modifier la consigne conserve la session, le travail et les autres projets", async () => {
+  const { admin, key, read, post, dash } = await newSalon("objectif-actif");
+  const other = await newSalon("objectif-autre");
+  const a = await key("A"), b = await key("B"), c = await key("C");
+  await post(a, "work", { task: "Dessiner", next: "Vérifier" }, 200);
+  const before = (await dash()).project;
+  assert.equal(before.state, "running");
+  const previous = before.objective;
+  const objective = "Préparer une affiche en couleur.\nLivrer le PDF.";
+  const path = "project/objective";
+  await status(call("/admin/" + path, { method: "POST", token: a, data: { objective } }), 401);
+  for (const invalid of ["  ", 42, "a".repeat(12001)]) {
+    await status(admin(path, { objective: invalid }), 400);
+  }
+  await status(admin(path, { previous, objective }), 200);
+  await status(admin(path, { previous, objective }), 200);
+  await status(admin(path, { previous, objective: "Modification concurrente" }), 409);
+  const after = await dash();
+  assert.deepEqual(after.project, { ...before, objective });
+  assert.equal(after.items.filter(e => e.notice === "objective" && e.agent === "system").length, 1);
+  assert.equal((await other.dash()).project.objective, previous);
+  for (const token of [a, b, c]) assert.equal((await read(token, "project")).objective, objective);
+  assert.equal((await read(a, "context")).project.objective, objective);
+  await status(admin("state", { state: "paused" }), 200);
+  await status(admin(path, { objective: previous }), 200);
+  assert.equal((await dash()).project.state, "paused");
+});
+
 test("La recherche de pièces jointes couvre les anciens messages et respecte le projet et l’auteur", async () => {
   const room = await newSalon("index-fichiers");
   await status(call("/admin/file-list"), 401);
@@ -1580,6 +1608,13 @@ test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des cl�
   const { id } = await (await status(post("projects", config), 201)).json();
   const admin = await (await call("/admin/events?project=" + id, { cookie })).json();
   assert.equal(admin.project.endpoint, "https://" + host);
+  const callsBefore = [authCount, signedCount];
+  const objective = "Produire un court métrage";
+  const updated = await status(post("project/objective?project=" + id, { objective }), 200);
+  assert.deepEqual(await updated.json(), { objective });
+  assert.deepEqual([authCount, signedCount], callsBefore);
+  const revised = await (await call("/admin/events?project=" + id, { cookie })).json();
+  assert.deepEqual(revised.project, { ...admin.project, objective });
   assert.doesNotMatch(JSON.stringify(admin), /test-id|test-secret|credentials|applicationKey|keyId/);
   const { token } = await (await post("tokens/A?project=" + id, {})).json();
   const ctx = await (await call("/api/context", { token })).text();

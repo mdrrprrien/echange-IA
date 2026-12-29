@@ -17,6 +17,8 @@ for (const agent of ["A","B","C"]) {
       "&project=5\nAuthorization: Bearer " + token));
     assert.doesNotMatch(plain, /ia_[0-9a-f]{64}/);
     for (const prompt of [plain, full]) {
+      assert.ok(prompt.startsWith("Lis ce prompt en entier avant toute action"));
+      assert.ok(prompt.includes("GET /api/project quand l’objectif change"));
       assert.doesNotMatch(prompt, /Node\.js|ia\.js|ECHANGE_TOKEN|ECHANGE_URL|secret-test|path-test|token-test|hash-test|ADMIN_PASSWORD|SECRET_/);
       for (const word of ["POST /api/seen", "attachments", "fileId", "label"])
         assert.ok(prompt.includes(word), word);

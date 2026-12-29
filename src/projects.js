@@ -416,6 +416,19 @@ export class Projects {
     }
     return { bucket, folder, alias: config.alias ?? null, endpoint, credentials };
   }
+  updateObjective(id, { objective, previous }) {
+    const value = required(objective, 12000, "Objectif détaillé");
+    return this.storage.transactionSync(() => {
+      const current = this.get(id).objective;
+      if (current === value) return json({ objective: current });
+      if (previous !== undefined && previous !== current)
+        reject(409, "L’objectif a changé depuis l’ouverture. Copiez votre texte, puis rouvrez l’éditeur pour comparer les versions.");
+      // Ne pas passer par save() : cette modification conserve la session et le stockage.
+      this.sql.exec("UPDATE projects SET objective=? WHERE id=?", value, id);
+      this.notice(id, "objective", "L’utilisateur a modifié l’objectif du projet.");
+      return json({ objective: value });
+    });
+  }
   async save(data, id, check) {
     const title = required(data.title, 80, "Nom du projet"),
       objective = required(data.objective, 12000, "Objectif détaillé");

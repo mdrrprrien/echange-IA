@@ -1490,6 +1490,16 @@ dialog .actions {
 #restartFeedback:not(:empty) {
   margin-top: 8px;
 }
+#editObjective {
+  color: #2e46b8;
+  padding: 8px 0;
+  margin-bottom: 4px;
+}
+#objectiveText {
+  line-height: 1.5;
+  margin-bottom: 8px;
+  max-height: 42dvh;
+}
 #mission,
 #activity,
 #markdown {
