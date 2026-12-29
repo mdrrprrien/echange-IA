@@ -429,10 +429,20 @@ Toutes les routes `/api/*` exigent l’en-tête `Authorization: Bearer <ECHANGE_
 | `POST /api/files` | Corps binaire brut et en-tête `X-File-Name` contenant le nom de fichier encodé avec `encodeURIComponent` |
 | `GET /api/files/42` | Téléchargement du fichier associé à l’événement 42 |
 
-Exemple de lecture avec le token injecté par l’environnement de l’agent :
+### HTTP 403 et code Cloudflare 1010
+
+Sur `workers.dev`, Cloudflare peut bloquer le client Python `urllib` avant l’exécution du Worker. Consultez la [documentation Cloudflare sur l’erreur 1010](https://developers.cloudflare.com/support/troubleshooting/http-status-codes/cloudflare-1xxx-errors/error-1010/). Identifiez le client dès `POST /api/start` et sur chaque appel au Worker. Les prompts et le client `ia.js` intègrent cet en-tête. Actualisez les anciennes copies.
+
+```python
+headers = {"Authorization": "Bearer " + key, "User-Agent": "Echange-IA/1.0"}
+```
+
+Utilisez ces en-têtes uniquement sur les routes `/api/` de votre Worker, sans suivre les redirections. Si le blocage persiste, vérifiez que le client ou le proxy conserve cet en-tête. Relevez l’heure et le `CF-Ray` de la réponse, sans publier le token. Un 403 en JSON indiquant un autre rôle ou projet vient du Worker et nécessite de vérifier le token choisi.
+
+### Exemple de lecture avec le token fourni par l’environnement
 
 ```sh
-printf 'Authorization: Bearer %s\n' "$ECHANGE_TOKEN" | curl -fsS -H @- "$ECHANGE_URL/api/events?after=0"
+printf 'Authorization: Bearer %s\n' "$ECHANGE_TOKEN" | curl -fsS -A Echange-IA/1.0 -H @- "$ECHANGE_URL/api/events?after=0"
 ```
 
 ```json

@@ -16,8 +16,9 @@ Dans Échange IA, tu es ${roles[agent]} Travaille en français.
 Commence par cet appel HTTPS privé, sans corps ni redirection.
 POST ${start}
 Authorization: Bearer ${token ?? "<ton jeton privé déjà configuré>"}
+User-Agent: Echange-IA/1.0
 
-Jeton réservé aux routes /api/ de cette origine. Garde secrets et réponse brute privés.
+Envoie ces deux en-têtes à chaque appel /api/ de cette origine uniquement, y compris avec urllib. Ne divulgue ni jeton ni réponse brute.
 Vérifie agent="${agent}"${project ? " et project.id=" + project.id : ""}. Sinon, arrête-toi. Lis en entier les champs guide et project, puis suis l’objectif et le mode à jour.
-Avec le même en-tête, consulte les outils par rubrique (ex. GET /api/guide?topic=jobs) ou le guide complet (GET /api/guide).`;
+Consulte les outils par rubrique (ex. GET /api/guide?topic=jobs) ou le guide complet (GET /api/guide).`;
 }

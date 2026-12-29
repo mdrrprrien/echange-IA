@@ -22,15 +22,24 @@ async function main() {
     const res = await fetch(new URL("/api/" + path, url.origin), {
       method: body === undefined ? "GET" : "POST",
       body,
-      headers: { ...headers, Authorization: "Bearer " + ECHANGE_TOKEN },
+      headers: { ...headers, Authorization: "Bearer " + ECHANGE_TOKEN, "User-Agent": "Echange-IA/1.0" },
       redirect: "error",
       signal: AbortSignal.timeout(/^(storage|files)/.test(path) ? 180000 : 30000),
     });
     if (!res.ok) {
-      const details = await res.json().catch(() => ({}));
-      throw Object.assign(Error(res.status + " " + (details.error || res.statusText)), {
-        status: res.status,
-      });
+      const body = await res.text();
+      let message = res.statusText;
+      if (res.status === 403 && /error code:\s*1010\b/i.test(body)) {
+        message = "Cloudflare 1010. Vérifiez que le client ou son proxy transmet User-Agent: Echange-IA/1.0 au Worker.";
+      } else {
+        try {
+          const details = JSON.parse(body);
+          if (typeof details?.error === "string") message = details.error;
+        } catch {
+          // Ne pas afficher une page de blocage ou une réponse brute du proxy.
+        }
+      }
+      throw Object.assign(Error(res.status + " " + message), { status: res.status });
     }
     return res;
   }

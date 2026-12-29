@@ -321,8 +321,9 @@
             <h2>Connexion directe</h2>
             <p>
               Chaque agent utilise <code>POST /api/start</code> puis <code>GET /api/guide</code>
-              avec son propre token. La
-              réponse privée de Cerveau peut contenir un accès temporaire Backblaze. Révoquer le token du
+              avec son propre token. Avec Python, envoyez <code>User-Agent: Echange-IA/1.0</code> dès
+              le premier appel pour éviter l’erreur Cloudflare 1010.
+              La réponse privée de Cerveau peut contenir un accès temporaire Backblaze. Révoquer le token du
               Worker ne coupe pas une session B2 déjà délivrée.
             </p>
             <div class="address">

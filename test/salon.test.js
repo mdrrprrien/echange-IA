@@ -1031,10 +1031,11 @@ test("Le Worker sert un démarrage court et les rubriques du seul rôle authenti
   for (const agent of ["A", "B", "C"]) {
     const token = await key(agent);
     const prompt = agentPrompt(agent, origin, original, token);
-    const [, url, auth] = prompt.match(/^POST (https:\/\/\S+)\nAuthorization: (.+)$/m);
+    const [, url, auth, client] = prompt.match(/^POST (https:\/\/\S+)\nAuthorization: (.+)\nUser-Agent: (.+)$/m);
+    assert.equal(client, "Echange-IA/1.0");
     assert.equal(new URL(url).origin, origin);
     const response = await status(mf.dispatchFetch(url, {
-      method: "POST", headers: { Authorization: auth },
+      method: "POST", headers: { Authorization: auth, "User-Agent": client },
     }), 200);
     const start = await response.json();
     assert.equal(start.agent, agent);

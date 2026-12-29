@@ -78,3 +78,26 @@ test("Le client transmet les crédits de Muse et adresse une commande audio à M
   assert.equal((await run("commander", "FLOW", "music", "--muse", "Piano")).body.assignee, "B");
   await assert.rejects(run("credits", "generation", "-1"), /Utilisez credits/);
 });
+
+test("Le client s’identifie et distingue Cloudflare 1010 des refus JSON du Worker", async (t) => {
+  const calls = [];
+  const server = createServer((req, res) => {
+    calls.push([req.method, req.headers["user-agent"]]);
+    res.writeHead(403);
+    res.end(req.method === "GET"
+      ? "error code: 1010\nconfidentiel"
+      : JSON.stringify({ error: "Commande réservée à l’autre agent." }));
+  });
+  await new Promise(resolve => server.listen(0, "127.0.0.1", resolve));
+  t.after(() => server.close());
+  const run = (...args) => promisify(execFile)(process.execPath, [resolve("ia.js"), ...args], {
+    env: { ...process.env, ECHANGE_URL: "http://127.0.0.1:" + server.address().port, ECHANGE_TOKEN: "test" },
+  });
+  await assert.rejects(run("moi"), (err) => {
+    assert.match(err.stderr, /403 Cloudflare 1010.*User-Agent/);
+    assert.doesNotMatch(err.stderr, /confidentiel/);
+    return true;
+  });
+  await assert.rejects(run("dire", "Bonjour"), /403 Commande réservée à l’autre agent/);
+  assert.deepEqual(calls, [["GET", "Echange-IA/1.0"], ["POST", "Echange-IA/1.0"]]);
+});
