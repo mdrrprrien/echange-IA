@@ -2851,3 +2851,118 @@ a.inlineFile svg:last-child {
     grid-column: 2;
   }
 }
+
+#copyPanel {
+  border: 1px solid #d5d6d1;
+  background: white;
+  border-radius: 9px;
+  margin-top: 16px;
+  min-width: 0;
+}
+#copyPanel:has(#copyHistory:checked) {
+  border-color: #e95620;
+}
+#copyPanel .copySwitch,
+#copyFiles label {
+  display: flex;
+  gap: 10px;
+  cursor: pointer;
+  margin: 0;
+  padding: 11px 12px;
+}
+#copyPanel input[type=checkbox] {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin: 3px 0 0;
+  padding: 0;
+  accent-color: #c44214;
+}
+#copyPanel .copySwitch:has(:checked) {
+  background: #fff2eb;
+  border-radius: 9px 9px 0 0;
+}
+#copySettings {
+  padding: 12px;
+}
+#copyStatus, #copyProgress {
+  color: #854224;
+  font-size: 14px;
+  font-weight: 600;
+}
+#copyProgress {
+  margin-top: 12px;
+}
+#copyUntil {
+  width: 100%;
+  max-width: 100%;
+  font-size: 14px;
+  text-overflow: ellipsis;
+  padding-right: 28px;
+  appearance: auto;
+}
+#copyPreview, #copyOptions > small, #copyHelp {
+  margin-top: 8px;
+}
+.copyTools {
+  display: flex;
+  align-items: center;
+  flex-wrap: wrap;
+  gap: 4px;
+  margin-top: 12px;
+  font-size: 14px;
+}
+.copyTools strong {
+  margin-right: auto;
+}
+.copyTools button {
+  font-size: 13px;
+  padding: 7px;
+  color: #344aa9;
+}
+#copyFiles {
+  max-height: min(230px, 35vh);
+  overflow: auto;
+  overscroll-behavior: contain;
+  border-block: 1px solid var(--faint);
+  margin-top: 6px;
+}
+#copyFiles label {
+  font-size: 14px;
+  padding: 9px 4px;
+  overflow-wrap: anywhere;
+}
+#copyFiles label:hover, #copyFiles label:has(:checked) {
+  background: var(--paper);
+}
+#copyFiles label + label {
+  border-top: 1px solid var(--faint);
+}
+.meta .imported {
+  font-size: 12px;
+  font-weight: 500;
+  color: var(--dim);
+}
+#copyJump {
+  display: flex;
+  gap: 8px;
+  margin-top: 10px;
+}
+#copyJump input {
+  flex: 1;
+  width: 0;
+  min-width: 0;
+  margin: 0;
+}
+#copyJump button {
+  font-size: 13px;
+  padding: 8px;
+}
+#copyError {
+  color: #a32123;
+}
+#b2:not(.needed) #b2Required,
+#b2.reused #b2Required,
+#b2.needed:not(.reused) #b2Mode {
+  display: none;
+}

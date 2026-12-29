@@ -7,6 +7,7 @@ import { DurableObject } from "cloudflare:workers";
 import { fileSearch, relativePath } from "./storage.js";
 import { excerpt, reactions, recipients } from "./ui/mentions.js";
 import { Projects, migrate, addressedTo } from "./projects.js";
+import { historyPage } from "./history.js";
 import { Questions } from "./questions.js";
 import { seal, unseal } from "./tokens.js";
 
@@ -257,8 +258,15 @@ export class Salon extends DurableObject {
       if (!agents.includes(role)) fail(400, "Agent inconnu.");
       return json({ guide: agentGuide(role, this.projects.get(id)) });
     }
+    if (path === "/admin/history" && method === "GET")
+      return historyPage(this.sql, id, cursor(url.searchParams, "before"));
+    if (path === "/admin/projects/import" && method === "POST") {
+      const data = await parse(request);
+      requireSession();
+      return this.projects.continueImport(id, data, requireSession);
+    }
     if (path === "/admin/projects" && method === "POST") {
-      const data = await parse(request, 65536);
+      const data = await parse(request, MiB);
       requireSession();
       return this.projects.save(data, null, requireSession, id);
     }
@@ -449,7 +457,7 @@ export class Salon extends DurableObject {
   flowCredits(project) {
     const [report] = this.sql.exec(
       `SELECT c.event, e.time, c.reason, c.remaining, c.job FROM flow_credits c
-       JOIN events e ON e.id=c.event WHERE c.project=? ORDER BY c.event DESC LIMIT 1`,
+       JOIN events e ON e.id=c.event WHERE c.project=? AND e.imported IS NULL ORDER BY c.event DESC LIMIT 1`,
       project,
     );
     return report ?? null;
@@ -564,7 +572,7 @@ export class Salon extends DurableObject {
       const { id } = this.target(project, agent, event);
       const rows = this.sql
         .exec(
-          `SELECT id,agent,time,text,name,size,batch,path,mentions,question,reply,attachments,reactions,reactionVersion
+          `SELECT id,agent,time,text,name,size,batch,path,mentions,question,reply,attachments,reactions,reactionVersion,imported
          FROM events WHERE project=? AND id BETWEEN ? AND ? AND coalesce(batch,id)=? ORDER BY id`,
           project,
           id,
@@ -588,7 +596,7 @@ export class Salon extends DurableObject {
     const order = forward ? "ASC" : "DESC";
     const items = this.sql
       .exec(
-        `SELECT id,agent,time,text,name,size,batch,path,mentions,question,notice,reply,attachments,reactions,reactionVersion FROM events WHERE project=? AND ${where} ORDER BY id ${order} LIMIT ?`,
+        `SELECT id,agent,time,text,name,size,batch,path,mentions,question,notice,reply,attachments,reactions,reactionVersion,imported FROM events WHERE project=? AND ${where} ORDER BY id ${order} LIMIT ?`,
         project,
         after ?? before ?? Number.MAX_SAFE_INTEGER,
         limit + 1,

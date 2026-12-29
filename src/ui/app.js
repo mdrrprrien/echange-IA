@@ -1,5 +1,6 @@
 import { previewType, jobKinds } from "./formats.js";
 import { fileLinks, mentionsIn } from "./mentions.js";
+import { initImport } from "./import.js";
 import { initThread } from "./thread.js";
 import { initComposer, attachMentions } from "./compose.js";
 import { initExplorer } from "./explorer.js";
@@ -181,6 +182,7 @@ const form = $("brief"),
   fields = form.elements;
 let b2Revision = 0;
 const reuseBucket = $("reuseBucket");
+const historyImport = initImport({ $, node, date, names, request });
 function updateStorageChoice() {
   const reuse = reuseBucket.checked;
   $("manualB2").hidden = reuse;
@@ -189,6 +191,7 @@ function updateStorageChoice() {
   $("b2Mode").textContent = reuse
     ? "Connexion du projet ouvert"
     : fields.bucket.readOnly ? "Configuré" : "Facultatif";
+  $("b2").classList.toggle("reused", reuse);
   b2Hint();
 }
 reuseBucket.onchange = () => {
@@ -213,7 +216,13 @@ function forgetB2() {
   fields.keyId.value = fields.applicationKey.value = "";
   b2Hint();
 }
-$("editor").onclose = forgetB2;
+$("editor").onclose = () => {
+  forgetB2();
+  historyImport.reset(null);
+};
+$("editor").oncancel = event => {
+  if (form.inert) event.preventDefault();
+};
 $("testB2").onclick = async () => {
   const revision = ++b2Revision;
   const data = { existing: form.dataset.edit === "true", folder: fields.folder.value };
@@ -245,6 +254,7 @@ function edit(existing) {
   $("projectSheet").close();
   form.reset();
   form.dataset.edit = existing ? "true" : "false";
+  historyImport.reset(existing ? null : project);
   $("briefError").textContent = "";
   $("editorTitle").textContent = existing ? "Objectif du projet" : "Nouvelle conversation";
   $("saveProject").textContent = existing ? "Enregistrer" : "Créer la conversation";
@@ -275,12 +285,25 @@ form.onsubmit = async (e) => {
   $("saveProject").disabled = true;
   $("briefError").textContent = "";
   try {
-    const result = await request(existing ? "project" : "projects", "POST", data);
+    historyImport.prepare(data);
+    form.inert = true;
+    const progress = $("copyProgress");
+    progress.hidden = !data.history;
+    progress.textContent = "Préparation de la copie…";
+    if (data.history) progress.scrollIntoView({ block: "nearest" });
+    let result = await request(existing ? "project" : "projects", "POST", data);
+    while (result.ticket) {
+      progress.textContent = "Copie B2 · Fichier " + (result.done + 1) + " sur " + result.total +
+        ". Gardez cette fenêtre ouverte.";
+      result = await request("projects/import", "POST", { ticket: result.ticket });
+    }
     forgetB2();
     go(result.id, true);
   } catch (e) {
     $("briefError").textContent = e.message;
   } finally {
+    form.inert = false;
+    $("copyProgress").hidden = true;
     $("saveProject").disabled = false;
   }
 };
@@ -736,7 +759,7 @@ function disconnected() {
 async function request(path, method = "GET", data, headers = {}) {
   const json = !(data instanceof FormData || data instanceof Blob);
   const timeout =
-    data instanceof Blob
+    data instanceof Blob || path === "projects/import"
       ? 180000
       : data instanceof FormData || ["storage/test", "project", "projects", "messages"].includes(path)
         ? 45000
@@ -1038,6 +1061,7 @@ function entry(parts) {
   const time = new Date(item.time).toLocaleTimeString("fr-FR");
   meta.append(node("strong", names[item.agent]), node("time", time));
   content.append(meta);
+  if (item.imported) meta.append(node("span", "Historique", "imported"));
   if (item.mentioned) {
     row.classList.add("forMe");
     meta.append(node("span", "Pour vous", "mention admin"));

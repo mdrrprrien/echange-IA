@@ -8,6 +8,7 @@ import mentions from "./ui/mentions.js?raw";
 import formats from "./ui/formats.js?raw";
 import activity from "./ui/activity.js?raw";
 import app from "./ui/app.js?raw";
+import importUI from "./ui/import.js?raw";
 import thread from "./ui/thread.js?raw";
 import compose from "./ui/compose.js?raw";
 import explorer from "./ui/explorer.js?raw";
@@ -33,6 +34,7 @@ const assets = new Map([
   ["/formats.js", [formats, "text/javascript"]],
   ["/activity.js", [activity, "text/javascript"]],
   ["/app.js", [app, "text/javascript"]],
+  ["/import.js", [importUI, "text/javascript"]],
   ["/thread.js", [thread, "text/javascript"]],
   ["/compose.js", [compose, "text/javascript"]],
   ["/explorer.js", [explorer, "text/javascript"]],

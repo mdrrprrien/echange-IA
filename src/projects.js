@@ -1,8 +1,10 @@
+import { copyHistory, planHistory } from "./history.js";
 import { pollSeconds } from "./watch.js";
 import { Jobs } from "./jobs.js";
 import { fileLinks, forReader } from "./ui/mentions.js";
 import {
   connectB2,
+  copyObject,
   endpointUrl,
   loadCredentials,
   relativePath,
@@ -34,7 +36,7 @@ function required(s, max, label) {
 
 // Les pièces d’un même envoi héritent des destinataires. La veille et son
 // accusé de lecture doivent toujours porter sur le même ensemble de messages.
-const forProducer = `agent<>? AND (
+const forProducer = `imported IS NULL AND agent<>? AND (
     question IS NOT NULL OR (mentions IS NULL AND agent IN ('A','admin'))
     OR EXISTS (SELECT 1 FROM json_each(events.mentions) WHERE value=?)
   ) AND NOT EXISTS (SELECT 1 FROM jobs WHERE jobs.id=events.id AND assignee<>?)`;
@@ -46,6 +48,8 @@ export function addressedTo(event, role) {
   }
   if (event.reply) event.replyTo = event.reply.id;
   if (event.reactionVersion == null) delete event.reactionVersion;
+  if (event.imported == null) delete event.imported;
+  else event.imported = true;
   if (event.notice == null) delete event.notice;
   if (event.question == null) delete event.question;
   const mentions = event.mentions ? JSON.parse(event.mentions) : [];
@@ -83,6 +87,8 @@ export function migrate(storage) {
         sql.exec("ALTER TABLE events ADD COLUMN " + field + (field === "reactionVersion" ? " INTEGER" : " TEXT"));
     }
     sql.exec("CREATE INDEX IF NOT EXISTS project_reactions ON events(project,reactionVersion) WHERE reactionVersion IS NOT NULL");
+    if (!eventColumns.some((row) => row.name === "imported"))
+      sql.exec("ALTER TABLE events ADD COLUMN imported INTEGER");
     if (!eventColumns.some((row) => row.name === "notice"))
       sql.exec("ALTER TABLE events ADD COLUMN notice TEXT");
     if (!eventColumns.some((row) => row.name === "question"))
@@ -117,6 +123,11 @@ export function migrate(storage) {
  INSERT OR IGNORE INTO projects (id,title,objective,mode,folder) VALUES (1,'Salon initial','','step','salon-initial');
  CREATE TABLE IF NOT EXISTS b2_connections (
    project INTEGER PRIMARY KEY, endpoint TEXT NOT NULL, credentials BLOB NOT NULL
+ );
+ CREATE TABLE IF NOT EXISTS history_imports(
+   ticket TEXT PRIMARY KEY, source INTEGER NOT NULL, folder TEXT NOT NULL UNIQUE COLLATE NOCASE,
+   bucket TEXT NOT NULL COLLATE NOCASE, draft TEXT NOT NULL, credentials BLOB,
+   done INTEGER NOT NULL DEFAULT 0, expires INTEGER NOT NULL
  );
  CREATE TABLE IF NOT EXISTS notes(project INTEGER, name TEXT, text TEXT, edited INTEGER, PRIMARY KEY(project,name));
  CREATE TABLE IF NOT EXISTS brain_work(
@@ -171,6 +182,7 @@ export class Projects {
     this.storage = ctx.storage;
     this.sql = ctx.storage.sql;
     this.env = env;
+    this.transfers = new Set();
   }
   // Ces lignes partagent le curseur du fil. Seul le Worker peut en créer.
   notice(id, kind, text) {
@@ -373,6 +385,8 @@ export class Projects {
     return { ...config, ...(await loadCredentials(this.env, config, row.credentials)) };
   }
   checkFolder(id, folder) {
+    if (this.sql.exec("SELECT 1 FROM history_imports WHERE folder=? AND expires>?", folder, Date.now()).toArray().length)
+      reject(409, "Une copie est déjà en cours dans ce dossier.");
     if (
       this.sql.exec("SELECT 1 FROM projects WHERE folder=? AND id<>?", folder, id || 0).toArray().length
     )
@@ -460,11 +474,74 @@ export class Projects {
       objective = required(data.objective, 12000, "Objectif détaillé");
     const { mode } = data;
     if (!modes.includes(mode)) reject(400, "Choisissez un mode de travail.");
+    if (data.history !== undefined && (id || !sourceId))
+      reject(400, "Seul un nouveau projet peut reprendre une conversation.");
+    const plan = data.history === undefined ? null : planHistory(this.sql, sourceId, data.history);
     const { folder, bucket, alias, endpoint, credentials } = await this.prepareStorage(data, id, check, {
       sourceId,
     });
     check();
+    const draft = { title, objective, mode, folder, bucket, alias, endpoint: endpoint ?? null, plan };
+    if (!plan?.remote.length) return this.commit(id, draft, credentials);
+    if (!bucket) reject(400, "Choisissez un bucket de destination ou décochez les fichiers B2.");
+    // Un seul objet B2 par requête. La réservation ne contient que les clés
+    // chiffrées, et le projet reste invisible jusqu’à la dernière copie.
+    const ticket = crypto.randomUUID();
+    this.sql.exec("DELETE FROM history_imports WHERE expires<=?", Date.now());
+    this.checkFolder(null, folder);
+    this.sql.exec(
+      "INSERT INTO history_imports(ticket,source,folder,bucket,draft,credentials,expires) VALUES(?,?,?,?,?,?,?)",
+      ticket, sourceId, folder, bucket, JSON.stringify(draft), credentials ?? null, Date.now() + idle,
+    );
+    await this.schedule();
+    return json({ ticket, done: 0, total: plan.remote.length }, 202);
+  }
+
+  async continueImport(source, { ticket }, check) {
+    if (typeof ticket !== "string") reject(400, "Référence de copie invalide.");
+    const [row] = this.sql.exec(
+      "SELECT * FROM history_imports WHERE ticket=? AND source=? AND expires>?", ticket, source, Date.now(),
+    );
+    if (!row) reject(404, "Copie expirée ou inconnue. Relancez la création.");
+    if (this.transfers.has(ticket)) reject(409, "Transfert en cours.");
+    this.transfers.add(ticket);
+    const draft = JSON.parse(row.draft);
+    const path = draft.plan.remote[row.done];
+    const verify = () => {
+      check();
+      if (!this.sql.exec("SELECT 1 FROM history_imports WHERE ticket=? AND expires>?", ticket, Date.now()).toArray().length)
+        reject(409, "Copie expirée. Relancez la création.");
+    };
+    try {
+      const from = await this.connection(this.get(source));
+      const to = { bucket: draft.bucket, endpoint: draft.endpoint, folder: draft.folder, alias: draft.alias };
+      if (row.credentials) Object.assign(to, await loadCredentials(this.env, to, row.credentials));
+      verify();
+      await copyObject(this.env, from, to, path, verify);
+      verify();
+      const done = row.done + 1, total = draft.plan.remote.length;
+      if (done < total) {
+        this.sql.exec("UPDATE history_imports SET done=?, expires=? WHERE ticket=?", done, Date.now() + idle, ticket);
+        return json({ ticket, done, total }, 202);
+      }
+      return this.commit(null, draft, row.credentials, ticket);
+    } catch (error) {
+      this.sql.exec("DELETE FROM history_imports WHERE ticket=?", ticket);
+      if (error instanceof Response && error.status !== 401) {
+        const { error: detail } = await error.json();
+        reject(error.status, "Copie de « " + path + " » impossible. " + detail +
+          " Aucun projet créé. Les fichiers déjà transférés restent dans le dossier cible.");
+      }
+      throw error;
+    } finally {
+      this.transfers.delete(ticket);
+    }
+  }
+
+  commit(id, draft, credentials, ticket) {
+    const { title, objective, mode, folder, bucket, alias, endpoint, plan } = draft;
     return this.storage.transactionSync(() => {
+      if (ticket) this.sql.exec("DELETE FROM history_imports WHERE ticket=?", ticket);
       this.checkFolder(id, folder);
       const creating = !id;
       if (creating) {
@@ -504,6 +581,7 @@ export class Projects {
           endpoint,
           credentials,
         );
+      if (plan) copyHistory(this.storage, id, plan);
       return json({ id }, creating ? 201 : 200);
     });
   }
@@ -575,6 +653,8 @@ export class Projects {
       .exec(
         `
       SELECT min(deadline) AS next FROM (
+        SELECT min(expires) AS deadline FROM history_imports
+        UNION ALL
         SELECT min(deadline) AS deadline FROM watch_deadlines
         UNION ALL
         SELECT min(CASE WHEN w.waiting IS NOT NULL
@@ -593,6 +673,7 @@ export class Projects {
   }
   expire() {
     const now = Date.now();
+    this.sql.exec("DELETE FROM history_imports WHERE expires<=?", now);
     // Une échéance nulle signale une perte de contact déjà annoncée.
     const lost = this.sql
       .exec("UPDATE watch_deadlines SET deadline=NULL WHERE deadline<? RETURNING project,role", now)
@@ -855,6 +936,8 @@ export class Projects {
     return json({ sent: true, channel: "dashboard" });
   }
   sharedBucket(id, bucket) {
+    if (this.sql.exec("SELECT 1 FROM history_imports WHERE bucket=? AND expires>? LIMIT 1", bucket, Date.now()).toArray().length)
+      return true;
     return !!this.sql
       .exec("SELECT 1 FROM projects WHERE bucket=? AND id<>? LIMIT 1", bucket, id)
       .toArray().length;

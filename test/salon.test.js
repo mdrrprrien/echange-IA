@@ -1407,6 +1407,193 @@ function mockRange(request, bytes) {
   });
 }
 
+test("Copie du fil jusqu’au message inclus, liens, pièces locales, questions et confidentialité", async () => {
+  const { admin, key, read, post, upload, dash } = await newSalon("historique");
+  const a = await key("A"), b = await key("B");
+  const start = await post(a, "messages", { text: "@muse Première intention" });
+  const doc = await upload(a, "note.txt", "Exemple");
+  const omit = await upload(a, "autre.txt", "Privé");
+  const response = await post(b, "messages", {
+    replyTo: start.id, text: "[Voir](file:" + doc + ") ou [ignorer](file:" + omit + ")",
+    attachments: [{ fileId: doc, label: "Texte" }, omit],
+  });
+  await post(a, "reactions", { event: response.id, reaction: "love" }, 200);
+  await post(b, "flow-credits", { reason: "start", remaining: 245 });
+  await post(a, "questions", { text: "Ce document ?", attachments: [doc, omit] });
+  const through = (await dash()).items.at(-1).id;
+  const late = await upload(a, "tard.txt", "Après");
+  const before = await dash();
+  const data = { title: "Suite", folder: "historique-suite", objective: "Suite du projet", mode: "step" };
+  const create = history => admin("projects", { ...data, history });
+  await status(call("/admin/history"), 401);
+  const page = await (await status(admin("history", undefined, "GET"), 200)).json();
+  assert.equal(page.items[0].id, late);
+  assert.equal(page.items.find(i => i.id === doc).files[0].key, doc);
+  await status(create({ through, files: [late] }), 400);
+  await status(create({ through, files: ["../essai"] }), 400);
+  await status(create({ through: 999999, files: [] }), 404);
+  await status(admin("project", { ...data, history: { through, files: [] } }), 400);
+  const { id } = await (await status(create({ through, files: [doc] }), 201)).json();
+  const cookie = await login();
+  const view = await (await status(call("/admin/events?project=" + id, { cookie }), 200)).json();
+  assert.equal(view.items.length, before.items.length - 1);
+  assert.ok(view.items.every(e => e.id > late && e.imported));
+  assert.deepEqual(view.items.map(e => e.time), before.items.slice(0, -1).map(e => e.time));
+  assert.equal(view.project.flowCredits, null);
+  const [first, file, skipped, quoted, credit, question] = view.items;
+  assert.equal(quoted.replyTo, first.id);
+  assert.equal(quoted.text, "[Voir](file:" + file.id + ") ou ignorer (fichier non copié)");
+  assert.deepEqual(quoted.reactions, { A: "love" });
+  assert.equal(quoted.attachments.length, 1);
+  assert.equal(quoted.attachments[0].fileId, file.id);
+  assert.equal(skipped.name, null);
+  assert.equal(question.attachments.length, 1);
+  assert.equal(question.attachments[0].fileId, file.id);
+  assert.equal(view.inbox.pending, 0);
+  assert.equal(credit.agent, "B");
+  assert.doesNotMatch(JSON.stringify(view.items), /tard.txt|Après/);
+  const issue = async role => (await (await status(call("/admin/tokens/" + role + "?project=" + id, {
+    cookie, method: "POST",
+  }), 201)).json()).token;
+  const muse = await issue("B"), twin = await issue("C");
+  assert.equal((await read(muse, "watch")).items.length, 0);
+  assert.ok(!(await read(twin, "events")).items.some(e => e.id === credit.id));
+  assert.equal(await (await status(call("/api/files/" + file.id, { token: muse }), 200)).text(), "Exemple");
+  for (const bad of [doc, omit, skipped.id])
+    await status(call("/api/files/" + bad, { token: muse }), 404);
+  assert.deepEqual((await dash()).items, before.items);
+});
+
+test("Historique paginé et borne au début d’un envoi groupé", async () => {
+  const { admin, dash, key, post } = await newSalon("lots-import");
+  const cookie = await login();
+  const project = (await dash()).project.id;
+  const form = new FormData();
+  form.set("text", "Groupe");
+  for (const file of ["a.txt", "b.txt"]) form.append("file", new Blob([file]), file);
+  const encoded = new globalThis.Response(form);
+  const response = await status(call("/admin/messages?project=" + project, {
+    cookie, method: "POST", body: await encoded.arrayBuffer(),
+    headers: { "Content-Type": encoded.headers.get("content-type") },
+  }), 201);
+  const [first, second] = (await response.json()).items;
+  const a = await key("A");
+  for (let i = 0; i < 101; i++) await post(a, "messages", { text: "Après " + i });
+  const latest = await (await admin("history", undefined, "GET")).json();
+  assert.equal(latest.items.length, 100);
+  const older = await (await admin("history?before=" + latest.next, undefined, "GET")).json();
+  assert.equal(older.items.at(-1).id, first.id);
+  const draft = { title: "Copie", objective: "Test", mode: "review", folder: "copie-lots" };
+  const { id } = await (await status(admin("projects", {
+    ...draft, history: { through: first.id, files: [second.id] },
+  }), 201)).json();
+  const result = await (await status(call("/admin/events?project=" + id, { cookie }), 200)).json();
+  assert.equal(result.items.length, 2);
+  assert.equal(result.items[0].text, "Groupe");
+  assert.equal(result.items[0].name, null);
+  assert.equal(result.items[1].name, "b.txt");
+  assert.equal(result.items[1].batch, result.items[0].id);
+  const all = await (await status(admin("projects", {
+    ...draft, folder: "copie-tout", history: { through: latest.items[0].id, files: [] },
+  }), 201)).json();
+  const last = await (await status(call("/admin/events?project=" + all.id, { cookie }), 200)).json();
+  assert.equal(last.items.at(-1).text, "Après 100");
+  assert.equal(last.more, true);
+});
+
+test("Transfert d’historique B2 entre deux buckets et dans un même bucket, sans écrasement", async () => {
+  const host = "s3.eu-central-003.backblazeb2.com";
+  const objects = new Map([
+    ["bucket-source/source/notes/été.txt", "Dossier de création"],
+    ["bucket-source/source/piste.wav", "Exemple son"],
+    ["bucket-cible/conflit/piste.wav", "Ne pas modifier"],
+  ]);
+  const sha = bytes => createHash("sha1").update(bytes).digest("hex");
+  const mock = async request => {
+    const url = new URL(request.url);
+    const auth = request.headers.get("Authorization");
+    const reply = data => new Response(JSON.stringify(data));
+    if (url.pathname.endsWith("/b2_authorize_account")) {
+      const bucket = atob(auth.slice(6)).split(":")[0];
+      return reply({ accountId: "test", authorizationToken: bucket, apiInfo: { storageApi: {
+        downloadUrl: "https://f001.backblazeb2.com", apiUrl: "https://api001.backblazeb2.com",
+        s3ApiUrl: "https://" + host,
+        allowed: { namePrefix: null, buckets: [{ name: bucket, id: bucket }],
+          capabilities: ["listBuckets", "readFiles", "listFiles", "writeFiles"] },
+      } } });
+    }
+    if (url.pathname.endsWith("/b2_list_buckets"))
+      return reply({ buckets: [{ bucketId: auth, bucketType: "allPrivate" }] });
+    if (url.pathname.endsWith("/b2_list_file_names")) {
+      const { prefix } = await request.json();
+      const bytes = objects.get(auth + "/" + prefix);
+      return reply({ files: bytes === undefined ? [] : [{
+        fileName: prefix, contentLength: Buffer.byteLength(bytes), contentSha1: sha(bytes),
+      }] });
+    }
+    if (url.pathname.endsWith("/b2_get_upload_url"))
+      return reply({ uploadUrl: "https://pod-1.backblaze.com/upload", authorizationToken: auth });
+    if (url.pathname === "/upload") {
+      const name = decodeURIComponent(request.headers.get("X-Bz-File-Name"));
+      const raw = Buffer.from(await request.arrayBuffer());
+      const bytes = raw.subarray(0, -40);
+      assert.equal(raw.subarray(-40).toString(), sha(bytes));
+      objects.set(auth + "/" + name, bytes.toString());
+      return reply({ fileName: name, contentSha1: sha(bytes) });
+    }
+    if (url.hostname === host) {
+      if (url.searchParams.has("list-type")) return new Response("<ListBucketResult/>");
+      const path = decodeURIComponent(url.pathname.slice(1));
+      assert.ok(auth.includes("Credential=" + path.split("/")[0] + "/"));
+      return objects.has(path) ? new Response(objects.get(path)) : new Response("", { status: 404 });
+    }
+    return new Response("Inattendu", { status: 400 });
+  };
+  await mf.setOptions(options({ ADMIN_USERNAME: username, ADMIN_PASSWORD: password }, mock));
+  const cookie = await login();
+  const post = (path, data) => call("/admin/" + path, { cookie, method: "POST", data });
+  const base = { title: "Film", mode: "auto", objective: "Montage", endpoint: host, applicationKey: "test" };
+  const { id } = await (await status(post("projects", { ...base, folder: "source", bucket: "bucket-source",
+    keyId: "bucket-source" }), 201)).json();
+  const { items: [msg] } = await (await status(post("messages?project=" + id, {
+    text: "[Lire](b2:notes/été.txt)", storage: [{ path: "piste.wav", size: 11 }],
+  }), 201)).json();
+  const draft = { ...base, folder: "suite", bucket: "bucket-cible", keyId: "bucket-cible",
+    history: { through: msg.id, files: ["notes/été.txt", "piste.wav"] } };
+  const create = data => post("projects?project=" + id, data);
+  const next = ticket => post("projects/import?project=" + id, { ticket });
+  const prepare = async data => (await (await status(create(data), 202)).json()).ticket;
+  await status(create({ ...draft, history: { through: msg.id, files: ["inconnu"] } }), 400);
+  const ticket = await prepare(draft);
+  await status(create(draft), 409);
+  await status(post("projects/import", { ticket }), 404);
+  assert.deepEqual(await (await status(next(ticket), 202)).json(), { ticket, done: 1, total: 2 });
+  const { id: target } = await (await status(next(ticket), 201)).json();
+  await status(next(ticket), 404);
+  assert.equal(objects.get("bucket-cible/suite/notes/été.txt"), "Dossier de création");
+  assert.equal(objects.get("bucket-cible/suite/piste.wav"), "Exemple son");
+  const view = await (await status(call("/admin/events?project=" + target, { cookie }), 200)).json();
+  assert.equal(view.items[0].text, "[Lire](b2:notes/été.txt)");
+  const file = await status(call("/admin/files/" + view.items[0].id + "?project=" + target, { cookie }), 200);
+  assert.equal(await file.text(), "Exemple son");
+  const partial = { title: "Autre", mode: "step", folder: "partage", objective: "Suite", reuseBucket: true,
+    history: { through: msg.id, files: ["piste.wav"] } };
+  const shared = await prepare(partial);
+  const other = await (await status(next(shared), 201)).json();
+  const feed = await (await status(call("/admin/events?project=" + other.id, { cookie }), 200)).json();
+  assert.equal(feed.items[0].text, "Lire (fichier non copié)");
+  assert.equal(objects.get("bucket-source/partage/piste.wav"), "Exemple son");
+  assert.ok(!objects.has("bucket-source/partage/notes/été.txt"));
+  const conflict = await prepare({ ...draft, folder: "conflit", title: "Copie refusée" });
+  await status(next(conflict), 409);
+  assert.equal(objects.get("bucket-cible/conflit/piste.wav"), "Ne pas modifier");
+  const retry = await prepare({ ...draft, folder: "conflit", title: "Copie refusée" });
+  objects.delete("bucket-source/source/piste.wav");
+  await status(next(retry), 404);
+  const source = await (await status(call("/admin/events?project=" + id, { cookie }), 200)).json();
+  assert.ok(!source.projects.some(p => p.title === "Copie refusée"));
+});
+
 test("La réutilisation exige une connexion source et une session administrateur", async () => {
   const { admin, dash } = await newSalon("source-sans-bucket");
   const config = { title: "Nouvelle mission", objective: "Créer un film", mode: "step", folder: "autre-mission" };

@@ -36,6 +36,16 @@ Au premier démarrage, décrivez le projet dans le formulaire. Pour les suivants
 
 Le mode guide les agents. Le Worker contrôle l’accès aux données et les transitions de l’état du projet. Il ne peut pas superviser les actions des modèles dans des outils externes. Le statut de disponibilité s’applique à toutes les conversations. Les tokens, les fils, les comparaisons, les fichiers et les notes sont cloisonnés par conversation. La rotation d’un token conserve les données du même rôle dans ce projet.
 
+### Reprendre une partie de la conversation
+
+1. Ouvrez le projet source et cliquez sur **+ Nouvelle**. Donnez au nouveau projet son propre dossier, son nom, son objectif et son mode.
+2. Cochez **Reprendre l’historique du projet ouvert**. Sélectionnez le dernier message à inclure. Pour une longue discussion, saisissez son numéro et cliquez sur **Aller au message**. La sélection démarre au début du fil et inclut tout l’envoi groupé du dernier message, même si les messages précédents ne sont plus affichés.
+3. Cochez les pièces jointes et les fichiers liés dans le texte à reprendre. Par défaut, seul le texte est copié. **Tout sélectionner** inclut tous les fichiers de cette partie du fil. Les liens non retenus deviennent du texte. Les autres fichiers du dossier et les notes privées restent dans le projet source.
+4. Les pièces locales restent locales. Pour les fichiers B2, cochez **Réutiliser le bucket du projet ouvert** ou configurez un autre bucket privé dans **Stockage Backblaze B2**. Le Worker copie la version actuelle de chaque objet sélectionné dans le nouveau dossier, au même chemin relatif. Les règles habituelles de taille et les frais éventuels de transfert B2 s’appliquent.
+5. Cliquez sur **Créer la conversation** et gardez la fenêtre ouverte. Le projet apparaît après les transferts. Si une copie échoue, les objets déjà déposés peuvent rester dans le dossier cible. Une nouvelle tentative réutilise un objet identique si B2 fournit la même empreinte et la même taille. Un fichier différent au même chemin bloque la copie. Si la fenêtre se ferme, la réservation expire après dix minutes d’inactivité.
+
+Les auteurs, dates, mentions, citations et réactions restent visibles. Les numéros du nouveau fil sont attribués à nouveau. Les messages marqués **Historique** servent de contexte aux IA. Les questions et les commandes ne sont pas relancées. Les tokens, accusés de lecture et sessions de travail ne sont pas repris.
+
 ### Activer Twin (C) dans une conversation
 
 Dans **Accès API**, cliquez sur **Activer Twin**, puis sur **Copier le prompt avec token** dans sa carte. Donnez ce prompt à une session Twin qui dispose des outils voulus. Mettez aussi à jour les instructions de Cerveau et de Muse avec les prompts de cette version. Leurs tokens restent valides. Une conversation sans token C continue de fonctionner à deux.

@@ -268,6 +268,11 @@ export async function remote(env, project, request, url, check, wholeBucket = fa
       },
     });
   }
+  return uploadFile(call, check, prefix, path, request.body, size, sha);
+}
+
+async function uploadFile(call, check, prefix, path, body, size, sha) {
+  const name = encode(prefix + path);
   const upload = await call("get_upload_url");
   check();
   const stream = new FixedLengthStream(size + (sha ? 0 : 40));
@@ -282,10 +287,44 @@ export async function remote(env, project, request, url, check, wholeBucket = fa
       },
       body: stream.readable,
     }),
-    sha ? request.body.pipeTo(stream.writable) : appendChecksum(request.body, stream.writable),
+    sha ? body.pipeTo(stream.writable) : appendChecksum(body, stream.writable),
   ]);
   const file = await result.json();
   if (file.fileName !== prefix + path || file.contentSha1 !== (sha || computed))
     error("Vérification B2 impossible.", 502);
   return Response.json({ path, size }, { status: 201 });
+}
+
+// Les clés des deux projets peuvent appartenir à des comptes différents.
+// Ne jamais exposer de lien vers le dossier source dans la nouvelle conversation.
+export async function copyObject(env, from, to, path, check) {
+  relativePath(path);
+  const source = await connectB2(env, from);
+  check();
+  const destination = await connectB2(env, to);
+  check();
+  async function stat(connection) {
+    const name = connection.prefix + path;
+    const { files } = await connection.call("list_file_names", { prefix: name, maxFileCount: 1 });
+    check();
+    return files.find(file => file.fileName === name);
+  }
+  const file = await stat(source);
+  if (!file) error("Objet absent du dossier source.", 404);
+  const size = file.contentLength;
+  if (!Number.isSafeInteger(size) || size < 0 || size > 90 * 1024 * 1024)
+    error("Limite B2 de 90 Mio par fichier.", 413);
+  const existing = await stat(destination);
+  if (existing) {
+    // Une reprise après une coupure ne doit pas remplacer un fichier différent.
+    if (/^[a-f0-9]{40}$/.test(file.contentSha1) && existing.contentSha1 === file.contentSha1 &&
+        existing.contentLength === size) return;
+    error("Un fichier existe déjà à cet emplacement.", 409);
+  }
+  const name = encode(source.prefix + path);
+  const response = source.readS3
+    ? await source.readS3("/" + name)
+    : await send(source.downloadUrl + "/file/" + from.bucket + "/" + name, { headers: source.headers });
+  check();
+  await uploadFile(destination.call, check, destination.prefix, path, response.body, size, null);
 }
