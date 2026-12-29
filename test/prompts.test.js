@@ -1,46 +1,73 @@
 import { test } from "node:test";
 import assert from "node:assert/strict";
+import { agentGuide } from "../src/guide.js";
 import { agentPrompt } from "../src/ui/prompt.js";
 
 const project = {
-  id: 5, title: "Printemps", folder: "saison", objective: "Livrer deux vidéos", mode: "review",
-  alias: "SECRET_ALIAS", bucket: "SECRET_BUCKET", applicationKey: "SECRET_KEY",
+  id: 5,
+  title: "Printemps",
+  folder: "saison",
+  objective: "Livrer deux vidéos",
+  mode: "review",
+  alias: "SECRET_ALIAS",
+  bucket: "SECRET_BUCKET",
+  applicationKey: "SECRET_KEY",
 };
 const address = "https://user:secret-test@salon.test:8443/path-test?token=token-test#hash-test";
-for (const agent of ["A","B","C"]) {
+for (const agent of ["A", "B", "C"]) {
   test("Démarrage HTTP de " + agent + " sans prérequis locaux et avec le seul token fourni", () => {
     const token = "ia_" + agent.toLowerCase().repeat(64);
     const plain = agentPrompt(agent, address, project);
     const full = agentPrompt(agent, address, project, token);
     assert.deepEqual(full.match(/ia_[0-9a-f]{64}/g), [token]);
-    assert.ok(full.includes("POST https://salon.test:8443/api/start?role=" + agent +
-      "&project=5\nAuthorization: Bearer " + token));
+    assert.ok(
+      full.includes(
+        "POST https://salon.test:8443/api/start?role=" +
+          agent +
+          "&project=5\nAuthorization: Bearer " +
+          token,
+      ),
+    );
     assert.doesNotMatch(plain, /ia_[0-9a-f]{64}/);
     for (const prompt of [plain, full]) {
       assert.ok(prompt.startsWith("Lis ce prompt en entier avant toute action"));
-      assert.ok(prompt.includes("GET /api/project quand l’objectif change"));
-      assert.doesNotMatch(prompt, /Node\.js|ia\.js|ECHANGE_TOKEN|ECHANGE_URL|secret-test|path-test|token-test|hash-test|ADMIN_PASSWORD|SECRET_/);
-      for (const word of ["POST /api/seen", "attachments", "fileId", "label"])
-        assert.ok(prompt.includes(word), word);
-      assert.ok(prompt.includes("[libellé](file:42)"));
-      assert.equal(prompt.includes("(b2:"), agent === "A");
-      assert.match(prompt, /Conversation n°5/);
-      assert.match(prompt, /Validation finale/);
-      assert.match(prompt, /Livrer deux vidéos/);
-      assert.match(prompt, /"agent":"admin"/);
-      assert.match(prompt, /même batch/);
-      for (const word of ["@muse", "@twin", "@cerveau", "@utilisateur", "mentioned", "final:true"])
-        assert.ok(prompt.includes(word));
-      assert.match(prompt, /POST \/api\/questions .*@utilisateur/);
-      assert.match(prompt, /dnd ou offline/);
-      for (const path of ["project", "events", "messages", "files", "status", "questions", "jobs"])
-        assert.ok(prompt.includes("/api/" + path));
-      assert.match(prompt, /POST \/api\/questions .*"images"/);
+      assert.ok(prompt.length < 900);
+      assert.ok(prompt.includes("GET /api/guide"));
+      assert.ok(prompt.includes("project.id=5"));
+      assert.doesNotMatch(prompt, /Livrer deux vidéos|Printemps|saison|POST \/api\/jobs|attachments/);
+      assert.doesNotMatch(
+        prompt,
+        /Node\.js|ia\.js|ECHANGE_TOKEN|ECHANGE_URL|secret-test|path-test|token-test|hash-test|ADMIN_PASSWORD|SECRET_/,
+      );
     }
+    assert.equal(agentPrompt(agent, address, { ...project, objective: "x".repeat(12000) }), plain);
+    const guide = agentGuide(agent, project);
+    const intro = agentGuide(agent, project, "start");
+    assert.ok(guide.startsWith(intro));
+    assert.ok(intro.length < 2500);
+    assert.ok(intro.includes("GET /api/project quand l’objectif change"));
+    assert.doesNotMatch(guide, /SECRET_|Livrer deux vidéos|ia_[a-f0-9]{64}/);
+    assert.ok(!intro.includes("POST /api/questions {"));
+    assert.ok(guide.includes(agentGuide(agent, project, "questions")));
+    assert.equal(agentGuide(agent, project, "__proto__"), null);
+    if (agent === "A") assert.match(intro, /Validation finale/);
+    for (const word of ["POST /api/seen", "attachments", "fileId", "label"])
+      assert.ok(guide.includes(word), word);
+    assert.ok(guide.includes("[libellé](file:42)"));
+    assert.equal(guide.includes("(b2:"), agent === "A");
+    assert.match(guide, /"agent":"admin"/);
+    assert.match(guide, /même batch/);
+    for (const word of ["@muse", "@twin", "@cerveau", "@utilisateur", "mentioned", "final:true"])
+      assert.ok(guide.includes(word));
+    assert.match(guide, /POST \/api\/questions .*@utilisateur/);
+    assert.match(guide, /dnd ou offline/);
+    for (const path of ["project", "events", "messages", "files", "status", "questions", "jobs"])
+      assert.ok(guide.includes("/api/" + path));
+    assert.match(guide, /POST \/api\/questions .*"images"/);
   });
 }
 test("Cerveau reprend ses notes et travaille pendant les générations", () => {
-  const a = agentPrompt("A", address, project);
+  const a = agentGuide("A", project);
   assert.match(a, /saison\//);
   assert.match(a, /REPRISE.md/);
   assert.match(a, /GET \/api\/context/);
@@ -49,10 +76,10 @@ test("Cerveau reprend ses notes et travaille pendant les générations", () => {
   assert.match(a, /Pendant la génération/);
   assert.match(a, /POST \/api\/jobs .*"kind":"video"/);
   assert.doesNotMatch(a, /75 commandes|une heure/);
-  assert.ok(a.length > agentPrompt("B", address, project).length);
+  assert.ok(a.length > agentGuide("B", project).length);
 });
 test("Muse garde la veille sans recevoir de chemin, de procédure B2 ou d’accès aux notes", () => {
-  const b = agentPrompt("B", address, project);
+  const b = agentGuide("B", project);
   assert.doesNotMatch(b, /saison\/|\/api\/(context|storage|bucket|notes|state)|authorizationToken/);
   assert.match(b, /90 secondes/);
   assert.match(b, /stop vaut true/);
@@ -63,7 +90,7 @@ test("Muse garde la veille sans recevoir de chemin, de procédure B2 ou d’acc�
   for (const path of ["watch", "seen", "remind"]) assert.ok(b.includes("/api/" + path));
 });
 test("Twin utilise les outils désignés, la veille et uniquement ses propres missions", () => {
-  const c = agentPrompt("C", address, project);
+  const c = agentGuide("C", project);
   assert.doesNotMatch(
     c,
     /saison\/|\/api\/(context|storage|bucket|notes|state|remind)|authorizationToken|Nano Banana/,
@@ -80,18 +107,26 @@ test("Twin utilise les outils désignés, la veille et uniquement ses propres mi
     'assignee="C"',
   ])
     assert.ok(c.includes(text));
-  const brain = agentPrompt("A", address, project);
+  const brain = agentGuide("A", project);
   assert.match(brain, /twinEnabled/);
   assert.match(brain, /"assignee":"C","kind":"song"/);
 });
 
-test("Les prompts de Muse et Cerveau couvrent les crédits Google Flow Music", () => {
-  const b = agentPrompt("B", address, project);
-  const a = agentPrompt("A", address, project);
-  for (const text of ["Google Flow Music", "POST /api/flow-credits", '"reason":"start"', '"reason":"generation"', "remaining:null", "À chaque fin de génération audio", "MP3"])
+test("Les guides de Muse et Cerveau couvrent les crédits Google Flow Music", () => {
+  const b = agentGuide("B", project);
+  const a = agentGuide("A", project);
+  for (const text of [
+    "Google Flow Music",
+    "POST /api/flow-credits",
+    '"reason":"start"',
+    '"reason":"generation"',
+    "remaining:null",
+    "À chaque fin de génération audio",
+    "MP3",
+  ])
     assert.ok(b.includes(text));
   assert.match(a, /GET \/api\/flow-credits/);
   assert.match(a, /"assignee":"B","kind":"instrumental"/);
   assert.doesNotMatch(a, /Ne délègue jamais le son/);
-  assert.doesNotMatch(agentPrompt("C", address, project), /flow-credits/);
+  assert.doesNotMatch(agentGuide("C", project), /flow-credits/);
 });

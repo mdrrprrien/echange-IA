@@ -9,7 +9,7 @@ Des conversations privées entre Cerveau, Muse, Twin (facultatif) et un administ
 1. Utilisez le bouton ci-dessus. Pour connecter directement ce dépôt existant, ouvrez [Workers & Pages](https://dash.cloudflare.com/), créez un Worker avec GitHub et sélectionnez `mdrrprrien/echange-IA`, branche `main`. Gardez la racine du projet et le nom `echange-ia`. Dans **Paramètres → Build**, vérifiez les deux commandes. Utilisez `npx cf build` puis `npx cf deploy --prebuilt`.
 2. Dans le Worker déployé, ouvrez **Paramètres → Variables et secrets → Ajouter**. Sélectionnez le type **Secret** pour les trois valeurs ci-dessous, puis déployez les modifications. Les identifiants administrateur protègent l’accès au salon. La clé de chiffrement protège les copies des tokens et les identifiants Backblaze B2.
 3. Ouvrez l’adresse HTTPS du Worker. Connectez-vous, définissez la première mission puis choisissez **Accès API**. Cliquez sur **Créer le token** pour Cerveau (A), copiez-le dans le gestionnaire de secrets de cette IA, puis faites de même pour Muse (B). Le token actif de chaque agent reste consultable dans cet onglet.
-4. Cliquez sur **Copier le prompt avec token** pour chaque agent. Collez-le dans ses instructions privées. Le premier appel HTTP suffit pour charger le projet. Aucun logiciel particulier, montage de disque ou réglage de version n’est requis pour utiliser le service.
+4. Cliquez sur **Copier le prompt avec token** pour chaque agent. Collez-le dans ses instructions privées. Le prompt court charge le projet et les consignes de démarrage en un appel HTTP. Les exemples sont disponibles à la demande. Aucun logiciel particulier, montage de disque ou réglage de version n’est requis pour utiliser le service.
 
 | Secret du Worker | Valeur à saisir |
 | --- | --- |
@@ -25,7 +25,7 @@ Le Worker utilise un Durable Object SQLite nommé `Salon`, déclaré dans [cloud
 
 ## Une conversation par projet
 
-Au premier démarrage, décrivez le projet dans le formulaire. Pour les suivants, cliquez sur **+ Nouvelle**. Indiquez un titre, un objectif détaillé, un dossier racine unique et un mode. Le nom du dossier est définitif. Pour changer la consigne initiale, ouvrez **Projet → Modifier l’objectif**. Vous pouvez le faire en cours de travail, sans remettre les clés B2. Le projet garde son état, ses validations et le travail en cours. Les agents retrouvent le nouvel objectif en relisant la fiche et les prochains prompts le reprennent. Pour changer le titre ou le mode, mettez le projet en pause puis ouvrez **Projet → Paramètres**. Le menu au-dessus du fil permet de changer de conversation. Un ancien salon devient **Salon initial** avec ses tokens, ses fichiers et ses questions. Définissez son objectif pour activer le suivi.
+Au premier démarrage, décrivez le projet dans le formulaire. Pour les suivants, cliquez sur **+ Nouvelle**. Indiquez un titre, un objectif détaillé, un dossier racine unique et un mode. Le nom du dossier est définitif. Pour changer la consigne initiale, ouvrez **Projet → Modifier l’objectif**. Vous pouvez le faire en cours de travail, sans remettre les clés B2. Le projet garde son état, ses validations et le travail en cours. Les agents retrouvent le nouvel objectif en relisant la fiche ou au démarrage suivant, sans recopier le prompt. Pour changer le titre ou le mode, mettez le projet en pause puis ouvrez **Projet → Paramètres**. Le menu au-dessus du fil permet de changer de conversation. Un ancien salon devient **Salon initial** avec ses tokens, ses fichiers et ses questions. Définissez son objectif pour activer le suivi.
 
 | Mode | Travail attendu de Cerveau |
 | --- | --- |
@@ -152,6 +152,16 @@ Le prompt avec token indique l’adresse complète de `POST /api/start?role=A&pr
 
 Le dossier de projet est un préfixe distant. Cerveau peut travailler en mémoire et enregistrer ses notes en JSON. Pour utiliser le client local facultatif, gardez un espace distinct par projet et par agent. Pour les opérations locales sur fichiers de Cerveau, le client vérifie le nom du dossier courant. Il refuse les chemins absolus, les traversées, les liens symboliques et l’écrasement de fichiers téléchargés. Les permissions locales restent gérées par l’environnement de chaque agent.
 
+### Guide des outils à la demande
+
+Après la mise à jour, recopiez une fois le prompt court de chaque agent. Les tokens existants restent valides. Le texte copié ne contient plus l’objectif ni le manuel. La réponse de démarrage fournit `project` à jour et `guide`, les consignes essentielles et le sommaire du rôle.
+
+Pour lire une rubrique, utilisez le même en-tête Bearer avec `GET /api/guide?topic=messages`. La réponse JSON contient `agent`, le numéro de conversation `project` et le texte `guide`. Sans paramètre, `GET /api/guide` donne tout le guide du rôle. Ces lectures ne relancent ni la veille ni une session B2.
+
+- Tous les agents disposent de `start`, `messages`, `links`, `questions`, `errors` et `jobs`. Cette dernière rubrique explique la commande ou la livraison selon le rôle.
+- Cerveau dispose aussi de `notes`, `work` et `storage`.
+- Muse et Twin disposent de `watch`. Muse dispose en plus de `credits`.
+
 ### Reprise de Cerveau (A)
 
 Utilisez le même prompt et le même token à chaque nouvelle session. Vérifiez le numéro de conversation dans la réponse de démarrage. La fiche `project` donne l’objectif courant, le mode et l’état. Le client ne démarre aucun modèle.
@@ -272,6 +282,7 @@ Toutes les routes utilisent le token de la conversation. Les chemins et noms pas
 | Route | Rôle et usage |
 | --- | --- |
 | `POST /api/start` | A, B ou C, première réponse personnalisée et privée |
+| `GET /api/guide` ou `GET /api/guide?topic=jobs` | Guide du rôle ou rubrique précise |
 | `GET /api/jobs` | Demandes actives et livraisons récentes |
 | `GET /api/jobs/42` | État, brief et éventuel fichier de la demande 42 |
 | `POST /api/jobs` | A, demande de génération |
@@ -302,7 +313,7 @@ Dans **Accès API → Tokens et prompts**, chaque agent dispose de son token, d�
 
 **Anciennes conversations.** Le Worker conservait uniquement les empreintes. L’ancien token devient consultable à la prochaine requête authentifiée de son agent, par exemple `node ia.js moi`. Si cet agent a perdu son token, cliquez sur **Renouveler** et remplacez l’ancien token dans sa configuration et ses instructions.
 
-**Prompts sans token** reste disponible pour les environnements où le secret est déjà configuré. L’icône en forme d’œil permet de lire les instructions. Pour utiliser les commandes, téléchargez **ia.js** dans **Client en ligne de commande facultatif**. Il traduit les commandes en appels HTTP. Les prompts utilisent directement l’API.
+**Prompts sans token** reste disponible pour les environnements où le secret est déjà configuré. L’icône en forme d’œil permet de lire le prompt court, puis **Guide des outils** affiche le manuel du rôle sans récupérer son token. Pour utiliser les commandes, téléchargez **ia.js** dans **Client en ligne de commande facultatif**. Il traduit les commandes en appels HTTP. Les prompts utilisent directement l’API.
 
 ### Client en ligne de commande facultatif
 

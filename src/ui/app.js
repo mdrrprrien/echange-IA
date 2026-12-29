@@ -1033,7 +1033,33 @@ function render(bottom = false) {
 }
 
 function previewPrompt(id, token = null) {
-  $("promptTitle").textContent = "Prompt de " + names[id] + (token ? " avec token" : "");
+  const title = "Prompt de " + names[id] + (token ? " avec token" : "");
+  $("promptTitle").textContent = title;
+  const toggle = $("toggleGuide");
+  toggle.hidden = !!token;
+  toggle.disabled = false;
+  toggle.textContent = "Guide des outils";
+  $("copyPrompt").hidden = false;
+  toggle.onclick = async function switchView() {
+    const guide = !$("copyPrompt").hidden;
+    toggle.disabled = true;
+    $("copyFeedback").textContent = "";
+    try {
+      const text = guide
+        ? (await request("guide?role=" + id)).guide
+        : agentPrompt(id, location.origin, project);
+      if (toggle.onclick !== switchView || !$("promptDialog").open) return;
+      $("promptTitle").textContent = guide ? "Guide de " + names[id] : title;
+      $("promptText").value = text;
+      $("promptText").scrollTop = 0;
+      $("copyPrompt").hidden = guide;
+      toggle.textContent = guide ? "Retour au prompt" : "Guide des outils";
+    } catch (error) {
+      if (toggle.onclick === switchView) $("copyFeedback").textContent = error.message;
+    } finally {
+      if (toggle.onclick === switchView) toggle.disabled = false;
+    }
+  };
   $("copyPrompt").textContent = token ? "Copier le prompt avec token" : "Copier le prompt";
   $("copyFeedback").textContent = "";
   $("promptText").value = agentPrompt(id, location.origin, project, token);
@@ -1091,6 +1117,7 @@ for (const id of ["A", "B", "C"]) {
 }
 $("closePrompt").onclick = () => $("promptDialog").close();
 $("promptDialog").onclose = () => {
+  $("toggleGuide").onclick = null;
   $("copyPrompt").onclick = null;
   $("promptText").value = "";
   $("copyFeedback").textContent = "";

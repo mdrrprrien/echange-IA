@@ -1,6 +1,7 @@
 import { previewLocal, validate as validMedia } from "./media.js";
 import { mediaFamily, previewType } from "./ui/formats.js";
 import { Jobs } from "./jobs.js";
+import { agentGuide } from "./guide.js";
 import { DurableObject } from "cloudflare:workers";
 
 import { fileSearch, relativePath } from "./storage.js";
@@ -246,6 +247,11 @@ export class Salon extends DurableObject {
     const id = cursor(url.searchParams, "project") ?? 1;
     this.projects.get(id);
     const questions = new Questions(this.ctx.storage, id);
+    if (path === "/admin/guide" && method === "GET") {
+      const role = url.searchParams.get("role");
+      if (!agents.includes(role)) fail(400, "Agent inconnu.");
+      return json({ guide: agentGuide(role, this.projects.get(id)) });
+    }
     if (path === "/admin/projects" && method === "POST") {
       const data = await parse(request, 65536);
       requireSession();
@@ -571,12 +577,20 @@ export class Salon extends DurableObject {
       events: this.list(new URLSearchParams("limit=10"), id, agent),
       questions: await questions.list(new URLSearchParams(), agent).json(),
     });
+    if (path === "/api/guide") {
+      if (!get) fail(405, "Méthode refusée");
+      if (url.searchParams.has("role")) role(url.searchParams.get("role"));
+      const guide = agentGuide(agent, this.projects.get(id), url.searchParams.get("topic"));
+      if (!guide) fail(404, "Rubrique introuvable pour cet agent. Consultez GET /api/guide?topic=start.");
+      return json({ agent, project: id, guide });
+    }
     if (path === "/api/start" && request.method === "POST") {
       if (url.searchParams.has("role")) role(url.searchParams.get("role"));
       if (producer) {
         const watch = await (await this.projects.watch(id, questions.state().available, agent)).json();
         authenticate();
-        const result = { agent, project: info(), watch };
+        const project = info();
+        const result = { agent, guide: agentGuide(agent, project, "start"), project, watch };
         if (agent === "B" && !watch.stop) result.flowCreditCheck = "start";
         return json(result);
       }
@@ -596,7 +610,7 @@ export class Salon extends DurableObject {
         };
       }
       authenticate();
-      return json({ agent, ...state, bucket });
+      return json({ agent, guide: agentGuide(agent, state.project, "start"), ...state, bucket });
     }
     const authorizeWrite = () => {
       authenticate();

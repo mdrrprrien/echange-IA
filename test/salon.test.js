@@ -1,4 +1,5 @@
 import { test, after } from "node:test";
+import { agentPrompt } from "../src/ui/prompt.js";
 import assert from "node:assert/strict";
 import { readFileSync } from "node:fs";
 import { createHash, randomBytes } from "node:crypto";
@@ -996,7 +997,7 @@ async function newSalon(folder) {
     await status(call("/admin/projects", { method: "POST", cookie, data }), 201)
   ).json();
   const admin = (path, data, method = "POST") =>
-    call("/admin/" + path + "?project=" + id, { cookie, method, data });
+    call("/admin/" + path + (path.includes("?") ? "&" : "?") + "project=" + id, { cookie, method, data });
   const key = async (role) => (await (await status(admin("tokens/" + role), 201)).json()).token;
   const post = async (token, path, data, code = 201) =>
     (await status(call("/api/" + path, { method: "POST", token, data }), code)).json();
@@ -1015,6 +1016,57 @@ async function newSalon(folder) {
     new URLSearchParams({ project: id, ...filters }), { cookie }), 200)).json();
   return { admin, key, post, read, dash, upload, files };
 }
+
+test("Le Worker sert un démarrage court et les rubriques du seul rôle authentifié", async () => {
+  const { admin, key, read, dash } = await newSalon("guide-prive");
+  const original = (await dash()).project;
+  const { id } = original;
+  const objective = "Nouvelle consigne après copie";
+  await status(admin("project/objective", { objective }), 200);
+  await status(call("/api/guide"), 401);
+  await status(call("/admin/guide?role=A"), 401);
+  await status(admin("guide", undefined, "GET"), 400);
+  const local = await (await status(call("/prompt.js"), 200)).text();
+  assert.doesNotMatch(local, /POST \/api\/jobs|applicationKey|Nano Banana|api\/bucket/);
+  for (const agent of ["A", "B", "C"]) {
+    const token = await key(agent);
+    const prompt = agentPrompt(agent, origin, original, token);
+    const [, url, auth] = prompt.match(/^POST (https:\/\/\S+)\nAuthorization: (.+)$/m);
+    assert.equal(new URL(url).origin, origin);
+    const response = await status(mf.dispatchFetch(url, {
+      method: "POST", headers: { Authorization: auth },
+    }), 200);
+    const start = await response.json();
+    assert.equal(start.agent, agent);
+    assert.equal(start.project.id, id);
+    assert.equal(start.project.objective, objective);
+    assert.equal(start.guide, (await read(token, "guide?topic=start")).guide);
+    const full = await read(token, "guide");
+    assert.equal(full.project, id);
+    assert.equal(full.agent, agent);
+    assert.ok(full.guide.startsWith(start.guide));
+    assert.ok(!full.guide.includes(token));
+    assert.ok(!full.guide.includes(objective));
+    const preview = await (await status(admin("guide?role=" + agent, undefined, "GET"), 200)).json();
+    assert.equal(preview.guide, full.guide);
+    const common = ["messages", "links", "questions", "jobs", "errors"];
+    const own = agent === "A" ? ["storage", "notes", "work"] : agent === "B" ? ["credits", "watch"] : ["watch"];
+    for (const topic of [...common, ...own]) {
+      assert.ok(start.guide.includes(topic + " · "));
+      const res = await status(call("/api/guide?topic=" + topic, { token }), 200);
+      assert.equal(res.headers.get("cache-control"), "no-store");
+      const section = (await res.json()).guide;
+      assert.ok(section.length < full.guide.length && full.guide.includes(section));
+    }
+    for (const topic of ["storage","notes","work","credits","watch","unknown","constructor"]) {
+      if (!own.includes(topic)) await status(call("/api/guide?topic=" + topic, { token }), 404);
+    }
+    await status(call("/api/guide?project=" + (id + 1), { token }), 403);
+    await status(call("/api/guide?role=" + (agent === "A" ? "B" : "A"), { token }), 403);
+    await status(call("/api/guide", { token, method: "POST" }), 405);
+  }
+  assert.equal((await dash()).project.state, "ready");
+});
 
 test("Modifier la consigne conserve la session, le travail et les autres projets", async () => {
   const { admin, key, read, post, dash } = await newSalon("objectif-actif");
