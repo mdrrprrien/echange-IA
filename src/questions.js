@@ -1,4 +1,4 @@
-import { handles, recipients } from "./ui/mentions.js";
+import { forReader, handles, recipients } from "./ui/mentions.js";
 
 // Les anciennes demandes restent réservées à leur auteur et à l’administrateur.
 const modes = ["online", "dnd", "offline"];
@@ -22,14 +22,17 @@ export function mediaType(data) {
     return "image/webp";
   return null;
 }
-function decode(row) {
+function decode(row, agent) {
+  const answer = JSON.parse(row.answer);
+  if (answer) answer.text = forReader(answer.text, agent);
   return {
     ...row,
+    text: forReader(row.text, agent),
     shared: !!row.shared,
     mentions: row.shared ? recipients("@utilisateur " + row.text) : ["admin"],
     options: JSON.parse(row.options),
     attachments: JSON.parse(row.attachments),
-    answer: JSON.parse(row.answer),
+    answer,
   };
 }
 
@@ -158,7 +161,7 @@ export class Questions {
     if (!validId(id)) reject("Identifiant de question invalide.");
     const [row] = this.sql.exec("SELECT * FROM questions WHERE id=? AND project=?", id, this.project);
     if (!row || (agent && !row.shared && row.agent !== agent)) reject("Question introuvable.", 404);
-    return decode(row);
+    return decode(row, agent);
   }
   list(params, agent) {
     const before = params.has("before") ? Number(params.get("before")) : Number.MAX_SAFE_INTEGER;
@@ -174,7 +177,7 @@ export class Questions {
     if (filter === "pending") sql += " AND answered IS NULL";
     if (filter === "answered") sql += " AND answered IS NOT NULL";
     const rows = this.sql.exec(sql + " ORDER BY id DESC LIMIT 21", ...args).toArray();
-    return json({ items: rows.slice(0, 20).map(decode), more: rows.length > 20 });
+    return json({ items: rows.slice(0, 20).map((row) => decode(row, agent)), more: rows.length > 20 });
   }
   // Même transaction que la question ou la réponse. Les options et les
   // noms de fichiers ne doivent pas déclencher de mentions supplémentaires.
@@ -195,9 +198,12 @@ export class Questions {
     );
     return 512 + new TextEncoder().encode(text).length;
   }
-  create(agent, body) {
+  requireAvailable() {
     const { available, mode } = this.state();
     if (!available) throw json({ error: "Administrateur indisponible.", mode }, 409);
+  }
+  create(agent, body) {
+    this.requireAvailable();
     const text = clean(body.text, 2000);
     const types = ["images", "choices", "files"].filter((key) => body[key] !== undefined);
     if (types.length > 1) reject("Choisissez un seul type de comparaison.");

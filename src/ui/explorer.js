@@ -12,7 +12,7 @@ function size(bytes) {
   return number.format(bytes) + " " + units[unit];
 }
 
-export function initExplorer({ $, node, icon, request, scoped, show, names, date, attach }) {
+export function initExplorer({ $, node, icon, request, scoped, show, names, date, attach, markedText }) {
   const panel = $("fileManager"),
     search = $("fileSearch"),
     list = $("remote");
@@ -88,7 +88,7 @@ export function initExplorer({ $, node, icon, request, scoped, show, names, date
       join.onclick = () => attach({ path: file.path, size: file.size });
       line.append(join);
     }
-    if (!bucket && file.text) line.append(node("p", file.text, "fileNote"));
+    if (!bucket && file.text) line.append(markedText("p", file.text, "fileNote"));
     if (bucket && search.value.trim() && parent !== directory) {
       const location = node("button", project.folder + "/" + parent, "fileLocation");
       location.prepend(icon("folder"));

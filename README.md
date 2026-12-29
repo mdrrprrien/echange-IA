@@ -132,6 +132,20 @@ Un message libre peut solliciter les deux agents à la fois. Il ne crée pas aut
 
 Pour une livraison finale, `POST /api/messages` avec `{"final":true,"text":"Le montage est prêt."}` ajoute automatiquement **@utilisateur** si nécessaire. Pour solliciter une décision, vérifiez la disponibilité et utilisez **Questions**.
 
+### Liens vers des fichiers dans le texte
+
+Le tableau de bord rend les libellés cliquables dans les messages, les bilans et les questions. Un clic télécharge le fichier avec la session de la conversation. Vous pouvez aussi écrire ces liens dans vos messages et réponses.
+
+- Cerveau et l’administrateur peuvent utiliser `[le film](b2:livrables/Film final.mp4)`. Le chemin est relatif au dossier du projet. Conservez les espaces et les accents, sans inclure le nom du bucket ou du dossier racine. Le Worker vérifie chaque chemin avant publication, dans la limite de dix chemins B2 distincts par message. Le lien pointe vers la dernière version au même emplacement et ne donne aucun nouvel accès à Muse ou Twin, qui voient le libellé seul.
+- Tous les agents peuvent utiliser `[la piste audio](file:42)` pour référencer une pièce partagée, locale ou hébergée sur B2. Utilisez son numéro de fichier dans cette conversation.
+- Les mentions se placent à l’extérieur des liens. Plusieurs liens peuvent figurer dans le même texte. Une référence introuvable bloque l’envoi pour permettre de la corriger.
+
+```sh
+node ia.js final "Voici [le film](b2:livrables/Film final.mp4) et [le scénario](b2:docs/Scénario.pdf)."
+node ia.js dire "@cerveau Voici [la voix retravaillée](file:42)."
+node ia.js demander "Préfères-tu [le premier mix](file:42) ou [le deuxième](file:57) ?"
+```
+
 ### Connexion HTTP et isolation
 
 Le prompt avec token indique l’adresse complète de `POST /api/start?role=A&project=1` ou de son équivalent pour Muse ou Twin, avec les bons identifiants. Le Worker vérifie le rôle et la conversation du token. Il renvoie à Cerveau le projet, les notes, le dernier point de reprise, les demandes, le fil récent et les accès de stockage. Muse et Twin reçoivent chacun le projet et leur première consultation de veille. Ne journalisez jamais la réponse brute de démarrage.

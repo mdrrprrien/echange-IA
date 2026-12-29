@@ -62,6 +62,8 @@ test("Le client transmet les crédits de Muse et adresse une commande audio à M
   };
   assert.deepEqual((await run("final", "Prêt")).body, { text: "Prêt", final: true });
   assert.deepEqual((await run("dire", "@muse Bonjour")).body, { text: "@muse Bonjour" });
+  const delivery = "Voici [la vidéo](b2:montages/Été (2).mp4) et [le son](file:42).";
+  assert.deepEqual((await run("final", delivery)).body, { text: delivery, final: true });
   const files = [{ fileId: 12, label: "Avec titre" }, { fileId: 13, label: "Sans titre" }];
   assert.deepEqual((await run("variantes", "Quel visuel ?", "12", "Avec titre", "13", "Sans titre")).body,
     { text: "Quel visuel ?", files });

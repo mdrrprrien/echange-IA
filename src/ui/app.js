@@ -1,5 +1,5 @@
 import { previewType, jobKinds } from "./formats.js";
-import { mentionsIn } from "./mentions.js";
+import { fileLinks, mentionsIn } from "./mentions.js";
 import { initComposer, attachMentions } from "./compose.js";
 import { initExplorer } from "./explorer.js";
 import { initActivity } from "./activity.js";
@@ -561,6 +561,7 @@ const explorer = initExplorer({
   names,
   date,
   attach: composer.attachRemote,
+  markedText,
 });
 
 function disconnected() {
@@ -797,8 +798,22 @@ function discardRow(row) {
 function markedText(tag, text, cls) {
   const block = node(tag, null, cls);
   let start = 0;
-  for (const { index, value, role } of mentionsIn(text)) {
-    block.append(text.slice(start, index), node("span", value, "mention " + role));
+  const parts = [...mentionsIn(text), ...fileLinks(text)].sort((a, b) => a.index - b.index);
+  for (const { index, value, role, kind, target, label } of parts) {
+    block.append(text.slice(start, index));
+    if (role) block.append(node("span", value, "mention " + role));
+    else if (!target || !label.trim() || (kind === "file" && !/^[1-9]\d*$/.test(target))) {
+      block.append(value);
+    } else {
+      const file = kind === "file";
+      const link = node("a", label, "inlineFile");
+      link.href = scoped(file ? "files/" + target : "storage?path=" + encodeURIComponent(target));
+      link.download = "";
+      link.title = "Télécharger " + (file ? "le fichier #" + target : target);
+      link.setAttribute("aria-label", label + " · " + link.title);
+      link.append(icon("download"));
+      block.append(link);
+    }
     start = index + value.length;
   }
   block.append(text.slice(start));
@@ -1347,9 +1362,11 @@ function updateSummary(data) {
   $("mobileNote").hidden = data.available;
   $("count").hidden = !data.pending;
   document.title = (data.pending ? "(" + data.pending + ") " : "") + "Échange IA";
-  $("pendingText").textContent = data.next
-    ? names[data.next.agent] + " · " + data.next.text
-    : "Aucune question à traiter.";
+  $("pendingText").replaceChildren(
+    data.next
+      ? markedText("span", names[data.next.agent] + " · " + data.next.text)
+      : "Aucune question à traiter.",
+  );
   $("openInbox").textContent = data.pending ? "Répondre" : "Voir les questions";
   $("openInbox").append(icon("arrow"));
   if (prev && data.pending > prev.pending && data.available && tab !== "ask") {

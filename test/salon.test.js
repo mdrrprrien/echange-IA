@@ -1033,6 +1033,29 @@ test("La recherche de pièces jointes couvre les anciens messages et respecte le
   assert.equal((await other.files({ q: ".wav" })).items.length, 0);
 });
 
+test("Les trois agents peuvent lier une pièce du fil sans la republier", async () => {
+  const room = await newSalon("liens");
+  const a = await room.key("A"), b = await room.key("B"), c = await room.key("C");
+  await status(room.admin("status", { mode: "dnd" }), 200);
+  await room.post(a, "questions", { text: "[x](file:999)" }, 409);
+  await status(room.admin("status", { mode: "online" }), 200);
+  const id = await room.upload(a, "notes.txt", "notes");
+  const text = `Voici [le document](file:${id}).`;
+  for (const token of [a, b, c]) {
+    const message = await room.post(token, "messages", { text, final: true });
+    assert.equal(message.text, "@utilisateur " + text);
+    assert.deepEqual(message.mentions, ["admin"]);
+    await room.post(token, "messages", { text: `[message](file:${message.id})` }, 404);
+  }
+  assert.equal((await room.files({})).items.length, 1);
+  assert.equal((await room.post(c, "questions", { text })).text, text);
+  await room.post(a, "messages", { text: "[x](b2:docs/notes.pdf)" }, 409);
+  await room.post(a, "messages", { text: "[x](file:1?project=2)" }, 400);
+  await room.post(b, "messages", { text: "[x](b2:docs/notes.pdf)" }, 403);
+  const other = await newSalon("liens-autres");
+  await other.post(await other.key("A"), "messages", { text }, 404);
+});
+
 test("Questions avec fichiers titrés du projet, pièces jointes et sélection vérifiée", async () => {
   const { admin, key, post, read, dash, upload } = await newSalon("variantes");
   const a = await key("A"),
@@ -1451,6 +1474,41 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
   await status(browse({ dir: "audio", cursor: "audio2/test.wav" }), 403);
   await status(browse({ q: "a".repeat(201) }), 400);
   await status(call("/api/files/" + delivered.id, { token: second }), 404);
+
+  const linkPost = (key, text, path = "messages") =>
+    call("/api/" + path, { token: key, method: "POST", data: { text } });
+  const linked = "@muse @twin Consultez [les notes](b2:doc.txt) et [le son](file:" + audio.id + ").";
+  const message = await (await status(linkPost(token, linked), 201)).json();
+  assert.deepEqual(message.mentions, ["B", "C"]);
+  assert.equal((await feed(token)).find(item => item.id === message.id).text, linked);
+  const question = await (await status(linkPost(token, "Valider [les notes](b2:doc.txt) ?", "questions"), 201)).json();
+  await status(call("/admin/questions/" + question.id + "/answer?project=" + id, {
+    cookie, method: "POST", data: { text: "Oui, voir [le fichier](b2:doc.txt)." },
+  }), 200);
+  const adminFeed = await (await status(call("/admin/events?project=" + id, { cookie }), 200)).json();
+  assert.equal(adminFeed.items.find(item => item.id === message.id).text, linked);
+  for (const key of [b, twin]) {
+    const watch = await (await status(call("/api/watch", { token: key }), 200)).json();
+    for (const items of [watch.items, await feed(key)]) {
+      const row = items.find(item => item.id === message.id);
+      assert.equal(row.text, linked.replace("[les notes](b2:doc.txt)", "les notes"));
+    }
+    const detail = await (await status(call("/api/questions/" + question.id, { token: key }), 200)).json();
+    assert.equal(detail.text, "Valider les notes ?");
+    assert.equal(detail.answer.text, "Oui, voir le fichier.");
+    const list = await (await status(call("/api/questions", { token: key }), 200)).json();
+    assert.doesNotMatch(JSON.stringify(list), /b2:doc/);
+    await status(linkPost(key, "[la prise](file:" + audio.id + ")"), 201);
+    await status(linkPost(key, "[secret](b2:doc.txt)"), 403);
+  }
+  const count = (await feed(token)).length;
+  for (const target of ["../extra/other.txt", "/etc", "docs/%2e%2e/test", "https://example.com"])
+    await status(linkPost(token, "[test](b2:" + target + ")"), 400);
+  const tooMany = Array.from({ length: 11 }, (_, i) => `[plan](b2:plans/${i}.png)`).join(" ");
+  await status(linkPost(token, tooMany), 400);
+  await status(linkPost(token, "[ok](b2:doc.txt) et [absent](b2:doc)"), 404);
+  await status(linkPost(second, "[autre projet](b2:doc.txt)"), 404);
+  assert.equal((await feed(token)).length, count);
 });
 
 test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des clés", async () => {

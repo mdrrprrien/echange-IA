@@ -2476,3 +2476,33 @@ dialog .actions {
   #fileManager { overflow-y: auto; }
   #fileScroll { min-height: 160px; }
 }
+
+/* Un lien de fichier reste dans le flux de la phrase, même sur mobile. */
+a.inlineFile {
+  display: inline;
+  margin: 0;
+  padding: 0;
+  border: 0;
+  border-radius: 2px;
+  background: transparent;
+  font: inherit;
+  font-weight: 600;
+  color: #2e46b8;
+  text-decoration: underline;
+  text-decoration-color: #9faee8;
+  text-underline-offset: .17em;
+  overflow-wrap: anywhere;
+}
+a.inlineFile:hover, a.inlineFile:focus-visible {
+  color: #1f338d;
+  background: #e8ecfd;
+  text-decoration-color: currentColor;
+}
+a.inlineFile svg:last-child {
+  display: inline;
+  width: .88em;
+  height: .88em;
+  margin: 0 0 0 .22em;
+  vertical-align: -.06em;
+  stroke-width: 2;
+}

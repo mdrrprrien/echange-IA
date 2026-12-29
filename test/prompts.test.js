@@ -20,6 +20,8 @@ for (const agent of ["A","B","C"]) {
       assert.doesNotMatch(prompt, /Node\.js|ia\.js|ECHANGE_TOKEN|ECHANGE_URL|secret-test|path-test|token-test|hash-test|ADMIN_PASSWORD|SECRET_/);
       for (const word of ["POST /api/seen", "attachments", "fileId", "label"])
         assert.ok(prompt.includes(word), word);
+      assert.ok(prompt.includes("[libellé](file:42)"));
+      assert.equal(prompt.includes("(b2:"), agent === "A");
       assert.match(prompt, /Conversation n°5/);
       assert.match(prompt, /Validation finale/);
       assert.match(prompt, /Livrer deux vidéos/);

@@ -282,6 +282,7 @@ export class Salon extends DurableObject {
     }
     if (path === "/admin/messages" && method === "POST") {
       const parts = await adminMessage(request, !!this.projects.get(id).bucket);
+      await this.projects.checkLinks(id, "admin", parts[0].text, requireSession);
       requireSession();
       const cmd = parts.length === 1 && !parts[0].name ? parts[0].text?.toLowerCase() : "";
       const control = /^\/(muse|twin) (stop|start)$/.exec(cmd);
@@ -307,6 +308,7 @@ export class Salon extends DurableObject {
     const reply = path.match(/^\/admin\/questions\/(\d+)\/answer$/);
     if (reply && method === "POST") {
       const data = await parse(request, 32768);
+      await this.projects.checkLinks(id, "admin", data.text, requireSession);
       requireSession();
       const result = questions.answer(+reply[1], data);
       if (result.shared && (result.agent === "A" || recipients(result.answer.text).includes("A")))
@@ -724,6 +726,8 @@ export class Salon extends DurableObject {
     if (request.method !== "POST") fail(405, "Méthode refusée");
     if (path === "/api/questions") {
       const body = await parse(request, 32768);
+      questions.requireAvailable();
+      await this.projects.checkLinks(id, agent, body.text, authorizeWrite);
       authorizeWrite();
       const result = questions.create(agent, body);
       if (agent === "A") await this.projects.activity(id);
@@ -742,6 +746,7 @@ export class Salon extends DurableObject {
         text = "@utilisateur " + text;
         if (text.length > 8000) fail(400, "Message final trop long avec la mention.");
       }
+      await this.projects.checkLinks(id, agent, text, authorizeWrite);
     } else if (path === "/api/files") {
       try {
         name = decodeURIComponent(request.headers.get("X-File-Name") || "").trim();

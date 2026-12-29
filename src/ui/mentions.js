@@ -7,8 +7,29 @@ const pattern = new RegExp(
 );
 const partial = new RegExp(boundary + "@[a-z]*$", "iu");
 
+// Seules ces deux destinations internes sont interprétées. Une paire de
+// parenthèses dans un nom (ex. "mix (2).wav") fait partie du chemin.
+const links = /\[([^\[\]\r\n]*)\]\((b2|file):((?:[^()\r\n]|\([^()\r\n]*\))*)\)/giu;
+
+export function* fileLinks(text) {
+  for (const match of text.matchAll(links)) {
+    const [value, label, kind, target] = match;
+    yield { index: match.index, value, label, kind: kind.toLowerCase(), target };
+  }
+}
+
+// Les producteurs voient le libellé d’un lien privé, sans le chemin du bucket.
+export function forReader(text, role) {
+  if (!text || (role !== "B" && role !== "C")) return text;
+  return text.replace(links, (match, label, kind) => (kind.toLowerCase() === "b2" ? label : match));
+}
+
 export function* mentionsIn(text) {
+  const files = fileLinks(text);
+  let link = files.next().value;
   for (const match of text.matchAll(pattern)) {
+    while (link && match.index >= link.index + link.value.length) link = files.next().value;
+    if (link && match.index >= link.index) continue;
     yield { index: match.index, value: match[0], role: roles.get(match[0].toLowerCase()) };
   }
 }

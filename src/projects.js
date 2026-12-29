@@ -1,6 +1,14 @@
 import { pollSeconds } from "./watch.js";
 import { Jobs } from "./jobs.js";
-import { connectB2, endpointUrl, loadCredentials, remote, saveCredentials } from "./storage.js";
+import { fileLinks, forReader } from "./ui/mentions.js";
+import {
+  connectB2,
+  endpointUrl,
+  loadCredentials,
+  relativePath,
+  remote,
+  saveCredentials,
+} from "./storage.js";
 
 export function reject(status, error) {
   throw Response.json({ error }, { status });
@@ -35,6 +43,7 @@ export function addressedTo(event, role) {
   if (event.notice == null) delete event.notice;
   if (event.question == null) delete event.question;
   const mentions = event.mentions ? JSON.parse(event.mentions) : [];
+  if (event.text) event.text = forReader(event.text, role);
   return { ...event, mentions, mentioned: mentions.includes(role) };
 }
 
@@ -295,6 +304,53 @@ export class Projects {
   countCall(id) {
     this.sql.exec("UPDATE brain_sessions SET calls=calls+1 WHERE project=?", id);
   }
+  async checkLinks(id, role, text, check) {
+    if (typeof text !== "string" || !text.includes("](")) return;
+    const paths = new Set();
+    const files = new Set();
+    for (const { kind, target, label } of fileLinks(text)) {
+      if (!label.trim()) reject(400, "Donnez un libellé au lien.");
+      if (kind === "file") {
+        if (!/^[1-9]\d*$/.test(target) || !Number.isSafeInteger(+target))
+          reject(400, "Identifiant de pièce jointe invalide.");
+        files.add(+target);
+      } else {
+        if (role !== "A" && role !== "admin")
+          reject(403, "Utilisez [libellé](file:42) avec le numéro d’une pièce partagée.");
+        paths.add(relativePath(target));
+      }
+    }
+    if (files.size) {
+      const { found } = this.sql
+        .exec(
+          `SELECT count(*) AS found FROM events WHERE project=? AND name IS NOT NULL
+         AND id IN (SELECT value FROM json_each(?))`,
+          id,
+          JSON.stringify([...files]),
+        )
+        .one();
+      if (found !== files.size) reject(404, "Pièce jointe introuvable dans cette conversation.");
+    }
+    if (!paths.size) return;
+    if (paths.size > 10) reject(400, "Limitez le message à dix chemins B2 différents.");
+    const p = this.get(id);
+    if (!p.bucket) reject(409, "Aucun bucket B2 lié à cette conversation.");
+    const config = await this.connection(p);
+    check();
+    const { call, prefix } = await connectB2(this.env, config);
+    // Vérifier les noms exacts sans télécharger les objets ni créer de doublons dans le fil.
+    check();
+    await Promise.all(
+      Array.from(paths, async (path) => {
+        const name = prefix + path;
+        const data = await call("list_file_names", { prefix: name, maxFileCount: 1 });
+        check();
+        if (data.files[0]?.fileName !== name)
+          reject(404, "Fichier B2 introuvable dans ce projet : " + path);
+      }),
+    );
+  }
+
   async connection(project) {
     const [row] = this.sql.exec(
       "SELECT endpoint,credentials FROM b2_connections WHERE project=?",
