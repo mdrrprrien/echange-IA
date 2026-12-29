@@ -64,6 +64,7 @@
         <circle cx="10" cy="10" r="7" />
         <path d="M15 15l6 6" />
       </symbol>
+      <symbol id="shrink" viewBox="0 0 24 24"><path d="M10 4v6H4m10-6v6h6M4 14h6v6m4 0v-6h6"/></symbol>
       <symbol id="expand" viewBox="0 0 24 24"><path d="M4 10V4h6m4 0h6v6M4 14v6h6m4 0h6v-6" /></symbol>
       <symbol id="paper" viewBox="0 0 24 24">
         <path d="M5 2h9l5 5v15H5zM14 2v6h5M9 13h6m-6 4h4" />
@@ -166,6 +167,9 @@
             <h1 id="title">Conversation</h1>
             <button id="openGenerations" aria-haspopup="dialog">Générations</button>
             <span id="live" role="status">Synchronisation</span>
+            <button id="wideChat" aria-label="Agrandir la conversation" title="Agrandir la conversation">
+              <svg><use href="#expand" /></svg>
+            </button>
           </div>
           <section id="fileManager" hidden aria-label="Fichiers du projet">
             <div class="fileTools">
@@ -723,6 +727,22 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
       <input id="token" autocomplete="off" readonly aria-label="Token généré" />
       <div class="actions">
         <button id="close">Fermer</button><button id="copy" class="primary">Copier le token</button>
+      </div>
+    </dialog>
+    <dialog id="linkedPreview" aria-labelledby="previewLabel">
+      <div class="previewTop">
+        <div>
+          <h2 id="previewLabel"></h2>
+          <span id="previewName"></span>
+        </div>
+        <button data-close="linkedPreview" aria-label="Fermer l’aperçu">
+          <svg><use href="#cancel" /></svg>
+        </button>
+      </div>
+      <div id="previewContent"></div>
+      <div class="previewBottom">
+        <span id="previewStatus" role="status"></span>
+        <a id="previewDownload" download class="secondary"><svg><use href="#download" /></svg>Télécharger</a>
       </div>
     </dialog>
     <dialog id="viewer" aria-label="Aperçu de l’image">

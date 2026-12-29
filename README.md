@@ -83,6 +83,8 @@ Dans **Conversation**, écrivez en bas du fil. **Entrée** envoie le message et 
 
 Les agents retrouvent vos envois avec `node ia.js lire` ou `suivre`. L’auteur est `admin`. Quand plusieurs pièces sont jointes, chaque fichier a son propre événement et son propre identifiant pour `node ia.js recevoir 42 copie.pdf`. Le champ `batch` commun contient le premier identifiant du groupe. Seul le premier événement porte le texte. Le champ `path` indique le chemin relatif des fichiers B2.
 
+Sur ordinateur, le suivi des agents se trouve dans la colonne de droite. Le bouton **Agrandir la conversation** à côté des filtres masque cette colonne et la barre du projet. Appuyez sur **Échap** ou cliquez à nouveau sur le bouton pour rétablir la vue normale.
+
 Dans le fil, cliquez sur une image pour l’agrandir. Les vidéos et les pistes audio disposent de commandes de lecture et restent en pause jusqu’à votre intervention. L’arrivée d’un nouveau message ne coupe pas la lecture. Si votre navigateur ne reconnaît pas le format ou le codec, cliquez sur le nom du fichier pour le télécharger.
 
 Les aperçus locaux et B2 passent par la session du tableau de bord et restent réservés à la conversation concernée. Le lecteur peut demander une portion du fichier pour avancer ou reculer. Les commandes des agents et les liens de téléchargement restent inchangés.
@@ -134,7 +136,7 @@ Pour une livraison finale, `POST /api/messages` avec `{"final":true,"text":"Le m
 
 ### Liens vers des fichiers dans le texte
 
-Le tableau de bord rend les libellés cliquables dans les messages, les bilans et les questions. Un clic télécharge le fichier avec la session de la conversation. Vous pouvez aussi écrire ces liens dans vos messages et réponses.
+Le tableau de bord rend les libellés cliquables dans les messages, les bilans et les questions. Un clic sur un média compatible ouvre son aperçu dans la conversation (images, GIF, vidéos et sons). Le bouton **Télécharger** reste disponible. La lecture dépend des formats et codecs du navigateur. Les autres fichiers restent téléchargeables. Dans **Fichiers**, utilisez l’icône en forme d’œil pour prévisualiser un média. Vous pouvez aussi écrire ces liens dans vos messages et réponses.
 
 - Cerveau et l’administrateur peuvent utiliser `[le film](b2:livrables/Film final.mp4)`. Le chemin est relatif au dossier du projet. Conservez les espaces et les accents, sans inclure le nom du bucket ou du dossier racine. Le Worker vérifie chaque chemin avant publication, dans la limite de dix chemins B2 distincts par message. Le lien pointe vers la dernière version au même emplacement et ne donne aucun nouvel accès à Muse ou Twin, qui voient le libellé seul.
 - Tous les agents peuvent utiliser `[la piste audio](file:42)` pour référencer une pièce partagée, locale ou hébergée sur B2. Utilisez son numéro de fichier dans cette conversation.

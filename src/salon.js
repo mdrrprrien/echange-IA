@@ -308,6 +308,11 @@ export class Salon extends DurableObject {
         await this.projects.wake(id, "admin");
       return json({ items }, 201);
     }
+    if (path === "/admin/storage" && method === "GET" && url.searchParams.has("preview")) {
+      const type = previewType(relativePath(url.searchParams.get("path")));
+      if (!type) fail(415, "Aperçu indisponible.");
+      return this.projects.files(id, request, url, requireSession, false, type);
+    }
     if (path === "/admin/storage" && (method === "GET" || method === "POST"))
       return this.projects.files(id, request, url, requireSession);
     if (path === "/admin/status" && method === "POST") {
@@ -496,6 +501,16 @@ export class Salon extends DurableObject {
     const preview = path.startsWith("/admin/media/");
     const match = path.match(/^\/(?:api\/files|admin\/(?:media|files))\/(\d+)$/);
     if (match && request.method === "GET" && Number.isSafeInteger(+match[1])) {
+      // Un lien file: peut viser une pièce absente de la page actuelle du fil.
+      if (path.startsWith("/admin/files/") && new URL(request.url).searchParams.has("metadata")) {
+        const [file] = this.sql.exec(
+          "SELECT name FROM events WHERE id=? AND project=? AND name IS NOT NULL",
+          +match[1],
+          project,
+        );
+        if (!file) fail(404, "Fichier introuvable");
+        return json(file);
+      }
       const [row] = this.sql.exec(
         "SELECT name,data,path FROM events LEFT JOIN files USING(id) WHERE id=? AND project=? AND name IS NOT NULL",
         +match[1],

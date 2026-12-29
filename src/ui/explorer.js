@@ -12,7 +12,7 @@ function size(bytes) {
   return number.format(bytes) + " " + units[unit];
 }
 
-export function initExplorer({ $, node, icon, request, scoped, show, names, date, attach, markedText }) {
+export function initExplorer({ $, node, icon, request, scoped, show, names, date, attach, previewFile, markedText }) {
   const panel = $("fileManager"),
     search = $("fileSearch"),
     list = $("remote");
@@ -82,6 +82,17 @@ export function initExplorer({ $, node, icon, request, scoped, show, names, date
     const family = previewType(name)?.split("/")[0];
     link.append(icon(family || "document"), description, icon("download"));
     line.append(link);
+    if (family) {
+      const preview = node("button", null);
+      preview.title = "Prévisualiser " + name;
+      preview.setAttribute("aria-label", preview.title);
+      preview.setAttribute("aria-haspopup", "dialog");
+      preview.append(icon("eye"));
+      preview.onclick = () => previewFile({
+        label: name, name, path: bucket ? file.path : null, id: file.id, href: link.href,
+      });
+      line.append(preview);
+    }
     if (bucket || file.path) {
       const join = node("button", "Joindre", "secondary");
       join.setAttribute("aria-label", "Joindre " + name);

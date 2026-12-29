@@ -599,10 +599,12 @@ const explorer = initExplorer({
   names,
   date,
   attach: composer.attachRemote,
+  previewFile,
   markedText,
 });
 
 function disconnected() {
+  wideChat(false);
   for (const d of document.querySelectorAll("dialog[open]")) d.close();
   composer.reset();
   explorer.reset();
@@ -717,7 +719,41 @@ function notify(error) {
   toast = setTimeout(() => ($("notice").hidden = true), 5000);
 }
 
+// Le même bandeau garde les statuts et le chronomètre lors d’un redimensionnement.
+const desktop = matchMedia("(min-width: 821px)");
+const panelHeading = document.querySelector(".panel .heading");
+const chatFilters = document.querySelector("#history .filters");
+const wide = $("wideChat");
+function wideChat(enabled) {
+  const box = $("scroll");
+  const atEnd = box.scrollHeight - box.clientHeight - box.scrollTop < 5;
+  $("workspace").classList.toggle("wideChat", enabled);
+  if (atEnd) end();
+  wide.title = enabled ? "Rétablir la vue normale" : "Agrandir la conversation";
+  wide.setAttribute("aria-label", wide.title);
+  wide.querySelector("use").setAttribute("href", enabled ? "#shrink" : "#expand");
+}
+function layoutChat() {
+  wideChat(false);
+  if (desktop.matches) {
+    document.querySelector(".station").append($("watchBanner"));
+    panelHeading.insertBefore(chatFilters, wide);
+  } else {
+    panelHeading.before($("watchBanner"));
+    $("history").prepend(chatFilters);
+  }
+}
+desktop.addEventListener("change", layoutChat);
+layoutChat();
+wide.onclick = () => wideChat(!$("workspace").classList.contains("wideChat"));
+document.addEventListener("keydown", (event) => {
+  if (event.key === "Escape" && !event.defaultPrevented &&
+      $("workspace").classList.contains("wideChat") && !document.querySelector("dialog[open]"))
+    wideChat(false);
+});
+
 function show(name) {
+  if (name !== "chat") wideChat(false);
   if (tab !== name) pausePlayers($("workspace"));
   tab = name;
   composer.update(project, tab);
@@ -833,6 +869,66 @@ function discardRow(row) {
   row.remove();
 }
 
+// Les liens ne chargent le média qu’à l’ouverture, même dans un long historique.
+const previewDialog = $("linkedPreview");
+const previewContent = $("previewContent");
+function clearPreview() {
+  for (const media of previewContent.querySelectorAll("video,audio,img")) {
+    media.onerror = media.onload = media.onloadedmetadata = null;
+    media.removeAttribute("src");
+    if (media.load) media.load();
+  }
+  previewContent.replaceChildren();
+  $("previewDownload").removeAttribute("href");
+  $("previewLabel").textContent = $("previewName").textContent = $("previewStatus").textContent = "";
+}
+previewDialog.onclose = clearPreview;
+
+async function previewFile({ label, path, id, name, href }) {
+  pausePlayers(document);
+  const status = $("previewStatus");
+  const frame = node("div", null, "previewFrame");
+  previewContent.replaceChildren(frame);
+  $("previewLabel").textContent = label;
+  $("previewDownload").href = href;
+  status.textContent = "Chargement…";
+  previewDialog.showModal();
+  const active = () => previewDialog.open && frame.isConnected;
+  const fallback = () => {
+    if (!active()) return;
+    frame.replaceChildren(icon("document"));
+    status.textContent = "Aperçu indisponible. Essayez le téléchargement.";
+  };
+  try {
+    if (!name) name = (await request("files/" + id + "?metadata=1")).name;
+    if (!active()) return;
+    $("previewName").textContent = name === label ? "" : name;
+    const type = previewType(name);
+    if (!type) return fallback();
+    const kind = type.split("/")[0];
+    const media = node(kind === "image" ? "img" : kind, null);
+    const ready = () => {
+      if (active()) status.textContent = name.split(".").at(-1).toUpperCase();
+    };
+    media.onerror = fallback;
+    if (kind === "image") {
+      media.alt = label;
+      media.onload = ready;
+    } else {
+      media.setAttribute("aria-label", label);
+      media.controls = true;
+      media.preload = "metadata";
+      media.playsInline = true;
+      media.onloadedmetadata = ready;
+    }
+    if (kind === "audio") frame.append(icon("audio"));
+    frame.append(media);
+    media.src = scoped(path ? "storage?preview=1&path=" + encodeURIComponent(path) : "media/" + id);
+  } catch {
+    fallback();
+  }
+}
+
 function markedText(tag, text, cls) {
   const block = node(tag, null, cls);
   let start = 0;
@@ -847,9 +943,20 @@ function markedText(tag, text, cls) {
       const link = node("a", label, "inlineFile");
       link.href = scoped(file ? "files/" + target : "storage?path=" + encodeURIComponent(target));
       link.download = "";
-      link.title = "Télécharger " + (file ? "le fichier #" + target : target);
+      const name = file ? items.find((item) => item.id === +target)?.name : target.split("/").at(-1);
+      const family = previewType(name)?.split("/")[0];
+      const preview = family || (file && !name);
+      link.title = (preview ? "Prévisualiser " : "Télécharger ") + (name || "le fichier #" + target);
       link.setAttribute("aria-label", label + " · " + link.title);
-      link.append(icon("download"));
+      link.append(icon(preview ? family || "eye" : "download"));
+      if (preview) {
+        link.setAttribute("aria-haspopup", "dialog");
+        link.onclick = (event) => {
+          if (event.ctrlKey || event.metaKey || event.shiftKey || event.altKey) return;
+          event.preventDefault();
+          previewFile({ label, name, path: file ? null : target, id: file ? target : null, href: link.href });
+        };
+      }
       block.append(link);
     }
     start = index + value.length;
@@ -1173,6 +1280,9 @@ function cards() {
       .filter((a) => a.id !== "C" || a.created)
       .map(({ id, created }) => {
         const row = node("div", null, "identity");
+        const lane = $({ A: "brainSummary", B: "museSummary", C: "twinSummary" }[id]).parentElement;
+        if (!lane.querySelector(".avatar")) lane.append(avatar(id), node("small", null));
+        lane.querySelector("small").textContent = created ? "Token actif" : "Sans token";
         row.append(
           avatar(id),
           node("strong", names[id]),

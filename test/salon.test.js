@@ -1268,6 +1268,10 @@ test("Aperçus privés du fil, lecture partielle et téléchargement séparé", 
   const data = { title: "Autre projet", mode: "auto", objective: "Test", folder: "different" };
   const other = await (await status(call("/admin/projects", { method: "POST", cookie, data }), 201)).json();
   await status(call(path + "?project=" + other.id, { cookie }), 404);
+  const meta = "/admin/files/" + id + "?metadata=1";
+  await status(call(meta, { token }), 401);
+  await status(call(meta + "&project=" + other.id, { cookie }), 404);
+  assert.deepEqual(await (await status(call(meta, { cookie }), 200)).json(), { name: "son.WAV" });
   const full = await status(call(path, { cookie }), 200);
   assert.equal(full.headers.get("Content-Type"), "audio/wav");
   assert.equal(full.headers.get("Content-Disposition"), "inline");
@@ -1360,6 +1364,10 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
         .map(fileName => ({ fileName, contentLength: 3 })) });
     }
     if (url.hostname === "f001.backblazeb2.com") {
+      if (url.pathname.endsWith(".gif")) {
+        assert.equal(decodeURIComponent(url.pathname), "/file/archive-test/archives/images/été 1.gif");
+        return mockRange(request, Buffer.from("GIF89a" + ".".repeat(60)));
+      }
       if (request.headers.get("Range") === "bytes=0-" + (video.length - 1))
         return new Response(video, { headers: { ETag: '"v1"' } });
       return mockRange(request, video);
@@ -1477,6 +1485,25 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
   assert.equal(clip.headers.get("Content-Type"), "video/mp4");
   assert.equal(clip.headers.get("Content-Range"), "bytes 100-199/" + video.length);
   assert.deepEqual(Buffer.from(await clip.arrayBuffer()), video.subarray(100, 200));
+
+  const previewPath = path => "/admin/storage?" + new URLSearchParams({ project: id, preview: "1", path });
+  const url = previewPath("films/montage.mp4");
+  await status(call(url), 401);
+  await status(call(url, { token }), 401);
+  await status(call(previewPath("../extra/video.mp4"), { cookie }), 400);
+  await status(call(previewPath("test.svg"), { cookie }), 415);
+  await status(call(previewPath("fausse-image.png"), { cookie }), 415);
+  const linkedClip = await status(call(url, { cookie, headers: { Range: "bytes=100-199" } }), 206);
+  assert.equal(linkedClip.headers.get("Content-Type"), "video/mp4");
+  assert.equal(linkedClip.headers.get("Content-Disposition"), "inline");
+  assert.equal(linkedClip.headers.get("Cache-Control"), "no-store");
+  assert.equal(linkedClip.headers.get("Content-Range"), "bytes 100-199/" + video.length);
+  assert.deepEqual(Buffer.from(await linkedClip.arrayBuffer()), video.subarray(100, 200));
+  const gif = await status(call(previewPath("images/été 1.gif"), {
+    cookie, headers: { Range: "bytes=0-5" },
+  }), 206);
+  assert.equal(gif.headers.get("Content-Type"), "image/gif");
+  assert.equal(await gif.text(), "GIF89a");
   const feed = async key => (await (await call("/api/events", { token:key })).json()).items;
   assert.equal((await feed(b)).at(-1).path, undefined);
   assert.equal("archives/" + (await feed(token)).at(-1).path, saved.name);
@@ -1710,6 +1737,11 @@ test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des cl�
   assert.equal(sound.headers.get("Content-Type"), "audio/wav");
   assert.equal(sound.headers.get("Content-Range"), "bytes 92-94/95");
   assert.equal(await sound.text(), "fin");
+  const inlineAudio = await status(call("/admin/storage?project=" + id + "&preview=1&path=son.wav", {
+    cookie, headers: { Range: "bytes=-3" },
+  }), 206);
+  assert.equal(inlineAudio.headers.get("Content-Type"), "audio/wav");
+  assert.equal(await inlineAudio.text(), "fin");
 
   // Deux configurations chiffrées indépendantes pour un seul bucket.
   const second = { ...config, title: "Studio B", folder: "studio-b" };
