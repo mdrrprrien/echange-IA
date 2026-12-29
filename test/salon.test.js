@@ -1407,6 +1407,18 @@ function mockRange(request, bytes) {
   });
 }
 
+test("La réutilisation exige une connexion source et une session administrateur", async () => {
+  const { admin, dash } = await newSalon("source-sans-bucket");
+  const config = { title: "Nouvelle mission", objective: "Créer un film", mode: "step", folder: "autre-mission" };
+  const reuse = { ...config, reuseBucket: true };
+  await status(call("/admin/projects", { method: "POST", data: reuse }), 401);
+  await status(admin("projects", reuse), 409);
+  await status(admin("storage/test", reuse), 409);
+  await status(admin("projects", { ...config, reuseBucket: "true" }), 400);
+  assert.ok(!(await dash()).projects.some(p => p.title === config.title));
+  await status(admin("projects", config), 201);
+});
+
 test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier configuré", async () => {
   const bindings = {
     ADMIN_USERNAME: username,
@@ -1628,7 +1640,10 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
   // Le bucket déjà utilisé par Cerveau devient partagé avec un deuxième projet.
   extra = [];
   const create = folder => call("/admin/projects", { cookie, method: "POST", data: { ...data, folder } });
-  const { id: other } = await (await status(create("extra"), 201)).json();
+  const fromSecrets = { title: "Suite", objective: "Suite du film", mode: "plan", folder: "extra", reuseBucket: true };
+  const reuse = path => call("/admin/" + path + "?project=" + id, { cookie, method: "POST", data: fromSecrets });
+  assert.deepEqual(await (await status(reuse("storage/test"), 200)).json(), { ok: true, shared: true });
+  const { id: other } = await (await status(reuse("projects"), 201)).json();
   const second = (await (await status(call("/admin/tokens/A?project=" + other, {
     cookie, method: "POST",
   }), 201)).json()).token;
@@ -1729,7 +1744,7 @@ test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des cl�
     bucket: "studio-prive", endpoint: host, keyId: "test-id", applicationKey: "test-secret",
     folder: "studio", title: "Studio", mode: "auto", objective: "Produire un film",
   };
-  let authCount = 0, signedCount = 0, lastKey, namePrefix = "studio/";
+  let authCount = 0, signedCount = 0, lastKey, lastPrefix, namePrefix = "studio/";
   const mock = async (request) => {
     const url = new URL(request.url);
     const auth = request.headers.get("Authorization");
@@ -1759,7 +1774,8 @@ test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des cl�
       assert.equal(request.method, "GET");
       assert.match(auth, /^AWS4-HMAC-SHA256 Credential=test-(id|new)\/\d+\/eu-central-003\/s3\/aws4_request/);
       if (url.searchParams.get("list-type") === "2") {
-        assert.ok(["studio/", "studio-b/"].includes(url.searchParams.get("prefix")));
+        lastPrefix = url.searchParams.get("prefix");
+        assert.ok(["studio/", "studio-b/", "studio-c/"].includes(lastPrefix));
         assert.equal(url.searchParams.get("max-keys"), "1");
         return new Response("<ListBucketResult/>");
       }
@@ -1848,6 +1864,44 @@ test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des cl�
   assert.equal(inlineAudio.headers.get("Content-Type"), "audio/wav");
   assert.equal(await inlineAudio.text(), "fin");
 
+  // Le projet ouvert fournit les clés, jamais le navigateur. Les deux opérations
+  // vérifient les permissions de la nouvelle racine, sans créer de projet au test.
+  const reuse = { title: "Nouvelle mission", objective: "Un autre film", folder: "studio-c", mode: "plan", reuseBucket: true };
+  const copy = (patch = {}) => post("projects?project=" + id, { ...reuse, ...patch });
+  const probeCopy = () => post("storage/test?project=" + id, { folder: reuse.folder, reuseBucket: true });
+  await status(copy({ bucket: "autre-bucket" }), 400);
+  await status(copy({ keyId: "test-id" }), 400);
+  await status(copy({ folder: "STUDIO" }), 409);
+  await status(copy({ folder: "../autre" }), 400);
+  await status(edit({ reuseBucket: true }), 400);
+  await status(post("storage/test?project=" + id, { ...reuse, existing: true }), 400);
+  namePrefix = "studio/";
+  await status(probeCopy(), 409);
+  await status(copy(), 409);
+  namePrefix = null;
+  assert.deepEqual(await (await status(probeCopy(), 200)).json(), { ok: true, shared: true });
+  assert.equal(lastPrefix, "studio-c/");
+  const created = await (await status(copy(), 201)).json();
+  assert.deepEqual(Object.keys(created), ["id"]);
+  await status(copy(), 409);
+  const dashboard = await (await status(call("/admin/events?project=" + created.id, { cookie }), 200)).json();
+  assert.equal(dashboard.project.folder, reuse.folder);
+  assert.equal(dashboard.project.bucket, config.bucket);
+  assert.equal(dashboard.project.endpoint, "https://" + host);
+  assert.equal(dashboard.project.objective, reuse.objective);
+  assert.deepEqual(dashboard.items, []);
+  assert.ok(dashboard.agents.every(a => !a.created));
+  assert.doesNotMatch(JSON.stringify(dashboard), /test-new|test-replacement|keyId|applicationKey|credentials/);
+  const copied = (await (await post("tokens/A?project=" + created.id, {})).json()).token;
+  const openCopy = async () => (await (await status(call("/api/start?role=A", {
+    token: copied, method: "POST",
+  }), 200)).json()).bucket;
+  const connection = await openCopy();
+  assert.equal(connection.keyPrefix, "studio-c/");
+  assert.equal(connection.native, null);
+  assert.equal(lastKey, "test-new:test-replacement");
+  await status(call("/api/bucket?path=studio%2Fson.wav", { token: copied }), 403);
+
   // Deux configurations chiffrées indépendantes pour un seul bucket.
   const second = { ...config, title: "Studio B", folder: "studio-b" };
   const conflict = await status(testConnection({ folder: "STUDIO" }), 409);
@@ -1865,6 +1919,10 @@ test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des cl�
   await status(call("/api/bucket?path=studio-b%2Fson.wav", { token }), 403);
   await status(call("/api/bucket?path=studio%2Fson.wav", { token: other }), 403);
   assert.equal(await (await status(read(), 200)).text(), "image");
+  await status(edit({}), 200);
+  assert.equal(lastKey, "test-id:test-secret");
+  assert.equal((await openCopy()).keyPrefix, "studio-c/");
+  assert.equal(lastKey, "test-new:test-replacement");
 });
 
 test("Seul le dashboard authentifié peut relire le token courant du bon rôle et projet", async () => {

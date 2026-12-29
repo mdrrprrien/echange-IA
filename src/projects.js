@@ -378,16 +378,30 @@ export class Projects {
     )
       reject(409, "Ce dossier appartient déjà à une conversation. Choisissez un autre dossier racine.");
   }
-  async prepareStorage(data, id, check, test = false) {
-    const read = (field) => {
-      if (data[field] == null) return "";
-      if (typeof data[field] !== "string") reject(400, "Champ B2 invalide.");
-      return data[field].trim();
-    };
+  async prepareStorage(data, id, check, { test = false, sourceId } = {}) {
     const folder = required(data.folder, 80, "Dossier racine");
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(folder))
       reject(400, "Dossier invalide. Utilisez des lettres sans accent, des chiffres, - ou _.");
-    if (test) this.checkFolder(id, folder);
+    if (data.reuseBucket !== undefined && typeof data.reuseBucket !== "boolean")
+      reject(400, "Option de réutilisation B2 invalide.");
+    if (test || data.reuseBucket) this.checkFolder(id, folder);
+    let storage = data;
+    if (data.reuseBucket) {
+      if (id || !sourceId) reject(400, "La réutilisation du bucket est réservée aux nouveaux projets.");
+      if (["bucket", "endpoint", "alias", "keyId", "applicationKey"].some((key) => key in data))
+        reject(400, "Choisissez la connexion existante ou renseignez une nouvelle connexion.");
+      const source = this.get(sourceId);
+      if (!source.bucket) reject(409, "Le projet ouvert ne possède pas de bucket B2.");
+      // Seul le Worker ouvre les clés du projet source. Le chemin de création
+      // habituel les chiffre pour le nouveau dossier et vérifie ses permissions.
+      storage = await this.connection(source);
+      check();
+    }
+    const read = (field) => {
+      if (storage[field] == null) return "";
+      if (typeof storage[field] !== "string") reject(400, "Champ B2 invalide.");
+      return storage[field].trim();
+    };
     const old = id ? this.get(id) : null;
     const bucket = read("bucket") || null;
     const raw = read("endpoint"),
@@ -441,12 +455,14 @@ export class Projects {
       return json({ objective: value });
     });
   }
-  async save(data, id, check) {
+  async save(data, id, check, sourceId) {
     const title = required(data.title, 80, "Nom du projet"),
       objective = required(data.objective, 12000, "Objectif détaillé");
     const { mode } = data;
     if (!modes.includes(mode)) reject(400, "Choisissez un mode de travail.");
-    const { folder, bucket, alias, endpoint, credentials } = await this.prepareStorage(data, id, check);
+    const { folder, bucket, alias, endpoint, credentials } = await this.prepareStorage(data, id, check, {
+      sourceId,
+    });
     check();
     return this.storage.transactionSync(() => {
       this.checkFolder(id, folder);

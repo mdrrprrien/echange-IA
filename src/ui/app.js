@@ -180,9 +180,31 @@ function updateProjects(result) {
 const form = $("brief"),
   fields = form.elements;
 let b2Revision = 0;
+const reuseBucket = $("reuseBucket");
+function updateStorageChoice() {
+  const reuse = reuseBucket.checked;
+  $("manualB2").hidden = reuse;
+  for (const input of $("manualB2").querySelectorAll("input")) input.disabled = reuse;
+  $("reuseDestination").hidden = !reuse;
+  $("b2Mode").textContent = reuse
+    ? "Connexion du projet ouvert"
+    : fields.bucket.readOnly ? "Configuré" : "Facultatif";
+  b2Hint();
+}
+reuseBucket.onchange = () => {
+  $("b2").open = true;
+  $("briefError").textContent = "";
+  updateStorageChoice();
+};
 function b2Hint() {
   ++b2Revision;
-  $("prefix").textContent = (fields.folder.value.trim() || "dossier") + "/";
+  const folder = fields.folder.value.trim();
+  $("prefix").textContent = (folder || "dossier") + "/";
+  if (reuseBucket.checked) {
+    $("reuseDestination").textContent = folder
+      ? "Nouveau dossier · " + project.bucket + "/" + folder + "/"
+      : "Indiquez un nouveau dossier racine. Les clés sont déjà enregistrées.";
+  }
   $("b2Status").textContent = "";
   $("testB2").disabled = false;
 }
@@ -194,8 +216,11 @@ function forgetB2() {
 $("editor").onclose = forgetB2;
 $("testB2").onclick = async () => {
   const revision = ++b2Revision;
-  const data = { existing: form.dataset.edit === "true" };
-  for (const k of ["folder", "bucket", "endpoint", "keyId", "applicationKey"]) data[k] = fields[k].value;
+  const data = { existing: form.dataset.edit === "true", folder: fields.folder.value };
+  if (reuseBucket.checked) data.reuseBucket = true;
+  else {
+    for (const k of ["bucket", "endpoint", "keyId", "applicationKey"]) data[k] = fields[k].value;
+  }
   $("testB2").disabled = true;
   $("b2Status").className = "";
   $("b2Status").textContent = "Vérification en cours…";
@@ -228,11 +253,14 @@ function edit(existing) {
   fields.folder.readOnly = existing && !!project.objective;
   fields.bucket.readOnly = existing && !!project.bucket;
   $("b2").open = !!fields.bucket.value;
+  reuseBucket.checked = false;
+  $("reuseOption").hidden = existing || !project?.bucket;
+  $("reuseSource").textContent = $("reuseOption").hidden ? "" : project.title + " · " + project.bucket;
   $("b2Hint").textContent = fields.bucket.readOnly
     ? (project.endpoint ? "Clés enregistrées. " : "Connexion existante via les secrets Cloudflare. ") +
       "Laissez les deux clés vides pour les conserver. Pour les remplacer, renseignez l’endpoint et les deux clés."
     : "Les clés sont chiffrées à l’enregistrement et restent invisibles aux agents. Vérifiez vos plafonds B2.";
-  b2Hint();
+  updateStorageChoice();
   $("editor").showModal();
   $("editor").scrollTop = 0;
 }
@@ -242,6 +270,7 @@ form.onsubmit = async (e) => {
   e.preventDefault();
   const existing = form.dataset.edit === "true";
   const data = Object.fromEntries(new FormData(form));
+  if (reuseBucket.checked) data.reuseBucket = true;
   if ([data.bucket, data.endpoint, data.keyId, data.applicationKey].some(Boolean)) $("b2").open = true;
   $("saveProject").disabled = true;
   $("briefError").textContent = "";
@@ -628,6 +657,7 @@ function disconnected() {
   form.reset();
   for (const field of ["title", "objective", "folder", "endpoint", "bucket"]) fields[field].value = "";
   forgetB2();
+  $("reuseSource").textContent = $("reuseDestination").textContent = "";
   $("briefError").textContent = "";
   project = null;
   projectKey = "";

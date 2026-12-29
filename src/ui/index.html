@@ -498,6 +498,14 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
               title="Lettres sans accent, chiffres, tirets et tirets bas"
           /></label>
         </div>
+        <label id="reuseOption" hidden>
+          <input type="checkbox" id="reuseBucket" />
+          <span>
+            Réutiliser le bucket du projet ouvert
+            <small id="reuseSource"></small>
+            <small id="reuseDestination" hidden></small>
+          </span>
+        </label>
         <label
           >Objectif détaillé<textarea
             name="objective"
@@ -533,63 +541,65 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
           </div>
         </fieldset>
         <details id="b2">
-          <summary>Stockage Backblaze B2 <small>Facultatif</small></summary>
+          <summary>Stockage Backblaze B2 <small id="b2Mode">Facultatif</small></summary>
           <p>
             Vous pouvez réutiliser un bucket privé dans plusieurs conversations. Choisissez un dossier
             racine différent pour chacune. La clé B2 doit permettre de lire et d’écrire dans
             <code id="prefix">dossier/</code>. Sur un bucket partagé, le Worker limite chaque conversation
             à son dossier. Une session B2 directe déjà délivrée peut rester valide jusqu’à 24 h.
           </p>
-          <label
-            >Nom du bucket
-            <input
-              name="bucket"
-              maxlength="50"
-              placeholder="mon-bucket-prive"
-              spellcheck="false"
-              autocapitalize="none"
-            />
-          </label>
-          <label
-            >Endpoint S3
-            <input
-              name="endpoint"
-              maxlength="160"
-              placeholder="s3.us-west-004.backblazeb2.com"
-              spellcheck="false"
-              autocapitalize="none"
-              inputmode="url"
-            />
-          </label>
-          <small
-            >Copiez l’endpoint de la page Buckets, avec ou sans https://, sans le nom du bucket.</small
-          >
-          <div class="pair">
+          <div id="manualB2">
             <label
-              >keyID
+              >Nom du bucket
               <input
-                name="keyId"
-                maxlength="128"
-                placeholder="Identifiant de la clé"
-                autocomplete="off"
+                name="bucket"
+                maxlength="50"
+                placeholder="mon-bucket-prive"
                 spellcheck="false"
                 autocapitalize="none"
               />
             </label>
             <label
-              >applicationKey
+              >Endpoint S3
               <input
-                name="applicationKey"
-                type="password"
-                maxlength="256"
-                placeholder="Clé d’application"
-                autocomplete="new-password"
+                name="endpoint"
+                maxlength="160"
+                placeholder="s3.us-west-004.backblazeb2.com"
                 spellcheck="false"
                 autocapitalize="none"
+                inputmode="url"
               />
             </label>
+            <small
+              >Copiez l’endpoint de la page Buckets, avec ou sans https://, sans le nom du bucket.</small
+            >
+            <div class="pair">
+              <label
+                >keyID
+                <input
+                  name="keyId"
+                  maxlength="128"
+                  placeholder="Identifiant de la clé"
+                  autocomplete="off"
+                  spellcheck="false"
+                  autocapitalize="none"
+                />
+              </label>
+              <label
+                >applicationKey
+                <input
+                  name="applicationKey"
+                  type="password"
+                  maxlength="256"
+                  placeholder="Clé d’application"
+                  autocomplete="new-password"
+                  spellcheck="false"
+                  autocapitalize="none"
+                />
+              </label>
+            </div>
+            <small id="b2Hint"></small>
           </div>
-          <small id="b2Hint"></small>
           <div class="actions">
             <button type="button" class="secondary" id="testB2">Tester la connexion</button>
             <span id="b2Status" role="status"></span>

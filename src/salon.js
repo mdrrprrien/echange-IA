@@ -260,7 +260,7 @@ export class Salon extends DurableObject {
     if (path === "/admin/projects" && method === "POST") {
       const data = await parse(request, 65536);
       requireSession();
-      return this.projects.save(data, null, requireSession);
+      return this.projects.save(data, null, requireSession, id);
     }
     if (path === "/admin/project/objective" && method === "POST") {
       const data = await parse(request, 150000);
@@ -290,7 +290,10 @@ export class Salon extends DurableObject {
       const data = await parse(request);
       requireSession();
       const current = data.existing === true ? id : null;
-      const { bucket } = await this.projects.prepareStorage(data, current, requireSession, true);
+      const { bucket } = await this.projects.prepareStorage(data, current, requireSession, {
+        test: true,
+        sourceId: id,
+      });
       requireSession();
       return json(
         this.projects.sharedBucket(current ?? 0, bucket) ? { ok: true, shared: true } : { ok: true },

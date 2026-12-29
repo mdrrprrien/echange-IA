@@ -1454,6 +1454,31 @@ dialog .actions {
   display: inline;
   margin-left: 6px;
 }
+#reuseOption {
+  display: flex;
+  gap: 10px;
+  padding: 11px 12px;
+  border: 1px solid #d5d6d1;
+  background: white;
+  border-radius: 9px;
+  cursor: pointer;
+}
+#reuseOption:has(:checked) {
+  background: #fff2eb;
+  border-color: #e95620;
+}
+#reuseBucket {
+  flex: none;
+  width: 17px;
+  height: 17px;
+  margin: 3px 0 0;
+  padding: 0;
+  accent-color: #c44214;
+}
+#reuseDestination {
+  color: #8c3717;
+  font-weight: 600;
+}
 #b2 .actions {
   margin-top: 14px;
 }
