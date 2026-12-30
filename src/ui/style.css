@@ -2932,10 +2932,10 @@ a.inlineFile svg:last-child {
   padding: 9px 4px;
   overflow-wrap: anywhere;
 }
-#copyFiles label:hover, #copyFiles label:has(:checked) {
-  background: var(--paper);
+#copyFiles .copyRow:hover, #copyFiles .copyRow:has(:checked), .explorerRow:has(:checked) {
+  background: #fff4ed;
 }
-#copyFiles label + label {
+#copyFiles .copyRow + .copyRow {
   border-top: 1px solid var(--faint);
 }
 .meta .imported {
@@ -2965,4 +2965,96 @@ a.inlineFile svg:last-child {
 #b2.reused #b2Required,
 #b2.needed:not(.reused) #b2Mode {
   display: none;
+}
+
+/* Fichiers et sélection pour la création d’un projet */
+#fileManager input[type=checkbox] {
+  flex: none;
+  cursor: pointer;
+  width: 17px;
+  height: 17px;
+  margin: 0 2px;
+  padding: 0;
+  accent-color: #c44214;
+}
+#fileManager #selectFiles { margin-left: 4px; }
+#fileManager .find, #fileManager .find input, .explorerRow .getFile, .openFolder {
+  min-width: 0;
+}
+#fileManager .filters { gap: 8px; }
+#selectionBar, #copyWholeOption, .copyFilters, #copyTrail, .copyRow, .copyRow button {
+  display: flex;
+  align-items: center;
+  gap: 9px;
+}
+#selectionBar {
+  background: #fff2eb;
+  border: 1px solid #ffc9af;
+  border-radius: 10px;
+  padding: 7px 9px;
+  font-size: 14px;
+}
+#clearSelection, #copyTrail button {
+  padding: 6px;
+  color: var(--dim);
+}
+#clearSelection svg, #copyTrail svg { width: 16px; height: 16px; }
+#createFromFiles {
+  margin-left: auto;
+  padding: 9px 12px;
+  font-size: 14px;
+}
+#fileManager .fileNote, #fileManager .fileLocation { margin-left: 27px; }
+#fileManager .fileNote { padding-left: 48px; }
+#copyPanel #copyWholeOption {
+  align-items: start;
+  cursor: pointer;
+  background: var(--paper);
+  border-radius: 8px;
+  padding: 10px;
+  font-size: 14px;
+}
+#copyInventoryError { color: #962e12; }
+.copyFilters { margin: 6px 0 10px; }
+.copyFilters #copySearch { flex: 1; min-width: 0; margin: 0; font-size: 14px; }
+.copyFilters .sortBox { display: flex; margin: 0; align-self: stretch; }
+.copyFilters .sortBox select { font-size: 14px; padding-block: 8px; }
+#copyTrail { font-size: 13px; gap: 4px; }
+#copyParent svg { transform: rotate(-90deg); }
+#copyTrail button { font-size: inherit; }
+#copyLocation { overflow-wrap: anywhere; min-width: 0; }
+#copyLocation::before { content: "/ "; color: var(--dim); }
+#copyFiles { max-height: min(335px, 42vh); }
+.copyRow button {
+  flex: 1;
+  min-width: 0;
+  justify-content: flex-start;
+  font-size: 14px;
+  text-align: left;
+  padding: 10px 6px;
+  overflow-wrap: anywhere;
+}
+.copyRow button small { margin-left: auto; }
+.copyRow button svg:first-child { color: #b74921; }
+.copyRow button svg:last-child { color: var(--dim); width: 16px; height: 16px; }
+.copyRow > input[type=checkbox] { margin-left: 4px !important; cursor: pointer; }
+#copyFiles label { width: 100%; }
+#copyFiles label span { min-width: 0; }
+@media (max-width: 680px) {
+  #fileManager .filters { flex-wrap: wrap; gap: 5px; }
+  #fileManager .find { flex-basis: 110px; }
+  #fileManager .find input { width: 100%; padding-left: 6px; }
+  #fileManager .find { padding-left: 8px; }
+  #fileManager .pick select, .copyFilters .sortBox select { font-size: 13px; padding-inline: 8px 26px; }
+  #fileManager .pick svg, .copyFilters .sortBox svg { right: 6px; }
+  #fileFilter { margin-left: auto; }
+  #fileManager .explorerRow { gap: 3px; }
+  #fileManager .getFile, #fileManager .openFolder { gap: 6px; }
+  #fileManager .fileNote, #fileManager .fileLocation { margin-left: 16px; }
+  #fileManager .fileNote { padding-left: 42px; }
+  #selectionBar { font-size: 12px; padding: 5px; gap: 3px; }
+  #createFromFiles { font-size: 12px; padding-inline: 8px; }
+  #fileManager { overflow-y: auto; }
+  #fileScroll { min-height: 132px; }
+  .copyTools button { font-size: 12px; padding: 6px 4px; }
 }

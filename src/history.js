@@ -39,45 +39,73 @@ export function historyPage(sql, source, before) {
 }
 
 export function planHistory(sql, source, history) {
-  if (!Number.isSafeInteger(history?.through) || !Array.isArray(history?.files))
+  const filesOnly = history?.through === null;
+  if ((!filesOnly && !Number.isSafeInteger(history?.through)) || !Array.isArray(history?.files))
     reject(400, "Indiquez le dernier message et les fichiers à reprendre.");
-  const [cut] = sql.exec(
-    "SELECT id,batch FROM events WHERE project=? AND id=?",
-    source,
-    history.through,
-  );
-  if (!cut) reject(404, "Message introuvable dans le projet ouvert.");
-  // Une sélection au milieu d’un envoi groupé inclut tout l’envoi.
-  const end =
-    cut.batch === null
-      ? cut.id
-      : sql
-          .exec("SELECT max(id) AS last FROM events WHERE project=? AND batch=?", source, cut.batch)
-          .one().last;
+  const extra = history.bucketFiles ?? [];
+  if (!Array.isArray(extra)) reject(400, "Sélection B2 invalide.");
+  if (extra.length && !sql.exec("SELECT bucket FROM projects WHERE id=?", source).one().bucket)
+    reject(409, "Le projet ouvert ne possède pas de bucket B2.");
+  // Les objets hors du fil doivent être choisis explicitement. copyObject
+  // vérifie leur existence sous la racine source avant chaque transfert.
+  const paths = new Set(extra.map(relativePath));
   const pending = new Set(history.files);
-  const local = [],
-    remote = [];
-  let bytes = 0;
-  const encoder = new TextEncoder();
-  for (const row of sql.exec(
-    "SELECT id,name,size,path,text,attachments,reply FROM events WHERE project=? AND id<=? ORDER BY id",
-    source,
-    end,
-  )) {
-    bytes += 512 + encoder.encode((row.text || "") + (row.attachments || "") + (row.reply || "")).length;
-    for (const file of documents(row)) {
-      if (!pending.delete(file.key)) continue;
-      if (typeof file.key === "string") remote.push(relativePath(file.key));
-      else {
-        local.push(file.key);
-        bytes += row.size;
+  const local = [];
+  let end = 0,
+    bytes = 0;
+  if (filesOnly) {
+    for (const row of sql.exec(
+      `SELECT id,size FROM events WHERE project=? AND name IS NOT NULL AND path IS NULL
+       AND id IN (SELECT value FROM json_each(?)) ORDER BY id`,
+      source,
+      JSON.stringify([...pending]),
+    )) {
+      if (!pending.delete(row.id)) continue;
+      local.push(row.id);
+      bytes += 512 + row.size;
+    }
+  } else {
+    const [cut] = sql.exec(
+      "SELECT id,batch FROM events WHERE project=? AND id=?",
+      source,
+      history.through,
+    );
+    if (!cut) reject(404, "Message introuvable dans le projet ouvert.");
+    // Une sélection au milieu d’un envoi groupé inclut tout l’envoi.
+    end =
+      cut.batch === null
+        ? cut.id
+        : sql
+            .exec("SELECT max(id) AS last FROM events WHERE project=? AND batch=?", source, cut.batch)
+            .one().last;
+    const encoder = new TextEncoder();
+    for (const row of sql.exec(
+      "SELECT id,name,size,path,text,attachments,reply FROM events WHERE project=? AND id<=? ORDER BY id",
+      source,
+      end,
+    )) {
+      bytes +=
+        512 + encoder.encode((row.text || "") + (row.attachments || "") + (row.reply || "")).length;
+      for (const file of documents(row)) {
+        if (!pending.delete(file.key)) continue;
+        if (typeof file.key === "string") paths.add(relativePath(file.key));
+        else {
+          local.push(file.key);
+          bytes += row.size;
+        }
       }
     }
   }
   if (pending.size) reject(400, "Fichier absent de la partie sélectionnée de cette conversation.");
   if (sql.exec("SELECT bytes FROM usage WHERE id=1").one().bytes + bytes > 256 * 1024 * 1024)
     reject(507, "Quota du salon insuffisant. Désélectionnez des pièces locales.");
-  return { source, end, local, remote };
+  if (filesOnly && !local.length && !paths.size) reject(400, "Sélectionnez au moins un fichier.");
+  return { source, end, local, remote: [...paths], filesOnly };
+}
+
+function copyLocal(sql, id, oldId) {
+  const insert = sql.exec("INSERT INTO files(id,data) SELECT ?,data FROM files WHERE id=?", id, oldId);
+  if (!insert.rowsWritten) reject(409, "Pièce locale introuvable. Désélectionnez-la et réessayez.");
 }
 
 function rewrite(text, files, paths) {
@@ -106,6 +134,25 @@ export function copyHistory(storage, project, plan) {
   const encoder = new TextEncoder();
   let cost = 0,
     after = 0;
+  // Les pièces locales restent téléchargeables dans Fichiers, sans reprendre
+  // le texte, les mentions ou les consignes des messages d’origine.
+  if (plan.filesOnly) {
+    for (const oldId of local) {
+      const { id, size } = sql
+        .exec(
+          `INSERT INTO events(project,agent,time,name,size,imported)
+         SELECT ?,agent,time,name,size,1 FROM events
+         WHERE project=? AND id=? AND name IS NOT NULL AND path IS NULL RETURNING id,size`,
+          project,
+          source,
+          oldId,
+        )
+        .one();
+      copyLocal(sql, id, oldId);
+      cost += 512 + size;
+    }
+    after = end;
+  }
   while (after < end) {
     const rows = sql
       .exec(
@@ -164,13 +211,7 @@ export function copyHistory(storage, project, plan) {
       if (keep) {
         files.set(row.id, id);
         if (!path) {
-          const insert = sql.exec(
-            "INSERT INTO files(id,data) SELECT ?,data FROM files WHERE id=?",
-            id,
-            row.id,
-          );
-          if (!insert.rowsWritten)
-            reject(409, "Pièce locale introuvable. Désélectionnez-la et réessayez.");
+          copyLocal(sql, id, row.id);
           cost += row.size;
         }
       }

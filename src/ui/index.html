@@ -192,9 +192,19 @@
               </button>
             </div>
             <div class="filters">
+              <input id="selectFiles" type="checkbox" aria-label="Tout sélectionner" />
               <label class="find">
                 <svg><use href="#magnify" /></svg>
                 <input id="fileSearch" type="search" maxlength="200" autocomplete="off" />
+              </label>
+              <label class="pick sortBox">
+                <select id="fileSort" aria-label="Trier les fichiers par nom ou date">
+                  <option value="newest" selected>Date · Récent</option>
+                  <option value="oldest">Date · Ancien</option>
+                  <option value="az">Nom · A à Z</option>
+                  <option value="za">Nom · Z à A</option>
+                </select>
+                <svg><use href="#down" /></svg>
               </label>
               <label id="fileFilter" class="pick">
                 <select id="fileWho" aria-label="Filtrer les fichiers par auteur ou mention">
@@ -220,6 +230,13 @@
               <button id="moreFiles" hidden>Afficher la suite</button>
             </div>
             <div id="fileStatus" role="status"></div>
+            <div id="selectionBar" hidden>
+              <strong id="selectionCount" aria-live="polite"></strong>
+              <button id="clearSelection" aria-label="Tout désélectionner" title="Tout désélectionner">
+                <svg><use href="#cancel" /></svg>
+              </button>
+              <button class="primary" id="createFromFiles">Copier vers un projet</button>
+            </div>
           </section>
           <section id="history">
             <div class="filters">
@@ -543,7 +560,7 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
         <section id="copyPanel" hidden>
           <label class="copySwitch">
             <input id="copyHistory" type="checkbox" />
-            <span>Reprendre l’historique du projet ouvert<small id="copySource"></small></span>
+            <span>Reprendre des messages ou des fichiers<small id="copySource"></small></span>
           </label>
           <div id="copySettings" hidden>
             <div id="copyStatus" role="status"></div>
@@ -553,20 +570,43 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
                 <input id="copyNumber" type="text" inputmode="numeric" placeholder="Ex. #42" aria-label="Numéro du dernier message" />
                 <button type="button" class="secondary" id="copyGo">Aller au message</button>
               </div>
-              <label for="copyUntil">Dernier message à inclure</label>
+              <label for="copyUntil">Historique à inclure</label>
               <select id="copyUntil"></select>
               <small id="copyPreview"></small>
+              <label id="copyWholeOption" hidden>
+                <input type="checkbox" id="copyWhole" />
+                <span>Afficher tout le dossier B2 du projet
+                  <small>Inclut aussi les fichiers sans lien dans le fil ou ajoutés après le message choisi.</small>
+                </span>
+              </label>
+              <small id="copyInventoryError" role="alert"></small>
               <div id="copyDocuments">
                 <div class="copyTools">
                   <strong id="copyCount" aria-live="polite"></strong>
                   <button type="button" id="copyAll">Tout sélectionner</button>
-                  <button type="button" id="copyNone">Aucun</button>
+                  <button type="button" id="copyNone">Tout décocher</button>
                 </div>
-                <input id="copySearch" type="search" placeholder="Nom, chemin ou #message" aria-label="Filtrer les fichiers à copier" />
+                <div class="copyFilters">
+                  <input id="copySearch" type="search" placeholder="Rechercher…" aria-label="Filtrer les fichiers à copier" />
+                  <label class="pick sortBox">
+                    <select id="copySort" title="Date d’envoi ou de dépôt de la version actuelle dans B2" aria-label="Trier les fichiers par nom ou date">
+                      <option value="newest" selected>Date · Récent</option>
+                      <option value="oldest">Date · Ancien</option>
+                      <option value="az">Nom · A à Z</option>
+                      <option value="za">Nom · Z à A</option>
+                    </select>
+                    <svg><use href="#down" /></svg>
+                  </label>
+                </div>
+                <div id="copyTrail" hidden>
+                  <button type="button" id="copyParent" aria-label="Dossier parent"><svg><use href="#arrow" /></svg></button>
+                  <button type="button" id="copyRoot">Racine</button>
+                  <span id="copyLocation"></span>
+                </div>
                 <div id="copyFiles" role="group" aria-label="Fichiers à copier"></div>
                 <small id="copyHelp"></small>
               </div>
-              <small id="copyEmpty">Aucune pièce jointe dans cette partie de la conversation.</small>
+              <small id="copyEmpty">Aucun fichier à afficher pour cette sélection.</small>
               <small>Les questions et commandes restent dans le fil sans être relancées. Les accès et les notes restent propres à chaque projet.</small>
             </div>
           </div>

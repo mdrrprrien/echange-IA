@@ -1501,6 +1501,29 @@ test("Historique paginé et borne au début d’un envoi groupé", async () => {
   assert.equal(last.more, true);
 });
 
+test("Copie de pièces locales seules, sans texte ni pièces d’un autre projet", async () => {
+  const room = await newSalon("pieces-a-seules");
+  const a = await room.key("A");
+  const doc = await room.upload(a, "a.txt", "Contenu choisi");
+  const omit = await room.upload(a, "b.txt", "Non choisi");
+  await room.post(a, "messages", { text: "Ancien message" });
+  const foreign = await newSalon("pieces-autres");
+  const forbidden = await foreign.upload(await foreign.key("A"), "intrus.txt", "Autre projet");
+  const draft = { title: "Fichiers seuls", objective: "Suite", mode: "auto", folder: "pieces-destination" };
+  const create = (files, bucketFiles = []) => room.admin("projects", { ...draft, history: { through: null, files, bucketFiles } });
+  await status(create([]), 400);
+  await status(create([doc, forbidden]), 400);
+  await status(create([], ["notes.txt"]), 409);
+  const { id } = await (await status(create([doc]), 201)).json();
+  const cookie = await login();
+  const view = await (await status(call("/admin/events?project=" + id, { cookie }), 200)).json();
+  assert.equal(view.items.length, 1);
+  assert.equal(view.items[0].name, "a.txt");
+  assert.equal(view.items[0].text, null);
+  assert.equal(await (await status(call("/admin/files/" + view.items[0].id + "?project=" + id, { cookie }), 200)).text(), "Contenu choisi");
+  assert.equal((await room.dash()).items.find(row => row.id === omit).name, "b.txt");
+});
+
 test("Transfert d’historique B2 entre deux buckets et dans un même bucket, sans écrasement", async () => {
   const host = "s3.eu-central-003.backblazeb2.com";
   const objects = new Map([
@@ -1584,6 +1607,17 @@ test("Transfert d’historique B2 entre deux buckets et dans un même bucket, sa
   assert.equal(feed.items[0].text, "Lire (fichier non copié)");
   assert.equal(objects.get("bucket-source/partage/piste.wav"), "Exemple son");
   assert.ok(!objects.has("bucket-source/partage/notes/été.txt"));
+  for (const name of ["prises/sous/a.txt", "prises/sous/b.txt", "prises/z.txt", "archives/x.txt"])
+    objects.set("bucket-source/source/" + name, name);
+  await status(create({ ...draft, folder: "dossiers", history: { through: null, files: [], bucketFiles: ["../fuite"] } }), 400);
+  const picked = await prepare({ ...draft, folder: "dossiers",
+    history: { through: null, files: [], bucketFiles: ["prises/sous/a.txt", "prises/z.txt"] } });
+  await status(next(picked), 202);
+  const copied = await (await status(next(picked), 201)).json();
+  assert.deepEqual([...objects.keys()].filter(k => k.startsWith("bucket-cible/dossiers/")).sort(),
+    ["bucket-cible/dossiers/prises/sous/a.txt", "bucket-cible/dossiers/prises/z.txt"]);
+  const copiedFeed = await (await status(call("/admin/events?project=" + copied.id, { cookie }), 200)).json();
+  assert.deepEqual(copiedFeed.items, []);
   const conflict = await prepare({ ...draft, folder: "conflit", title: "Copie refusée" });
   await status(next(conflict), 409);
   assert.equal(objects.get("bucket-cible/conflit/piste.wav"), "Ne pas modifier");
@@ -1879,6 +1913,15 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
   assert.ok(empty.next);
   assert.deepEqual((await page({ q: "fuite" }, other)).items, []);
   assert.deepEqual((await page({}, other)).items.map(f => f.path), ["other.txt"]);
+  const allFiles = [];
+  let cursor;
+  do {
+    const result = await page({ recursive: "1", ...(cursor ? { cursor } : {}) });
+    allFiles.push(...result.items);
+    cursor = result.next;
+  } while (cursor);
+  assert.deepEqual(allFiles.map(f => f.path), ["audio/mix/été 2.wav", "audio/Été.wav", "audio2/test.wav", "doc.txt"]);
+  assert.ok(allFiles.every(f => f.edited === 123 && !f.folder));
   await status(browse({ dir: "../extra" }), 400);
   await status(browse({ dir: "audio", cursor: "audio2/test.wav" }), 403);
   await status(browse({ q: "a".repeat(201) }), 400);

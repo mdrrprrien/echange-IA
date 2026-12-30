@@ -233,7 +233,10 @@ export async function remote(env, project, request, url, check, wholeBucket = fa
   if ((path && !(prefix + path).startsWith(scope)) || (cursor && !(prefix + cursor).startsWith(scope)))
     error("Ce chemin dépasse le dossier autorisé sur B2.", 403);
   check();
-  if (browsing) return listDirectory(call, check, folder, directory, match, cursor);
+  if (browsing) {
+    const filter = match ?? (query.get("recursive") === "1" ? () => true : null);
+    return listDirectory(call, check, folder, directory, filter, cursor);
+  }
   if (!path) {
     const data = await call("list_file_names", {
       prefix: scope,

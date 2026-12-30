@@ -182,7 +182,7 @@ const form = $("brief"),
   fields = form.elements;
 let b2Revision = 0;
 const reuseBucket = $("reuseBucket");
-const historyImport = initImport({ $, node, date, names, request });
+const historyImport = initImport({ $, node, icon, date, names, request });
 function updateStorageChoice() {
   const reuse = reuseBucket.checked;
   $("manualB2").hidden = reuse;
@@ -250,11 +250,11 @@ $("testB2").onclick = async () => {
     if (revision === b2Revision) $("testB2").disabled = false;
   }
 };
-function edit(existing) {
+function edit(existing, selection) {
   $("projectSheet").close();
   form.reset();
   form.dataset.edit = existing ? "true" : "false";
-  historyImport.reset(existing ? null : project);
+  historyImport.reset(existing ? null : project, selection);
   $("briefError").textContent = "";
   $("editorTitle").textContent = existing ? "Objectif du projet" : "Nouvelle conversation";
   $("saveProject").textContent = existing ? "Enregistrer" : "Créer la conversation";
@@ -656,6 +656,7 @@ const thread = initThread({
   getItems: () => items,
 });
 const explorer = initExplorer({
+  create: selection => edit(false, selection),
   $,
   node,
   icon,

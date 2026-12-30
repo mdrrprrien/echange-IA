@@ -1,6 +1,14 @@
 import { previewType } from "./formats.js";
 
-const compare = new Intl.Collator("fr", { numeric: true, sensitivity: "base" });
+import {
+  bucketInventory,
+  fileKeys,
+  folderView,
+  inventory,
+  setChecked,
+  sortFiles,
+  toggleFiles,
+} from "./file-tree.js";
 const number = new Intl.NumberFormat("fr", { maximumFractionDigits: 1 });
 function size(bytes) {
   const units = ["o", "Kio", "Mio", "Gio", "Tio"];
@@ -12,7 +20,20 @@ function size(bytes) {
   return number.format(bytes) + " " + units[unit];
 }
 
-export function initExplorer({ $, node, icon, request, scoped, show, names, date, attach, previewFile, markedText }) {
+export function initExplorer({
+  $,
+  node,
+  icon,
+  request,
+  scoped,
+  show,
+  names,
+  date,
+  attach,
+  previewFile,
+  markedText,
+  create,
+}) {
   const panel = $("fileManager"),
     search = $("fileSearch"),
     list = $("remote");
@@ -24,8 +45,13 @@ export function initExplorer({ $, node, icon, request, scoped, show, names, date
     directory = "",
     revision = 0,
     timer,
-    cursor;
-  let rows = [];
+    loaded = false,
+    limit = 100;
+  const sort = $("fileSort"),
+    selected = new Set(),
+    controls = new Map();
+  let entries = [],
+    allKeys = [];
 
   function cancel() {
     clearTimeout(timer);
@@ -35,7 +61,9 @@ export function initExplorer({ $, node, icon, request, scoped, show, names, date
   function enter(path) {
     directory = path;
     search.value = "";
-    load();
+    if (!loaded) return load();
+    trail();
+    render();
   }
 
   function trail() {
@@ -62,6 +90,16 @@ export function initExplorer({ $, node, icon, request, scoped, show, names, date
     const parent = file.path?.split("/").slice(0, -1).join("/");
     const name = file.name || file.path.split("/").at(-1);
     const line = node("div", null, "explorerRow");
+    const box = node("input", null);
+    box.type = "checkbox";
+    box.setAttribute("aria-label", "Sélectionner " + (file.folder ? "le dossier " : "") + name);
+    const keys = fileKeys(file);
+    controls.set(box, keys);
+    box.onchange = () => {
+      toggleFiles(keys, selected, box.checked);
+      updateSelection();
+    };
+    line.append(box);
     if (file.folder) {
       const open = node("button", null, "openFolder");
       open.append(icon("folder"), node("strong", name), icon("arrow"));
@@ -77,7 +115,7 @@ export function initExplorer({ $, node, icon, request, scoped, show, names, date
     const description = node("span", null);
     const meta = [size(file.size)];
     if (!bucket) meta.unshift(names[file.agent] + " · #" + file.id);
-    if (file.edited) meta.push(date(file.edited));
+    if (file.edited != null) meta.push(date(file.edited));
     description.append(node("strong", name), node("small", meta.join(" · ")));
     const family = previewType(name)?.split("/")[0];
     link.append(icon(family || "document"), description, icon("download"));
@@ -88,9 +126,14 @@ export function initExplorer({ $, node, icon, request, scoped, show, names, date
       preview.setAttribute("aria-label", preview.title);
       preview.setAttribute("aria-haspopup", "dialog");
       preview.append(icon("eye"));
-      preview.onclick = () => previewFile({
-        label: name, name, path: bucket ? file.path : null, id: file.id, href: link.href,
-      });
+      preview.onclick = () =>
+        previewFile({
+          label: name,
+          name,
+          path: bucket ? file.path : null,
+          id: file.id,
+          href: link.href,
+        });
       line.append(preview);
     }
     if (bucket || file.path) {
@@ -112,76 +155,93 @@ export function initExplorer({ $, node, icon, request, scoped, show, names, date
     return line;
   }
 
-  function render() {
-    if (bucket)
-      rows.sort(
-        (a, b) =>
-          Number(!!b.folder) - Number(!!a.folder) ||
-          compare.compare(a.path.split("/").at(-1), b.path.split("/").at(-1)),
-      );
-    list.replaceChildren(...rows.map(row));
+  function updateSelection() {
+    for (const [input, keys] of controls) setChecked(input, keys, selected);
+    setChecked($("selectFiles"), allKeys, selected);
+    $("selectionBar").hidden = !selected.size;
+    $("selectionCount").textContent = selected.size + (selected.size === 1 ? " fichier" : " fichiers");
+    $("selectFiles").title = search.value.trim()
+      ? "Sélectionner les résultats"
+      : "Sélectionner tout le dossier";
+    $("selectFiles").setAttribute("aria-label", $("selectFiles").title);
+  }
+
+  function render(reset = true) {
+    if (reset) {
+      limit = 100;
+      $("fileScroll").scrollTop = 0;
+    }
+    const term = search.value.trim();
+    const rows = bucket
+      ? folderView(entries, directory, term, sort.value)
+      : sortFiles(entries, sort.value);
+    controls.clear();
+    allKeys = [...new Set(rows.flatMap(fileKeys))];
+    list.replaceChildren(...rows.slice(0, limit).map(row));
+    more.hidden = limit >= rows.length;
+    updateSelection();
     status.textContent =
       rows.length +
       (rows.length === 1 ? " élément" : " éléments") +
-      (cursor ? (rows.length === 1 ? " affiché" : " affichés") : "");
-    if (!rows.length && !cursor)
+      (more.hidden ? "" : " · " + limit + " affichés");
+    if (!rows.length)
       status.textContent =
-        search.value.trim() || (!bucket && $("fileWho").value)
-          ? "Aucun résultat. Essayez un autre nom ou une extension."
+        term || (!bucket && $("fileWho").value)
+          ? "Aucun résultat."
           : bucket
             ? "Ce dossier est vide."
             : "Aucun fichier partagé dans la discussion.";
   }
 
-  async function fetchPage(version) {
+  async function fetchPages(version) {
     if (version !== revision) return;
-    error.textContent = "";
-    const q = search.value.trim();
-    const who = bucket ? "" : $("fileWho").value;
-    const filtering = q || who;
-    const start = rows.length;
-    const visited = new Set();
-    const params = new URLSearchParams(bucket ? { dir: directory, q } : { who, q });
-    const endpoint = bucket ? "storage?" : "file-list?";
-    more.hidden = true;
-    list.setAttribute("aria-busy", "true");
-    status.textContent = filtering ? "Recherche en cours…" : "Chargement…";
+    const active = () => version === revision;
+    const progress = (count) => {
+      status.textContent = "Chargement… " + count;
+    };
     try {
-      // Une page vide ne termine pas une recherche si un curseur subsiste.
-      do {
-        if (visited.has(cursor)) throw Error("Pagination interrompue. Actualisez le dossier.");
-        visited.add(cursor);
-        if (cursor) params.set("cursor", cursor);
-        const data = await request(endpoint + params);
-        if (version !== revision) return;
-        rows.push(...data.items);
-        cursor = data.next;
-        if (filtering && cursor)
-          status.textContent = "Recherche en cours · " + rows.length + " résultat(s)";
-      } while (filtering && cursor && rows.length - start < 100);
+      const result = bucket
+        ? await bucketInventory(request, active, progress)
+        : await inventory(
+            request,
+            "file-list",
+            new URLSearchParams({
+              who: $("fileWho").value,
+              q: search.value.trim(),
+            }),
+            active,
+            progress,
+          );
+      if (!active()) return;
+      entries = bucket ? result : result.map((f) => ({ ...f, key: f.path ?? f.id }));
+      loaded = true;
+      if (bucket) {
+        const paths = new Set(entries.map((f) => f.key));
+        for (const key of selected) if (typeof key === "string" && !paths.has(key)) selected.delete(key);
+      }
       render();
     } catch (e) {
-      if (version !== revision) return;
-      render();
-      status.textContent = rows.length ? "Liste partielle" : "";
+      if (!active()) return;
+      status.textContent = "";
       error.textContent = e.message;
     } finally {
-      if (version === revision) {
-        list.removeAttribute("aria-busy");
-        more.hidden = !cursor;
-      }
+      if (active()) list.removeAttribute("aria-busy");
     }
   }
 
   function load(delay = 0) {
     cancel();
     if (panel.hidden) return;
-    cursor = null;
-    rows = [];
+    entries = [];
+    loaded = false;
     list.replaceChildren();
-    $("fileScroll").scrollTop = 0;
+    controls.clear();
+    allKeys = [];
+    updateSelection();
+    list.setAttribute("aria-busy", "true");
     more.hidden = true;
-    status.textContent = error.textContent = "";
+    status.textContent = "Chargement…";
+    error.textContent = "";
     $("sources").hidden = !project.bucket;
     $("folderTrail").hidden = $("addFiles").hidden = !bucket;
     $("fileFilter").hidden = bucket;
@@ -192,12 +252,16 @@ export function initExplorer({ $, node, icon, request, scoped, show, names, date
         ? "Rechercher dans ce dossier et ses sous-dossiers"
         : "Rechercher dans les fichiers de la discussion",
     );
+    sort.title = bucket
+      ? "Date de dépôt de la version actuelle dans B2"
+      : "Date d’envoi dans la discussion";
     trail();
     const version = revision;
-    timer = setTimeout(() => fetchPage(version), delay);
+    timer = setTimeout(() => fetchPages(version), delay);
   }
 
   function select(useBucket) {
+    if (useBucket !== bucket || !sort.value) sort.value = useBucket ? "az" : "newest";
     bucket = useBucket;
     $("bucketDocs").setAttribute("aria-pressed", String(bucket));
     $("sharedDocs").setAttribute("aria-pressed", String(!bucket));
@@ -213,6 +277,7 @@ export function initExplorer({ $, node, icon, request, scoped, show, names, date
     panel.hidden = !open;
     if (changed) {
       directory = "";
+      selected.clear();
       $("fileWho").value = "";
       select(!!room.bucket);
     } else if (entering) load();
@@ -234,28 +299,56 @@ export function initExplorer({ $, node, icon, request, scoped, show, names, date
     $("documents").showModal();
   };
   $("reloadFiles").onclick = () => load();
-  search.oninput = () => load(350);
+  search.oninput = () => {
+    if (bucket) {
+      if (loaded) render();
+    } else load(350);
+  };
   search.onkeydown = (e) => {
-    if (e.key === "Enter") load();
+    if (e.key === "Enter" && !bucket) load();
   };
   $("fileWho").onchange = () => load();
-  more.onclick = () => fetchPage(revision);
+  sort.onchange = () => {
+    if (loaded) render();
+  };
+  more.onclick = () => {
+    limit += 100;
+    render(false);
+  };
+  $("selectFiles").onchange = (e) => {
+    toggleFiles(allKeys, selected, e.target.checked);
+    updateSelection();
+  };
+  $("clearSelection").onclick = () => {
+    selected.clear();
+    updateSelection();
+  };
+  $("createFromFiles").onclick = () => create(new Set(selected));
 
   return {
     update,
     changed() {
-      if (!panel.hidden && !bucket && !search.value && !$("fileWho").value && rows.length <= 100) load();
+      if (!panel.hidden && !bucket && !search.value && !$("fileWho").value && entries.length <= 100)
+        load();
     },
     uploaded(folder, success) {
       if (success) $("documents").close();
-      if (bucket && !panel.hidden) enter(folder);
+      if (bucket && !panel.hidden) {
+        directory = folder;
+        search.value = "";
+        load();
+      }
     },
     reset() {
       cancel();
       panel.hidden = true;
       project = null;
       directory = search.value = status.textContent = error.textContent = "";
-      rows = [];
+      entries = [];
+      selected.clear();
+      controls.clear();
+      allKeys = [];
+      updateSelection();
       list.replaceChildren();
       $("crumbs").replaceChildren();
     },
