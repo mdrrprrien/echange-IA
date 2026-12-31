@@ -12,6 +12,8 @@ import { Questions } from "./questions.js";
 import { seal, unseal } from "./tokens.js";
 
 const MiB = 1024 * 1024;
+// Protection du corps JSON complet, indépendante du nombre de caractères de l’objectif.
+const projectRequestBytes = 2 * MiB;
 const TTL = 12 * 3600;
 const cookie = "__Host-salon";
 const agents = ["A", "B", "C"];
@@ -266,17 +268,18 @@ export class Salon extends DurableObject {
       return this.projects.continueImport(id, data, requireSession);
     }
     if (path === "/admin/projects" && method === "POST") {
-      const data = await parse(request, MiB);
+      const data = await parse(request, projectRequestBytes);
       requireSession();
       return this.projects.save(data, null, requireSession, id);
     }
     if (path === "/admin/project/objective" && method === "POST") {
-      const data = await parse(request, 150000);
+      // L’éditeur transmet aussi la version précédente pour détecter les modifications concurrentes.
+      const data = await parse(request, 2 * projectRequestBytes);
       requireSession();
       return this.projects.updateObjective(id, data);
     }
     if (path === "/admin/project" && method === "POST") {
-      const data = await parse(request, 65536);
+      const data = await parse(request, projectRequestBytes);
       requireSession();
       return this.projects.save(data, id, requireSession);
     }
@@ -1060,6 +1063,8 @@ export class Salon extends DurableObject {
         : await this.api(request, path, url);
     } catch (error) {
       if (error instanceof Response) return error;
+      if (/SQLITE_TOOBIG|database string or blob too big/i.test(error.message))
+        return json({ error: "Les données dépassent la capacité de stockage d’un enregistrement." }, 413);
       console.error(JSON.stringify({ event: "erreur_salon", type: error.name }));
       return json({ error: "Erreur interne du salon" }, 500);
     }

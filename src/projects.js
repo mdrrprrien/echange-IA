@@ -28,6 +28,11 @@ function disconnectedSince(p, work) {
 
 const names = { A: "Cerveau", B: "Muse", C: "Twin" };
 const modes = ["plan", "step", "review", "auto"];
+function requiredObjective(value) {
+  if (typeof value !== "string" || !value.trim()) reject(400, "Renseignez l’objectif du projet.");
+  return value.trim();
+}
+
 function required(s, max, label) {
   if (typeof s !== "string" || !s.trim() || s.length > max)
     reject(400, "Renseignez le champ « " + label + " » (" + max + " caractères maximum).");
@@ -457,7 +462,7 @@ export class Projects {
     return { bucket, folder, alias: config.alias ?? null, endpoint, credentials };
   }
   updateObjective(id, { objective, previous }) {
-    const value = required(objective, 12000, "Objectif détaillé");
+    const value = requiredObjective(objective);
     return this.storage.transactionSync(() => {
       const current = this.get(id).objective;
       if (current === value) return json({ objective: current });
@@ -471,7 +476,7 @@ export class Projects {
   }
   async save(data, id, check, sourceId) {
     const title = required(data.title, 80, "Nom du projet"),
-      objective = required(data.objective, 12000, "Objectif détaillé");
+      objective = requiredObjective(data.objective);
     const { mode } = data;
     if (!modes.includes(mode)) reject(400, "Choisissez un mode de travail.");
     if (data.history !== undefined && (id || !sourceId))

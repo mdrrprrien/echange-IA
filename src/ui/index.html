@@ -527,7 +527,6 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
           >Objectif détaillé<textarea
             name="objective"
             rows="4"
-            maxlength="12000"
             required
             placeholder="Quel résultat attendez-vous ? Décrivez le contexte, les livrables, les contraintes et les critères de réussite."
           ></textarea>
@@ -700,7 +699,7 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
       </div>
       <form id="objectiveForm" hidden>
         <label for="objectiveText">Objectif du projet</label>
-        <textarea id="objectiveText" rows="8" maxlength="12000" required aria-describedby="objectiveHint"></textarea>
+        <textarea id="objectiveText" rows="8" required aria-describedby="objectiveHint"></textarea>
         <small id="objectiveHint">Les agents verront la nouvelle consigne en relisant le projet. L’état du projet et les accès au stockage restent inchangés.</small>
         <div id="objectiveError" class="danger" role="alert"></div>
         <div class="sheetButtons">

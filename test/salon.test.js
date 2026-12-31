@@ -1168,6 +1168,32 @@ test("Le Worker sert un démarrage court et les rubriques du seul rôle authenti
   assert.equal((await dash()).project.state, "ready");
 });
 
+test("Objectif long intégral à la création, dans les paramètres et après modification", async () => {
+  const page = await (await status(call("/"), 200)).text();
+  for (const selector of ['name="objective"', 'id="objectiveText"']) {
+    const field = page.match(new RegExp("<textarea[^>]*" + selector + "[^>]*>"))?.[0];
+    assert.ok(field?.includes("required"));
+    assert.doesNotMatch(field, /maxlength/i);
+  }
+  const cookie = await login();
+  const post = (path, data) => call("/admin/" + path, { cookie, method: "POST", data });
+  const objective = "Consigne détaillée et contraintes.\n".repeat(30000) + "Fin du document.";
+  const draft = { title: "Long métrage", folder: "objectif-long", mode: "auto", objective };
+  const { id } = await (await status(post("projects", draft), 201)).json();
+  const query = "?project=" + id;
+  const { token } = await (await status(post("tokens/A" + query, {}), 201)).json();
+  const read = async () => (await (await status(call("/api/project", { token }), 200)).json()).objective;
+  assert.equal(await read(), objective);
+  const previous = objective + "\nPrécision.";
+  await status(post("project" + query, { ...draft, objective: previous }), 200);
+  assert.equal(await read(), previous);
+  const revised = previous + "\nDernière instruction.";
+  await status(post("project/objective" + query, { previous, objective: revised }), 200);
+  assert.equal(await read(), revised);
+  await status(post("project/objective" + query, { previous, objective: "Conflit" }), 409);
+  assert.equal(await read(), revised);
+});
+
 test("Modifier la consigne conserve la session, le travail et les autres projets", async () => {
   const { admin, key, read, post, dash } = await newSalon("objectif-actif");
   const other = await newSalon("objectif-autre");
@@ -1179,7 +1205,7 @@ test("Modifier la consigne conserve la session, le travail et les autres projets
   const objective = "Préparer une affiche en couleur.\nLivrer le PDF.";
   const path = "project/objective";
   await status(call("/admin/" + path, { method: "POST", token: a, data: { objective } }), 401);
-  for (const invalid of ["  ", 42, "a".repeat(12001)]) {
+  for (const invalid of ["  ", 42, null, {}]) {
     await status(admin(path, { objective: invalid }), 400);
   }
   await status(admin(path, { previous, objective }), 200);
