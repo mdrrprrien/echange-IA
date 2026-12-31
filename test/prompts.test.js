@@ -133,3 +133,24 @@ test("Les guides de Muse et Cerveau couvrent les crédits Google Flow Music", ()
   assert.doesNotMatch(a, /Ne délègue jamais le son/);
   assert.doesNotMatch(agentGuide("C", project), /flow-credits/);
 });
+
+test("Les prompts et guides de Cerveau et Muse distinguent Google Flow vidéo de Flow Music", () => {
+  for (const role of ["A", "B"]) {
+    for (const text of [
+      agentPrompt(role, address, project),
+      agentPrompt(role, address, project, "ia_" + "a".repeat(64)),
+      agentGuide(role, project, "start"),
+      agentGuide(role, project, "jobs"),
+    ]) {
+      assert.match(text, /Muse peut aussi générer des vidéos via Google Flow/);
+      assert.match(text, /50 crédits toutes les 24 h/);
+      assert.match(text, /Google Veo 3\.1 Flash .*10 crédits pour 8 s/);
+      assert.match(text, /Google Omni 1\.2 Flash .*3 à 10 s, 1 crédit\/s en 360p ou 3 crédits\/s en 720p/);
+    }
+  }
+  const muse = agentGuide("B", project, "jobs");
+  assert.match(muse, /Muse Video ou Google Flow/);
+  assert.match(muse, /N’envoie jamais les crédits vidéo à \/api\/flow-credits/);
+  for (const text of [agentPrompt("C", address, project), agentGuide("C", project)])
+    assert.doesNotMatch(text, /Google Flow|50 crédits toutes les 24 h/);
+});

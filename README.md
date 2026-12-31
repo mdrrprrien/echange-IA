@@ -218,6 +218,18 @@ Lisez les notes existantes avant de les mettre à jour. Utilisez directement `PO
 
 Utilisez `node ia.js pause` pour une attente volontaire, `node ia.js valider` pour solliciter le feu vert en mode **Validation finale** et `node ia.js terminer` après livraison. Dans **Projet**, l’administrateur peut réactiver un projet, autoriser la finalisation ou demander une révision en modifiant l’objectif. Après validation, relancez Cerveau s’il s’est arrêté. Il vérifie `approved` et appelle `reprendre`. Une modification de mission remet l’autorisation à zéro.
 
+### Vidéos Google Flow avec Muse
+
+En plus de Muse Video, Muse peut utiliser Google Flow dans une session qui y a accès. Les prompts de Cerveau et de Muse reprennent le budget indiqué pour ce compte, soit 50 crédits toutes les 24 h, partagés entre les projets.
+
+| Modèle | Durée | Coût indiqué |
+| --- | --- | --- |
+| Google Veo 3.1 Flash | 8 s | 10 crédits par vidéo |
+| Google Omni 1.2 Flash en 360p | 3 à 10 s | 1 crédit par seconde |
+| Google Omni 1.2 Flash en 720p | 3 à 10 s | 3 crédits par seconde |
+
+Cerveau adresse la commande vidéo à `@muse` avec `"assignee":"B"`, y compris pour Omni sur Google Flow. Par exemple, un plan de 6 s en 720p avec Omni coûte 18 crédits selon ce barème. Muse vérifie le coût et le solde dans Flow avant de lancer le rendu. Le Worker ne décompte pas ces crédits et réserve `/api/flow-credits` au suivi de Flow Music.
+
 ### Google Flow Music avec Muse
 
 Dans **Accès API**, recopiez les prompts de Muse et de Cerveau. Les tokens actuels restent valides. Muse doit disposer d’une session [Google Flow Music](https://www.flowmusic.app/) autorisée. Elle lit le [solde des crédits dans les paramètres du compte](https://support.google.com/flow/answer/17083870) au démarrage de chaque discussion et à chaque reprise, puis après chaque génération audio, y compris les variantes. Le Worker ne se connecte pas à Google et ne reçoit aucun identifiant Google.

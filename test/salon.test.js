@@ -1168,6 +1168,18 @@ test("Le Worker sert un démarrage court et les rubriques du seul rôle authenti
   assert.equal((await dash()).project.state, "ready");
 });
 
+test("La vidéo Omni de l’exemple Google Flow revient à Muse même quand Twin est actif", async () => {
+  const { key, read, post } = await newSalon("flow-video");
+  const a = await key("A"), b = await key("B"), c = await key("C");
+  const { guide } = await read(a, "guide?topic=jobs");
+  const [, example] = guide.match(/^POST \/api\/jobs (\{.*"kind":"video".*@muse Google Flow.*\})$/m);
+  const job = await post(a, "jobs", JSON.parse(example));
+  assert.equal(job.assignee, "B");
+  assert.match(job.request, /Google Omni 1\.2 Flash.*6 s en 720p.*18 crédits/);
+  assert.ok((await read(b, "watch")).items.some(item => item.id === job.id));
+  await status(call("/api/jobs/" + job.id, { token: c }), 404);
+});
+
 test("Objectif long intégral à la création, dans les paramètres et après modification", async () => {
   const page = await (await status(call("/"), 200)).text();
   for (const selector of ['name="objective"', 'id="objectiveText"']) {
