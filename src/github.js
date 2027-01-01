@@ -1,4 +1,4 @@
-import { largeFiles, threshold, physical, attributes, restoreAttributes, comparePaths } from "./lfs.js";
+import { largeFiles, threshold, pointer, physical, attributes, restoreAttributes, comparePaths } from "./lfs.js";
 import { previewRemote } from "./media.js";
 import { githubAccess, stop } from "./github-access.js";
 
@@ -249,6 +249,60 @@ export async function connectGit(env, project, check) {
     }
     if ((await head()) !== id) stop("La branche GitHub n’a pas pu être confirmée.");
   }
+  // L’IA a envoyé un objet LFS hors du Worker. Son empreinte annoncée ne
+  // suffit pas : comparer chaque tranche avec les pointeurs encore publiés.
+  async function consolidate(path, size, oid) {
+    const current = await snapshot(await head());
+    const previous = current.files.get(path);
+    if (!previous?.parts || previous.size !== size) stop("Le fichier a changé. Regroupement annulé.");
+    const response = await lfs.download({ oid, size });
+    let index = 0,
+      used = 0,
+      part = new crypto.DigestStream("SHA-256"),
+      writer = part.getWriter();
+    const full = new crypto.DigestStream("SHA-256"),
+      all = full.getWriter();
+    const mismatch = () => stop("Objet Git LFS différent de l’original. Volumes conservés.");
+    for await (const bytes of response.body) {
+      await all.write(bytes);
+      for (let offset = 0; offset < bytes.length;) {
+        const expected = previous.parts[index];
+        if (!expected) mismatch();
+        const length = Math.min(bytes.length - offset, expected.size - used);
+        await writer.write(bytes.subarray(offset, offset + length));
+        used += length;
+        offset += length;
+        if (used === expected.size) {
+          await writer.close();
+          if (hex(await part.digest) !== expected.oid) mismatch();
+          used = 0;
+          if (++index < previous.parts.length) {
+            part = new crypto.DigestStream("SHA-256");
+            writer = part.getWriter();
+          }
+        }
+      }
+    }
+    await all.close();
+    if (index !== previous.parts.length || hex(await full.digest) !== oid) mismatch();
+    check();
+    const data = encode.encode(pointer({ oid, size }));
+    const file = { path, oid, size, sha: await putBlob(new Response(data).body, data.length) };
+    current.files.set(path, file);
+    const commit = await build(
+      [file],
+      current.commit,
+      current.tree,
+      [...current.files.values()],
+      true,
+      previous,
+    );
+    // Relire l’arbre candidat avant l’unique mise à jour non forcée de la branche.
+    const saved = (await snapshot(commit)).files.get(path);
+    if (saved?.oid !== oid || saved.size !== size) stop("Pointeur Git LFS non confirmé.");
+    await publish(commit, current.commit);
+    return commit;
+  }
   const uploadPart = (body, size, replay) => lfs.upload(body, size, null, putBlob, replay);
   async function write(path, body, size, expected, replay, verifiedParts) {
     gitPath(path);
@@ -287,7 +341,7 @@ export async function connectGit(env, project, check) {
     const rows = await api("/commits?" + query);
     return Date.parse(rows[0]?.commit?.committer?.date) || null;
   }
-  return { head, read, upload, uploadPart, verify, snapshot, build, publish, write, modified };
+  return { head, read, upload, uploadPart, consolidate, verify, snapshot, build, publish, write, modified };
 }
 
 export async function gitRemote(

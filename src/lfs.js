@@ -1,7 +1,7 @@
 const enc = new TextEncoder();
 const format = "application/vnd.git-lfs+json";
 export const threshold = 10 * 1024 * 1024;
-const pointer = ({ oid, size }) =>
+export const pointer = ({ oid, size }) =>
   "version https://git-lfs.github.com/spec/v1\noid sha256:" + oid + "\nsize " + size + "\n";
 const hex = (data) => Array.from(new Uint8Array(data), (b) => b.toString(16).padStart(2, "0")).join("");
 function fail(message) {

@@ -3203,3 +3203,12 @@ a.inlineFile svg:last-child {
   .providerMarks .provider svg { width:14px!important; height:14px!important; }
   .variants .versionPicker { font-size:12px; padding:8px 4px; }
 }
+
+.resumeTransfers { max-height: 160px; overflow: auto; margin: 4px 0 8px; }
+.resumeItem { display: flex; gap: 6px; align-items: center; padding: 8px 4px; border-bottom: 1px solid var(--faint); }
+.resumeItem > div { flex: 1; min-width: 0; overflow-wrap: anywhere; font-size: 13px; }
+.resumeItem small { display: block; color: var(--dim); font-size: 12px; }
+.resumeItem button { font-size: 13px; padding: 8px; }
+.resumeItem svg { width: 16px; height: 16px; }
+.largeRoute { display: flex; gap: 8px; align-items: center; }
+.sheet .largeRoute input { width: 18px; height: 18px; }

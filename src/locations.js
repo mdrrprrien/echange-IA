@@ -7,6 +7,9 @@ import { connectB2, relativePath, remote, uploadFile } from "./storage.js";
 export function migrateLocations(sql) {
   sql.exec(`
     CREATE TABLE IF NOT EXISTS hybrid(project INTEGER PRIMARY KEY,repo TEXT,rule TEXT,custom TEXT,origin TEXT,request INTEGER);
+    CREATE TABLE IF NOT EXISTS route_limits(project INTEGER PRIMARY KEY,largeMiB INTEGER);
+    CREATE TABLE IF NOT EXISTS split_files(project INTEGER,path TEXT,count INTEGER,PRIMARY KEY(project,path));
+    CREATE TABLE IF NOT EXISTS assembly_claims(project INTEGER,path TEXT,agent TEXT,lease TEXT,expires INTEGER,PRIMARY KEY(project,path));
     CREATE TABLE IF NOT EXISTS bucket_access(project INTEGER PRIMARY KEY);
     CREATE TABLE IF NOT EXISTS file_sources(event INTEGER PRIMARY KEY,source TEXT);
     CREATE TABLE IF NOT EXISTS locations(project INTEGER,source TEXT,path TEXT,PRIMARY KEY(project,source,path));
@@ -17,7 +20,7 @@ export function migrateLocations(sql) {
 }
 
 export function hybrid(sql, id) {
-  return sql.exec("SELECT * FROM hybrid WHERE project=?", id).toArray()[0];
+  return sql.exec("SELECT * FROM hybrid LEFT JOIN route_limits USING(project) WHERE project=?", id).toArray()[0];
 }
 export function stores(p, mixed) {
   return mixed ? ["github", "b2"] : !p.bucket ? [] : github(p.bucket) ? ["github"] : ["b2"];
@@ -45,7 +48,7 @@ export class Locations {
     this.recent = new Map();
     this.sorting = new Set();
   }
-  source(p, requested, path, write = false) {
+  source(p, requested, path, write = false, size = 0) {
     const mixed = hybrid(this.sql, p.id);
     const allowed = stores(p, mixed);
     if (!allowed.length) stop("Aucun stockage distant lié à ce projet.");
@@ -58,6 +61,7 @@ export class Locations {
     const rows = this.sql.exec("SELECT source FROM locations WHERE project=? AND path=?", p.id, path).toArray();
     if (rows.length === 1) return rows[0].source;
     if (rows.length > 1) stop("Deux versions existent. Choisissez GitHub ou Backblaze B2.");
+    if (write && mixed.largeMiB && size > mixed.largeMiB * 1048576) return "b2";
     return write ? destination(mixed, path) : mixed.origin ?? destination(mixed, path);
   }
   config(p, source) {
@@ -203,6 +207,7 @@ export class Locations {
         if ((await b2.stat(path))?.fileId !== saved.fileId) stop("La copie B2 a changé. Source conservée.");
         await git.publish(commit,current.commit);
         sql.exec("DELETE FROM git_dates WHERE project=? AND path=?",id,path);
+        sql.exec("DELETE FROM split_files WHERE project=? AND path=?",id,path);
       }
       projects.storage.transactionSync(() => {
         for (const table of ["locations","inventory_scan"])

@@ -473,6 +473,11 @@ $("githubForm").onsubmit = (event) => {
   configureGit("save");
 };
 const useGit = () => storageChoice.value === "github";
+function updateLargeRoute() {
+  const active = storageChoice.value === "both" && $("largeB2").checked;
+  $("largeSettings").hidden = $("largeMiB").disabled = !active;
+}
+$("largeB2").onchange = updateLargeRoute;
 storageChoice.onchange = $("routingRule").onchange = updateStorageChoice;
 $("gitTest").onclick = async () => {
   const button = $("gitTest");
@@ -505,6 +510,7 @@ function updateStorageChoice() {
   const skipB2 = useGit() || storageChoice.value === "local";
   $("gitTarget").hidden = !useGit() && !both;
   $("routingPanel").hidden = !both;
+  updateLargeRoute();
   $("customPanel").hidden = !both || $("routingRule").value !== "custom";
   $("routingCustom").required = !$("customPanel").hidden;
   $("routingHint").hidden = form.dataset.edit !== "true";
@@ -603,6 +609,8 @@ function edit(existing, selection) {
     option.disabled = existing && !!project.bucket && option.value !== project.storage && option.value !== "both";
   storageChoice.disabled = existing && project.storage === "both";
   $("routingRule").value = existing ? project.routing?.rule ?? "auto" : "auto";
+  $("largeB2").checked = !!(existing && project.routing?.largeMiB);
+  $("largeMiB").value = existing && project.routing?.largeMiB || 64;
   $("routingCustom").value = existing ? project.routing?.custom ?? "" : "";
   if (useGit()) fields.bucket.value = "";
   fields.folder.readOnly = existing && !!project.objective;
@@ -627,7 +635,7 @@ form.onsubmit = async (e) => {
   const data = Object.fromEntries(new FormData(form));
   if (storageChoice.value !== "local") data.storage = storageChoice.value;
   if (useGit() || data.storage === "both") data.githubRepo = formRepo;
-  if (data.storage === "both") Object.assign(data,{rule:$("routingRule").value, custom:$("routingCustom").value});
+  if (data.storage === "both") Object.assign(data,{rule:$("routingRule").value, custom:$("routingCustom").value, largeMiB:$("largeB2").checked ? Number($("largeMiB").value) : 0});
   if (reuseBucket.checked) data.reuseBucket = true;
   if ([data.bucket, data.endpoint, data.keyId, data.applicationKey].some(Boolean)) $("b2").open = true;
   $("saveProject").disabled = true;

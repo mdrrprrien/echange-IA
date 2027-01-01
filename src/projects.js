@@ -383,7 +383,7 @@ export class Projects {
             watchLate: !!p.muse && Date.now() - p.muse > contactTimeout,
           }
         : {}),
-      ...(mixed ? { routing: { rule:mixed.rule, custom:mixed.custom, request:mixed.request } } : {}),
+      ...(mixed ? { routing: { rule:mixed.rule, custom:mixed.custom, request:mixed.request, ...(mixed.largeMiB ? {largeMiB:mixed.largeMiB} : {}) } } : {}),
       storage: mixed ? "both" : github(bucket) ? "github" : bucket ? "b2" : null,
       ...(admin
         ? {
@@ -562,7 +562,10 @@ export class Projects {
       const b2 = await this.prepareBucket(data, id, check, {test,sourceId,folder});
       if (!b2.bucket) reject(400,"Configurez le bucket pour utiliser les deux stockages.");
       if (test) await testBranch(repo);
-      return {...b2, mixed:{repo,rule,custom,origin:mixed?.origin ?? (existing?.bucket ? github(existing.bucket) ? "github" : "b2" : null)}};
+      const largeMiB = data.largeMiB ?? mixed?.largeMiB ?? 0;
+      if (!Number.isInteger(largeMiB) || largeMiB < 0 || largeMiB > 1907)
+        reject(400,"Le seuil B2 doit être compris entre 1 et 1 907 Mio.");
+      return {...b2, mixed:{repo,rule,custom,largeMiB,origin:mixed?.origin ?? (existing?.bucket ? github(existing.bucket) ? "github" : "b2" : null)}};
     }
     if (data.storage === "github" || github(existing?.bucket)) {
       if (
@@ -858,6 +861,7 @@ export class Projects {
         if (currentGrant(this.sql,id)?.executor) reject(409,"Le déplacement est déjà demandé.");
         const {repo, rule, custom, origin} = draft.mixed;
         this.sql.exec("INSERT OR REPLACE INTO hybrid(project,repo,rule,custom,origin) VALUES(?,?,?,?,?)",id,repo,rule,custom,origin);
+        this.sql.exec("INSERT OR REPLACE INTO route_limits VALUES(?,?)",id,draft.mixed.largeMiB || 0);
         this.sql.exec("DELETE FROM bucket_access WHERE project=?",id);
       }
       if (credentials) this.sql.exec("DELETE FROM bucket_access WHERE project=?",id);
@@ -1284,10 +1288,15 @@ export class Projects {
     const raw = url.searchParams.get("path");
     const path = wholeBucket && raw?.startsWith(p.folder+"/") ? raw.slice(p.folder.length+1) : raw;
     const source = this.locations.source(p,url.searchParams.get("source") ??
-      (wholeBucket && !github(p.bucket) ? "b2" : null), path, request.method === "POST");
+      (wholeBucket && !github(p.bucket) ? "b2" : null), path, request.method === "POST", Number(request.headers.get("content-length")));
     const transfer = async () => {
       const response = await this.transfer(id, request, url, check, wholeBucket, preview, source);
       if (request.method === "POST" && response.ok && (!wholeBucket || raw.startsWith(p.folder+"/"))) {
+        if (source==="github") {
+          if(request.verifiedParts?.length>1)
+            this.sql.exec("INSERT OR REPLACE INTO split_files VALUES(?,?,?)",id,path,request.verifiedParts.length);
+          else this.sql.exec("DELETE FROM split_files WHERE project=? AND path=?",id,path);
+        }
         this.locations.mark(id,source,path,{edited:Date.now(),size:Number(request.headers.get("content-length"))});
         if (hybrid(this.sql,id)) return json({...(await response.json()),source},201);
       }

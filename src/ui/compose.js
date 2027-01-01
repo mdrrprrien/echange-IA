@@ -111,6 +111,10 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
     if (tab !== "chat") picker.closeMenu();
     else if (changed) picker.refresh();
     linked = !!project?.bucket;
+    if (resumeRoom !== project?.id) {
+      resumeRoom=project?.id;
+      refreshTransfers();
+    }
     $("composer").hidden = tab !== "chat";
     $("chooseB2").hidden = !linked;
     $("attach").title = "Joindre jusqu’à 5 fichiers · " + (linked ? "2 Go chacun" : "1 Mio chacun");
@@ -120,7 +124,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
 
   let quote = null, lookup = 0;
   function enableSend() {
-    $("send").disabled = sending || quote === "pending" || (!draft.value.trim() && !queue.length);
+    $("send").disabled = resuming || sending || quote === "pending" || (!draft.value.trim() && !queue.length);
   }
 
   function reply(item) {
@@ -191,7 +195,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
 
   function reset() {
     generation++;
-    sending = uploading = false;
+    sending = uploading = resuming = false;
     queue = [];
     reply(null);
     $("composer").reset();
@@ -214,35 +218,189 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
     if (!linked && file.size > MiB) throw Error("Configurez B2 ou GitHub pour dépasser 1 Mio par fichier.");
   }
 
-  async function upload(file, path, version, source, progress) {
-    validate(file);
-    if (file.size >= 10 * MiB) {
-      // Ne jamais lire toute l’archive en mémoire sur le téléphone.
-      const transfer = await request("storage/upload", "POST", { path, size: file.size, source: source || undefined });
-      const base = "storage/upload?ticket=" + encodeURIComponent(transfer.ticket);
-      const target = transfer.source === "github" ? "GitHub" : "Backblaze B2";
-      const active = () => {
-        if (version !== generation) throw Error("Session fermée.");
-      };
-      try {
-        for (let offset = 0; offset < file.size; offset += transfer.chunk) {
-          active();
-          const end = Math.min(file.size, offset + transfer.chunk);
-          progress.textContent = file.name + " · " + Math.floor(100 * offset / file.size) + " % reçus par le Worker";
-          const ack = await request(base + "&offset=" + offset, "POST", file.slice(offset, end));
-          if (ack.offset !== end) throw Error("Bloc non confirmé. Relancez l’envoi.");
+  let resumeRoom,
+    resuming = false,
+    serial = 0;
+  async function refreshTransfers() {
+    const current = ++serial;
+    const items = linked
+      ? await request("storage/upload")
+          .then((r) => r.items)
+          .catch(() => null)
+      : [];
+    if (!items || current !== serial) return;
+    for (const [panel, chat] of [
+      [$("resumeChat"), true],
+      [$("resumeDocs"), false],
+    ]) {
+      const pending = items.filter(
+        (t) => !!t.attachment === chat && !queue.some((q) => q.path === t.path),
+      );
+      panel.hidden = !pending.length;
+      panel.replaceChildren();
+      for (const item of pending) {
+        const name = item.path.split("/").at(-1);
+        const row = node("div", null, "resumeItem");
+        const done = item.offset === item.size;
+        const percent = Math.floor((100 * (done ? item.verifiedBytes : item.offset)) / item.size);
+        const stage = item.complete
+          ? "Prêt à joindre"
+          : done
+            ? "Reçu · " + percent + " % vérifiés"
+            : percent + " % reçus";
+        const detail = node(
+          "small",
+          stage +
+            " · " +
+            (item.source === "github" ? "GitHub" : "B2") +
+            " · jusqu’au " +
+            new Date(item.expires).toLocaleString("fr-FR", { dateStyle: "short", timeStyle: "short" }),
+        );
+        const text = node("div", null);
+        text.append(node("strong", chat ? name : item.path), detail);
+        const go = node(
+          "button",
+          item.complete ? "Joindre" : done ? "Finaliser" : "Reprendre",
+          "secondary",
+        );
+        const remove = node("button", null);
+        remove.append(icon("cancel"));
+        remove.title = item.complete
+          ? "Retirer de la liste sans supprimer le fichier"
+          : "Abandonner ce transfert";
+        remove.setAttribute("aria-label", remove.title);
+        const input = node("input", null);
+        input.type = "file";
+        input.hidden = true;
+        go.type = remove.type = "button";
+        const progress = chat ? status : $("uploadStatus");
+        async function run(file, cancel = false) {
+          if (sending || uploading || resuming) return;
+          const version = generation;
+          resuming = go.disabled = remove.disabled = true;
+          enableSend();
+          try {
+            if (cancel) {
+              await request("storage/upload?ticket=" + item.ticket + "&cancel=1", "POST", {});
+              progress.textContent = "";
+              return;
+            }
+            if (file && file.size !== item.size) throw Error("Sélectionnez le fichier initial.");
+            const saved = await transferFile(
+              file,
+              item.path,
+              version,
+              item.source,
+              progress,
+              chat,
+              item.ticket,
+            );
+            if (version !== generation) return;
+            if (chat) {
+              const index = queue.findIndex(
+                (q) => q.file && q.name === name && q.size === item.size && q.ticket === item.ticket,
+              );
+              if (index >= 0) queue.splice(index, 1);
+              if (queue.length >= 5)
+                throw Error("Le document est prêt. Libérez une place dans le brouillon.");
+              attachRemote({ ...saved, source: item.source });
+              progress.textContent = "Fichier prêt. Envoyez le message pour le partager.";
+            } else {
+              progress.textContent = "Fichier déposé.";
+              uploaded(item.path.split("/").slice(0, -1).join("/"), false);
+            }
+          } catch (error) {
+            if (version === generation) progress.textContent = error.message;
+          } finally {
+            if (version === generation) {
+              resuming = go.disabled = remove.disabled = false;
+              enableSend();
+              refreshTransfers();
+            }
+          }
         }
+        go.onclick = () => (done ? run(null) : input.click());
+        input.onchange = () => {
+          const file = input.files[0];
+          input.value = "";
+          if (file) run(file);
+        };
+        remove.onclick = () => {
+          if (
+            item.complete ||
+            confirm("Abandonner l’envoi de " + name + " et effacer ses blocs temporaires ?")
+          )
+            run(null, true);
+        };
+        row.append(text, go, remove, input);
+        panel.append(row);
+      }
+    }
+  }
+  window.addEventListener("online", () => {
+    if (linked) refreshTransfers();
+  });
+  async function transferFile(file, path, version, source, progress, attachment, resume, part) {
+    const active = () => {
+      if (version !== generation) throw Error("Session fermée.");
+    };
+    let hashes;
+    if (file) {
+      hashes = "";
+      for (let offset = 0; offset < file.size; offset += 4 * MiB) {
         active();
-        progress.textContent = file.name + " · Enregistrement et vérification sur " + target + "…";
-        for (;;) {
-          const result = await request(base + "&finish=1&step=1", "POST", {});
-          if (!result.pending) return result;
-          active();
-          progress.textContent = file.name + " · " + Math.floor(100 * result.verifiedBytes / file.size)
-            + " % vérifiés sur " + target + "…";
-        }
-      } catch (error) {
-        if (version === generation) await request(base + "&cancel=1", "POST", {}).catch(() => {});
+        progress.textContent =
+          file.name + " · Vérification locale " + Math.floor((100 * offset) / file.size) + " %";
+        const digest = await crypto.subtle.digest(
+          "SHA-256",
+          await file.slice(offset, offset + 4 * MiB).arrayBuffer(),
+        );
+        hashes += Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join("");
+      }
+    }
+    active();
+    const t = await request("storage/upload", "POST", {
+      path,
+      size: file?.size,
+      source: source || undefined,
+      hashes,
+      resume,
+      attachment,
+    });
+    if (part) part.ticket = t.ticket;
+    const name = path.split("/").at(-1);
+    const base = "storage/upload?ticket=" + encodeURIComponent(t.ticket);
+    const target = t.source === "github" ? "GitHub" : "Backblaze B2";
+    if (t.complete) return { path: t.path, size: t.size, source: t.source };
+    for (let offset = t.offset; offset < t.size; offset += t.chunk) {
+      active();
+      const end = Math.min(t.size, offset + t.chunk);
+      progress.textContent =
+        name + " · " + Math.floor((100 * offset) / t.size) + " % reçus par le Worker";
+      const ack = await request(base + "&offset=" + offset, "POST", file.slice(offset, end));
+      if (ack.offset !== end) throw Error("Bloc non confirmé. Reprenez l’envoi.");
+    }
+    progress.textContent = name + " · Enregistrement et vérification sur " + target + "…";
+    for (;;) {
+      active();
+      const result = await request(base + "&finish=1&step=1", "POST", {});
+      if (!result.pending) return result;
+      progress.textContent =
+        name +
+        " · " +
+        Math.floor((100 * result.verifiedBytes) / t.size) +
+        " % vérifiés sur " +
+        target +
+        "…";
+    }
+  }
+  async function upload(file, path, version, source, progress, part) {
+    validate(file);
+    if(file.size>=10*MiB) {
+      try {
+        return await transferFile(file,path,version,source,progress,!!part,null,part);
+      } catch(error) {
+        if(version===generation)refreshTransfers();
         throw error;
       }
     }
@@ -314,6 +472,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
       queue = [];
       reply(null);
       draft.value = status.textContent = "";
+      refreshTransfers();
       sent();
     } catch (error) {
       if (version === generation) {
@@ -336,7 +495,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
       if (part.file && linked) {
         progress.textContent = "Dépôt de " + part.name + "…";
         const path = "pièces-jointes/" + crypto.randomUUID() + "/" + part.name;
-        const saved = await upload(part.file, path, version, part.source, progress);
+        const saved = await upload(part.file, path, version, part.source, progress, part);
         if (version !== generation) throw Error("Session fermée.");
         // Une nouvelle tentative après un échec réutilise le dépôt réussi.
         part.path = saved.path;
@@ -367,7 +526,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
   $("documentsInput").onchange = async e => {
     const files = Array.from(e.target.files);
     e.target.value = "";
-    if (!files.length || uploading) return;
+    if (!files.length || uploading || resuming) return;
     const version = generation;
     const target = $("uploadTargetLabel").hidden ? null : $("uploadTarget").value;
     const folder = $("subfolder").value.trim().replace(/\/+$/, "");

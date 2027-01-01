@@ -10,7 +10,7 @@ async function main() {
   const { ECHANGE_URL, ECHANGE_TOKEN } = process.env;
   if (!cmd || cmd === "--help") {
     console.log(
-      'node ia.js moi | lire [après_id] | suivre [après_id] | dire "texte" | repondre numéro "texte" [fichier_id…] | reagir numéro like|love|laugh|wow|question|retirer | final "bilan" | envoyer fichier [numéro_message] | recevoir id destination | statut | demander "question" | choix "question" option1 option2 … | comparer "question" id1 id2 … | joindre "question" id "titre" … | variantes "question" id1 "titre 1" id2 "titre 2" … | questions | reponse id | attendre id | projet | contexte | reprendre | pause | valider | terminer | notes | note nom.md | sauver fichier.md | missions | veille | vu id | relancer incident | travail ["tâche" "suite" [id…]] | progression id pourcentage|- "étape" | credits [start|generation solde|indisponible [id]] | productions [id] | commander ref image|video|audio|voice|sfx|music|song|instrumental [--twin|--muse] "brief" | prendre id | livrer id fichier_id | echec id "motif" | annuler id | dossier [curseur] | deposer fichier [chemin] | retirer chemin destination',
+      'node ia.js moi | lire [après_id] | suivre [après_id] | dire "texte" | repondre numéro "texte" [fichier_id…] | reagir numéro like|love|laugh|wow|question|retirer | final "bilan" | envoyer fichier [numéro_message] | recevoir id destination | regrouper id | statut | demander "question" | choix "question" option1 option2 … | comparer "question" id1 id2 … | joindre "question" id "titre" … | variantes "question" id1 "titre 1" id2 "titre 2" … | questions | reponse id | attendre id | projet | contexte | reprendre | pause | valider | terminer | notes | note nom.md | sauver fichier.md | missions | veille | vu id | relancer incident | travail ["tâche" "suite" [id…]] | progression id pourcentage|- "étape" | credits [start|generation solde|indisponible [id]] | productions [id] | commander ref image|video|audio|voice|sfx|music|song|instrumental [--twin|--muse] "brief" | prendre id | livrer id fichier_id | echec id "motif" | annuler id | dossier [curseur] | deposer fichier [chemin] | retirer chemin destination',
     );
     return;
   }
@@ -24,7 +24,7 @@ async function main() {
       body,
       headers: { ...headers, Authorization: "Bearer " + ECHANGE_TOKEN, "User-Agent": "Echange-IA/1.0" },
       redirect: "error",
-      signal: AbortSignal.timeout(/^(storage|files)/.test(path) ? 180000 : 30000),
+      signal: AbortSignal.timeout(/^(storage|files|github\/assemble)/.test(path) ? 900000 : 30000),
     });
     if (!res.ok) {
       const body = await res.text();
@@ -47,6 +47,96 @@ async function main() {
   const get = async (path) => (await call(path)).json();
   const post = async (path, data) =>
     (await call(path, JSON.stringify(data), { "Content-Type": "application/json" })).json();
+  if (cmd === "regrouper" && /^[1-9]\d*$/.test(value)) {
+    const event = Number(value);
+    const action = (operation, data = {}) =>
+      post("github/assemble", { event, action: operation, ...data });
+    const plan = await action("claim");
+    if (plan.status !== "claimed") return print(plan);
+    const { lease } = plan;
+    const { mkdtemp, mkdir, rename, rm } = await import("node:fs/promises");
+    const { execFile } = await import("node:child_process");
+    const { promisify } = await import("node:util");
+    const { pipeline } = await import("node:stream/promises");
+    const { createWriteStream } = await import("node:fs");
+    let dir,
+      success = false;
+    try {
+      if (basename(await realpath(".")) !== plan.folder || plan.branch !== "projet-" + plan.folder)
+        throw Error("Lancez le client à la racine du dossier " + plan.folder + ".");
+      dir = await mkdtemp(join(process.cwd(), ".assemblage-"));
+      const work = join(dir, "git");
+      await mkdir(work);
+      const env = {
+        HOME: dir,
+        PATH: process.env.PATH,
+        GIT_CONFIG_NOSYSTEM: "1",
+        GIT_CONFIG_GLOBAL: "/dev/null",
+        GIT_TERMINAL_PROMPT: "0",
+        GIT_SSH_VARIANT: "ssh",
+        GIT_SSH_COMMAND:
+          'ssh -F /dev/null -i "$HOME/key" -o BatchMode=yes -o IdentitiesOnly=yes -o StrictHostKeyChecking=yes -o HostKeyAlgorithms=ssh-ed25519 -o UserKnownHostsFile="$HOME/known_hosts"',
+      };
+      async function git(...args) {
+        try {
+          await promisify(execFile)("git", ["-c", "core.hooksPath=/dev/null", ...args], {
+            env,
+            cwd: work,
+            timeout: 900000,
+            maxBuffer: 1024 * 1024,
+          });
+        } catch {
+          throw Error(
+            "Échec du transfert Git LFS. Vérifiez Git LFS, OpenSSH et les droits de la clé. Volumes conservés.",
+          );
+        }
+      }
+      await git("init", "--quiet", "-b", plan.branch);
+      await git("lfs", "version");
+      const source = await call("files/" + event);
+      const digest = createHash("sha256");
+      let size = 0;
+      const local = join(dir, "file");
+      await pipeline(
+        source.body,
+        async function* (bytes) {
+          for await (const data of bytes) {
+            size += data.length;
+            digest.update(data);
+            yield data;
+          }
+        },
+        createWriteStream(local, { flags: "wx", mode: 0o600 }),
+      );
+      if (size !== plan.size) throw Error("Fichier incomplet. Volumes conservés.");
+      const oid = digest.digest("hex");
+      const base = join(work, ".git", "lfs", "objects", oid.slice(0, 2), oid.slice(2, 4));
+      await mkdir(base, { recursive: true });
+      await rename(local, join(base, oid));
+      const auth = await post("github/ssh", {});
+      if (
+        auth.repo !== plan.repo ||
+        auth.branch !== plan.branch ||
+        auth.remote !== "git@github.com:" + plan.repo + ".git" ||
+        !/^[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+$/.test(plan.repo)
+      )
+        throw Error("Destination GitHub modifiée.");
+      await writeFile(join(dir, "key"), auth.privateKey, { flag: "wx", mode: 0o600 });
+      await writeFile(
+        join(dir, "known_hosts"),
+        "github.com ssh-ed25519 AAAAC3NzaC1lZDI1NTE5AAAAIOMqqnkVzrm0SdG6UOoqKLsabgH5C9okWi0dh2l9GKJl\n",
+      );
+      await git("remote", "add", "origin", auth.remote);
+      await git("lfs", "push", "--object-id", "origin", oid);
+      const result = await action("finish", { lease, oid });
+      success = true;
+      print(result);
+    } finally {
+      if (dir) await rm(dir, { recursive: true, force: true });
+      if (!success) await action("release", { lease }).catch(() => {});
+    }
+    return;
+  }
   // Aucun chemin fourni par l’agent ne doit sortir du dossier courant.
   async function localFile(path, output = false) {
     const project = await get("project");

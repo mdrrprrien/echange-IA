@@ -7,7 +7,7 @@ const block = 512 * 1024;
 const chunk = 8 * block;
 const group = 64 * chunk;
 const volume = 16 * chunk; // Un PUT Git LFS de 64 Mio maximum.
-const lifetime = 2 * 60 * 60 * 1000;
+const lifetime = 24 * 60 * 60 * 1000;
 const maxBytes = 2_000_000_000;
 
 // Instances temporaires distinctes du salon, de 256 Mio au plus. Aucune
@@ -23,7 +23,7 @@ export async function temporary(ctx, request) {
   if (request.method === "POST") {
     const start = Number(new URL(request.url).searchParams.get("start"));
     const bytes = await request.arrayBuffer();
-    await storage.setAlarm(Date.now() + lifetime * 2);
+    await storage.setAlarm(Date.now() + lifetime + 3600000);
     storage.transactionSync(() => {
       for (let i = 0; i < bytes.byteLength; i += block)
         sql.exec(
@@ -64,18 +64,89 @@ export class Uploads {
       target TEXT, size INTEGER, offset INTEGER, expires INTEGER)`);
     projects.sql.exec(`CREATE TABLE IF NOT EXISTS upload_lfs(
       ticket TEXT PRIMARY KEY, parts TEXT, ceiling INTEGER)`);
+    projects.sql.exec(`CREATE TABLE IF NOT EXISTS upload_resume(
+      ticket TEXT PRIMARY KEY, hashes TEXT, attachment INTEGER, complete INTEGER DEFAULT 0)`);
   }
-  start(id, session, { path, size, source }) {
+  pending(id) {
     const { sql, locations } = this.projects;
     const p = this.projects.get(id);
+    return sql
+      .exec(
+        `SELECT u.ticket,u.path,u.source,u.size,u.offset,u.expires,u.target,r.attachment,r.complete,l.parts
+      FROM uploads u JOIN upload_resume r USING(ticket) LEFT JOIN upload_lfs l USING(ticket)
+      WHERE u.project=? AND u.expires>? ORDER BY expires DESC`,
+        id,
+        Date.now(),
+      )
+      .toArray()
+      .flatMap((row) => {
+        try {
+          locations.source(p, row.source);
+        } catch {
+          return [];
+        }
+        if (target(p, row.source, sql) !== row.target) return [];
+        const { parts, target: ignored, ...item } = row;
+        return [
+          {
+            ...item,
+            chunk,
+            verifiedBytes: parts ? JSON.parse(parts).reduce((sum, part) => sum + part.size, 0) : 0,
+          },
+        ];
+      });
+  }
+  start(id, session, { path, size, source, hashes, resume, attachment = false }) {
+    const { sql, locations } = this.projects;
+    const p = this.projects.get(id);
+    if (resume) {
+      const row = this.pending(id).find((item) => item.ticket === resume);
+      if (!row) stop("Reprise expirée ou stockage modifié.", 404);
+      if (this.busy.has(resume)) stop("Ce transfert est déjà en cours.");
+      if (
+        row.offset < row.size &&
+        sql.exec("SELECT hashes FROM upload_resume WHERE ticket=?", resume).one().hashes !== hashes
+      )
+        stop("Le contenu ne correspond pas au fichier initial. Sélectionnez le même fichier.");
+      sql.exec("UPDATE uploads SET session=? WHERE ticket=?", session, resume);
+      return Response.json(row);
+    }
     relativePath(path);
     if (!Number.isSafeInteger(size) || size <= 0 || size > maxBytes)
       stop("Taille invalide. Maximum 2 Go.", 413);
-    const selected = locations.source(p, source, path, true);
+    if (
+      hashes !== undefined &&
+      (typeof hashes !== "string" ||
+        hashes.length !== 64 * Math.ceil(size / chunk) ||
+        !/^[0-9a-f]+$/.test(hashes))
+    )
+      stop("Empreintes des blocs invalides.", 400);
+    const selected = locations.source(p, source, path, true, size);
     if (selected === "github") gitPath(path);
     const ticket = crypto.randomUUID();
     sql.exec("DELETE FROM uploads WHERE expires<=?", Date.now());
-    sql.exec("DELETE FROM upload_lfs WHERE ticket NOT IN (SELECT ticket FROM uploads)");
+    for (const table of ["upload_lfs", "upload_resume"])
+      sql.exec("DELETE FROM " + table + " WHERE ticket NOT IN (SELECT ticket FROM uploads)");
+    if (hashes) {
+      const match = sql
+        .exec(
+          `SELECT u.ticket,u.path FROM uploads u JOIN upload_resume r USING(ticket)
+        WHERE project=? AND source=? AND target=? AND size=? AND hashes=? AND attachment=? AND r.complete=0`,
+          id,
+          selected,
+          target(p, selected, sql),
+          size,
+          hashes,
+          attachment ? 1 : 0,
+        )
+        .toArray()
+        .find(
+          (item) =>
+            item.path === path || (attachment && item.path.split("/").at(-1) === path.split("/").at(-1)),
+        );
+      if (match) return this.start(id, session, { resume: match.ticket, hashes });
+    }
+    const expires = Date.now() + lifetime;
     sql.exec(
       "INSERT INTO uploads VALUES(?,?,?,?,?,?,?,0,?)",
       ticket,
@@ -85,19 +156,39 @@ export class Uploads {
       selected,
       target(p, selected, sql),
       size,
-      Date.now() + lifetime,
+      expires,
     );
-    return Response.json({ ticket, chunk, source: selected });
+    if (hashes)
+      sql.exec(
+        "INSERT INTO upload_resume(ticket,hashes,attachment) VALUES(?,?,?)",
+        ticket,
+        hashes,
+        attachment ? 1 : 0,
+      );
+    return Response.json({ ticket, chunk, source: selected, offset: 0, size, path, expires });
+  }
+  acknowledge(id, path, source) {
+    const { sql } = this.projects;
+    sql.exec(
+      `DELETE FROM uploads WHERE project=? AND path=? AND (? IS NULL OR source=?)
+      AND ticket IN (SELECT ticket FROM upload_resume WHERE complete=1)`,
+      id,
+      path,
+      source ?? null,
+      source ?? null,
+    );
   }
   async handle(id, session, url, check, read) {
     const { projects, ctx } = this;
     const { sql, locations } = projects;
     const ticket = url.searchParams.get("ticket");
     const [row] = sql.exec(
-      "SELECT * FROM uploads WHERE ticket=? AND project=? AND session=? AND expires>?",
+      `SELECT u.*,r.complete,r.hashes,r.attachment FROM uploads u LEFT JOIN upload_resume r USING(ticket)
+        WHERE ticket=? AND project=? AND (session=? OR (?=1 AND r.ticket IS NOT NULL)) AND expires>?`,
       ticket,
       id,
       session,
+      url.searchParams.has("cancel") ? 1 : 0,
       Date.now(),
     );
     if (!row) stop("Transfert expiré ou introuvable. Relancez l’envoi.", 404);
@@ -116,8 +207,12 @@ export class Uploads {
     };
     const shard = (i) => ctx.exports.Salon.getByName("upload:" + ticket + ":" + i);
     const count = Math.ceil(size / group);
-    const clear = async () => {
-      sql.exec("DELETE FROM uploads WHERE ticket=?", ticket);
+    const clear = async (keep = false) => {
+      if (keep) sql.exec("UPDATE upload_resume SET complete=1,hashes='' WHERE ticket=?", ticket);
+      else {
+        sql.exec("DELETE FROM uploads WHERE ticket=?", ticket);
+        sql.exec("DELETE FROM upload_resume WHERE ticket=?", ticket);
+      }
       sql.exec("DELETE FROM upload_lfs WHERE ticket=?", ticket);
       // L’alarme prend le relais si le navigateur se déconnecte.
       await Promise.allSettled(
@@ -131,23 +226,28 @@ export class Uploads {
         return Response.json({ ok: true });
       }
       fresh();
+      if (row.complete) return Response.json({ path, size, source });
       if (!url.searchParams.has("finish")) {
         if (url.searchParams.get("offset") !== String(offset) || offset >= size) stop("Bloc inattendu.");
         const length = Math.min(chunk, size - offset);
         const bytes = await read(length);
         if (bytes.byteLength !== length) stop("Bloc incomplet.", 400);
+        if (row.hashes) {
+          const index = (offset / chunk) * 64;
+          const digest = await crypto.subtle.digest("SHA-256", bytes);
+          const hex = Array.from(new Uint8Array(digest), (b) => b.toString(16).padStart(2, "0")).join(
+            "",
+          );
+          if (hex !== row.hashes.slice(index, index + 64))
+            stop("Bloc différent du fichier initial.", 400);
+        }
         fresh();
         const response = await shard(Math.floor(offset / group)).fetch(
           "https://temp/?start=" + (offset % group),
           { method: "POST", body: bytes },
         );
         if (!response.ok) stop("Écriture temporaire impossible.", 503);
-        sql.exec(
-          "UPDATE uploads SET offset=?,expires=? WHERE ticket=?",
-          offset + length,
-          Date.now() + lifetime,
-          ticket,
-        );
+        sql.exec("UPDATE uploads SET offset=? WHERE ticket=?", offset + length, ticket);
         return Response.json({ offset: offset + length });
       }
       if (offset !== size) stop("Le fichier est incomplet.");
@@ -232,7 +332,7 @@ export class Uploads {
         replay: () => new Response(stream()),
       };
       const response = await projects.files(id, upload, dest, fresh);
-      if (response.ok) await clear();
+      if (response.ok) await clear(!!row.attachment);
       return response;
     } finally {
       this.busy.delete(ticket);

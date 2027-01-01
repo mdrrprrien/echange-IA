@@ -1449,3 +1449,135 @@ test(
     assert.deepEqual([...new Uint8Array(await partial.arrayBuffer())], [1, 1, 2, 2]);
   },
 );
+
+test("Reprise des blocs après reconnexion, y compris les volumes vérifiés avant une coupure", async (t) => {
+  const { create, admin, cookie, flags } = await isolated(t);
+  const { id } = await (await status(create("reprise-blocs"), 201)).json();
+  const url = "storage/upload?project=" + id,
+    path = "pièces-jointes/a/test.zip";
+  const blocks = [1, 2, 3].map((n) => Buffer.alloc(4 * 1024 * 1024, n));
+  const hashes = blocks.map((b) => createHash("sha256").update(b).digest("hex")).join("");
+  const input = { path, size: 12 * 1024 * 1024, hashes, attachment: true };
+  const { ticket, chunk } = await (await status(admin(url, input), 200)).json();
+  const route = url + "&ticket=" + ticket;
+  const put = (cookie, i, bytes = blocks[i]) =>
+    call("/admin/" + route + "&offset=" + i * chunk, { method: "POST", body: bytes, cookie });
+  await status(put(cookie, 0), 200);
+  const next = await login();
+  const post = (path, data) => call("/admin/" + path, { method: "POST", cookie: next, data });
+  const pending = async () =>
+    (await (await status(call("/admin/" + url, { cookie: next }), 200)).json()).items;
+  assert.equal((await pending())[0].offset, chunk);
+  await status(post(url, { resume: ticket, hashes: "bad" }), 409);
+  assert.equal((await (await status(post(url, { resume: ticket, hashes }), 200)).json()).offset, chunk);
+  await status(put(cookie, 1), 404);
+  await status(put(next, 1, blocks[0]), 400);
+  await status(put(next, 1), 200);
+  await status(put(next, 2), 200);
+  flags.limit = 6 * 1024 * 1024;
+  flags.putSizes = [];
+  const finish = () => post(route + "&finish=1&step=1", {});
+  await status(finish(), 202);
+  await status(finish(), 202);
+  assert.equal((await pending())[0].verifiedBytes, chunk);
+  await status(post(url, { resume: ticket }), 200);
+  await status(finish(), 202);
+  await status(finish(), 201);
+  assert.equal((await pending())[0].complete, 1);
+  await status(finish(), 200);
+  assert.deepEqual(flags.putSizes, [3 * chunk, chunk, chunk, chunk]);
+  await status(post(route + "&cancel", {}), 200);
+  assert.equal((await pending()).length, 0);
+});
+test("Routage des gros fichiers sur B2 avec seuil et priorité du choix manuel", async (t) => {
+  const { create, admin } = await isolated(t);
+  const cfg = {
+    storage: "both",
+    githubRepo: repo,
+    bucket: "bucket-demo",
+    alias: "GIT",
+    rule: "custom",
+    custom: "github: *",
+    largeMiB: 64,
+  };
+  const { id } = await (await status(create("seuil", cfg), 201)).json();
+  const source = async (size, source) =>
+    (
+      await (
+        await status(admin("storage/upload?project=" + id, { path: "test.bin", size, source }), 200)
+      ).json()
+    ).source;
+  assert.equal(await source(64 * 1024 * 1024), "github");
+  assert.equal(await source(64 * 1024 * 1024 + 1), "b2");
+  assert.equal(await source(90 * 1024 * 1024, "github"), "github");
+});
+test("Regroupement par un seul agent après vérification intégrale sans modifier le fil", async (t) => {
+  const { create, admin, key, cookie, flags, lfs, refs, trees, commits } = await isolated(t);
+  const folder = "fusion",
+    path = "pièces-jointes/ab/archive.zip";
+  const { id } = await (await status(create(folder), 201)).json();
+  const a = await key(id),
+    b = await key(id, "B");
+  const target = "?project=" + id;
+  await status(
+    admin("github/agents" + target, {
+      repo,
+      folder,
+      confirm: true,
+      revision: null,
+      action: "grant",
+      deployKey: temporaryKey(),
+    }),
+    200,
+  );
+  const bytes = Buffer.alloc(10 * 1024 * 1024, 45);
+  const { ticket, chunk } = await (
+    await status(admin("storage/upload" + target, { path, size: bytes.length }), 200)
+  ).json();
+  const url = "storage/upload" + target + "&ticket=" + ticket;
+  for (let i = 0; i < bytes.length; i += chunk)
+    await status(
+      call("/admin/" + url + "&offset=" + i, {
+        method: "POST",
+        cookie,
+        body: bytes.subarray(i, i + chunk),
+      }),
+      200,
+    );
+  flags.limit = 5 * 1024 * 1024;
+  const saved = await (await status(admin(url + "&finish", {}), 201)).json();
+  const message = await (await status(admin("messages" + target, { storage: [saved] }), 201)).json();
+  const event = message.items[0].id;
+  const item = async () =>
+    (await (await status(call("/api/events?event=" + event, { token: a }), 200)).json()).items[0];
+  assert.equal((await item()).assemble.parts, 3);
+  const act = (token, action, more = {}) =>
+    call("/api/github/assemble", { method: "POST", token, data: { action, event, ...more } });
+  const claim = async () => (await (await status(act(a, "claim"), 200)).json()).lease;
+  const lease = await claim();
+  assert.ok(lease);
+  assert.equal((await (await act(b, "claim")).json()).status, "busy");
+  const head = () => refs.get("projet-" + folder);
+  const initial = head();
+  const wrong = Buffer.alloc(bytes.length, 99);
+  const oid = (buf) => createHash("sha256").update(buf).digest("hex");
+  lfs.set("/" + oid(wrong), wrong);
+  await status(act(a, "finish", { lease, oid: oid(wrong) }), 409);
+  assert.equal(head(), initial);
+  lfs.set("/" + oid(bytes), bytes);
+  const result = await (
+    await status(act(a, "finish", { lease: await claim(), oid: oid(bytes) }), 200)
+  ).json();
+  assert.equal(result.commit, head());
+  assert.deepEqual(
+    trees
+      .get(commits.get(head()).tree.sha)
+      .map((f) => f.path)
+      .sort(),
+    [".gitattributes", path],
+  );
+  assert.equal((await item()).assemble, undefined);
+  assert.equal((await item()).path, path);
+  const file = await status(call("/api/files/" + event, { token: b }), 200);
+  assert.ok(bytes.equals(Buffer.from(await file.arrayBuffer())));
+});

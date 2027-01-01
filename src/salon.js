@@ -1,3 +1,4 @@
+import { assemble } from "./assembly.js";
 import { Uploads, temporary } from "./uploads.js";
 import { hybrid } from "./locations.js";
 import { checkDeployKey } from "./ssh-check.js";
@@ -339,10 +340,12 @@ export class Salon extends DurableObject {
       requireSession();
       return json(await configureGithub(this.env, this.sql, data, requireSession));
     }
+    if (path === "/admin/storage/upload" && method === "GET")
+      return json({items:this.uploads.pending(id)});
     if (path === "/admin/storage/upload" && method === "POST") {
       if (url.searchParams.has("ticket"))
         return this.uploads.handle(id, hash, url, requireSession, (max) => readBytes(request, max));
-      const data = await parse(request);
+      const data = await parse(request, 49152);
       requireSession();
       return this.uploads.start(id, hash, data);
     }
@@ -679,6 +682,14 @@ export class Salon extends DurableObject {
   }
 
   list(params, project, agent = "admin") {
+    const mapEvent=row=>{
+      if(agent!=="admin" && row.agent==="admin" && row.path && currentGrant(this.sql,project)){
+        const [split]=this.sql.exec(`SELECT count FROM split_files WHERE project=? AND path=?
+          AND NOT EXISTS (SELECT 1 FROM file_sources WHERE event=? AND source='b2')`,project,row.path,row.id);
+        if(split)row.assemble={parts:split.count,folder:this.projects.get(project).folder,command:"node ia.js regrouper "+row.id};
+      }
+      return addressedTo(row,agent);
+    };
     const event = params.get("event");
     if (event !== null) {
       const { id } = this.target(project, agent, event);
@@ -692,7 +703,7 @@ export class Salon extends DurableObject {
           id,
         )
         .toArray();
-      return { items: rows.map((row) => addressedTo(row, agent)), more: false };
+      return { items: rows.map(mapEvent), more: false };
     }
     const after = cursor(params, "after");
     const before = cursor(params, "before");
@@ -723,7 +734,7 @@ export class Salon extends DurableObject {
     }
     if (agent !== "admin") this.projects.delivered(project, agent, items);
     return {
-      items: items.map((item) => addressedTo(item, agent)),
+      items: items.map(mapEvent),
       more,
       ...this.reactionUpdates(params, project, agent),
     };
@@ -916,6 +927,8 @@ export class Salon extends DurableObject {
       return json({ ssh: !!p.ssh, request: p.githubRequest ?? null,
         progress: p.githubRequest && repo ? { ...progress, ...this.projects.moveActivity.get(id) } : null });
     }
+    if (path === "/api/github/assemble" && request.method === "POST")
+      return json(await assemble(this.projects,id,agent,await parse(request),authorizeWrite));
     if (path === "/api/github/ssh" && request.method === "POST") {
       const p = this.projects.get(id);
       const mixed = hybrid(this.sql,id);
@@ -1245,6 +1258,7 @@ export class Salon extends DurableObject {
               head.question ?? null,
             )
             .one();
+          if (agent==="admin" && path) this.uploads.acknowledge(project,path,source);
           if (path && source != null) {
             const selected = this.projects.locations.source(this.projects.get(project),source,path);
             this.sql.exec("INSERT INTO file_sources VALUES(?,?)",id,selected);

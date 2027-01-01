@@ -289,6 +289,7 @@
                 <div aria-live="polite"><strong id="replyAuthor"></strong><span id="replyText"></span></div>
                 <button type="button" id="cancelReply" aria-label="Retirer la citation"><svg><use href="#cancel" /></svg></button>
               </div>
+              <div id="resumeChat" class="resumeTransfers" hidden></div>
               <div id="queued"></div>
               <div id="sendStatus" role="status"></div>
               <div class="composeRow">
@@ -629,6 +630,11 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
             <textarea id="routingCustom" rows="4" maxlength="2000" placeholder="github: docs/, src/, *.md&#10;b2: livrables/, *.mp4&#10;github: *"></textarea>
             <small>Une règle par ligne. Indiquez un dossier avec /, une extension comme *.md ou un chemin exact. * couvre le reste. Sans correspondance, la règle par défaut s’applique.</small>
           </label>
+          <label class="largeRoute"><input type="checkbox" id="largeB2" /> Envoyer les gros fichiers sur B2</label>
+          <label id="largeSettings" hidden>Au-delà de (Mio)
+            <input id="largeMiB" type="number" min="1" max="1907" step="1" value="64" required disabled />
+            <small>Prioritaire sur les règles pour les nouveaux fichiers. Une destination choisie à la main reste prioritaire.</small>
+          </label>
           <small id="routingHint">Les fichiers existants restent en place. Demandez ensuite un tri à Cerveau dans Projet.</small>
         </section>
         <div id="gitTarget" class="gitPanel" hidden>
@@ -955,6 +961,7 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
       <button id="uploadDocs" class="primary">
         <svg><use href="#upload" /></svg>Ajouter des documents
       </button>
+      <div id="resumeDocs" class="resumeTransfers" hidden></div>
       <div id="uploadStatus" role="status"></div>
     </dialog>
     <dialog id="reader" class="sheet" aria-labelledby="noteTitle">
