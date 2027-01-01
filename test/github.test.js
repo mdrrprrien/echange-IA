@@ -1290,3 +1290,77 @@ test("Copie sélective depuis un projet mixte · choix de la bonne version par c
   }
   assert.ok(flags.hosts.length);
 });
+
+test(
+  "PJ par blocs · archive de plus de 90 Mio sur GitHub puis fichier B2, sans fuite entre fournisseurs",
+  { timeout: 120000 },
+  async (t) => {
+    const { create, admin, cookie, key, flags, lfs, versions } = await isolated(t);
+    for (const storage of ["github", "b2"]) {
+      const folder = "blocs-" + storage;
+      const cfg = storage === "github" ? { storage } : { storage, bucket: "bucket-demo", alias: "GIT" };
+      flags.hosts = [];
+      const { id } = await (await status(create(folder, cfg), 201)).json();
+      const token = await key(id);
+      const path = "pièces-jointes/test/assets_medierat_aide.7z";
+      const size = (storage === "github" ? 91 : 5) * 1024 * 1024 + 53;
+      const start = "storage/upload?project=" + id;
+      await status(admin(start, { path: "../autre", size }), 400);
+      await status(admin(start, { path, size, source: storage === "github" ? "b2" : "github" }), 403);
+      await status(admin(start, { path, size: 2_000_000_001 }), 413);
+      const cancelled = await (await status(admin(start, { path, size }), 200)).json();
+      await status(admin(start + "&ticket=" + cancelled.ticket + "&cancel", {}), 200);
+      await status(admin(start + "&ticket=" + cancelled.ticket + "&finish", {}), 404);
+      const { ticket, chunk } = await (await status(admin(start, { path, size }), 200)).json();
+      const url = start + "&ticket=" + ticket;
+      await status(
+        call("/admin/" + url + "&finish", { method: "POST", cookie: await login(), data: {} }),
+        404,
+      );
+      await status(admin("storage/upload?project=1&ticket=" + ticket + "&finish", {}), 404);
+      const send = (offset, body) =>
+        call("/admin/" + url + "&offset=" + offset, { cookie, method: "POST", body });
+      await status(send(1, "a"), 409);
+      await status(send(0, "a"), 400);
+      await status(admin(url + "&finish", {}), 409);
+      const expected = createHash("sha256");
+      for (let offset = 0; offset < size; offset += chunk) {
+        const bytes = Buffer.alloc(Math.min(chunk, size - offset), 1 + offset / chunk);
+        expected.update(bytes);
+        const ack = await (await status(send(offset, bytes), 200)).json();
+        assert.equal(ack.offset, offset + bytes.length);
+      }
+      const result = await (await status(admin(url + "&finish", {}), 201)).json();
+      assert.equal(result.path, path);
+      assert.equal(result.size, size);
+      await status(admin(url + "&finish", {}), 404);
+      const oid = expected.digest("hex");
+      if (storage === "github") {
+        assert.equal(lfs.get("/" + oid)?.length, size);
+        await status(
+          admin("github/agents?project=" + id, {
+            repo,
+            folder,
+            confirm: true,
+            revision: null,
+            action: "grant",
+            deployKey: temporaryKey(),
+          }),
+          200,
+        );
+      } else assert.equal(versions.at(-1).fileName, folder + "/" + path);
+      const message = await (
+        await status(admin("messages?project=" + id, { text: "archive", storage: [result] }), 201)
+      ).json();
+      const response = await status(call("/api/files/" + message.items[0].id, { token }), 200);
+      const digest = createHash("sha256");
+      for await (const bytes of response.body) digest.update(bytes);
+      assert.equal(digest.digest("hex"), oid);
+      assert.ok(
+        flags.hosts.every((h) =>
+          storage === "github" ? !h.includes("backblaze") : h.includes("backblaze"),
+        ),
+      );
+    }
+  },
+);

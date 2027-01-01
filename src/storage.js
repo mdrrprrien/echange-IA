@@ -38,7 +38,7 @@ async function send(address, opts, invalidate) {
     error("Hôte B2 invalide.", 502);
   let response;
   try {
-    response = await fetch(url, { ...opts, redirect: "manual", signal: AbortSignal.timeout(url.pathname.endsWith("/b2_download_file_by_id") ? 600000 : 120000) });
+    response = await fetch(url, { ...opts, redirect: "manual", signal: AbortSignal.timeout(url.pathname.endsWith("/b2_download_file_by_id") || opts.headers?.["X-Bz-File-Name"] ? 600000 : 120000) });
   } catch {
     error("Connexion B2 impossible.", 502);
   }
@@ -311,7 +311,7 @@ export async function remote(env, project, request, url, check, wholeBucket = fa
       (sha !== null && !/^[a-f0-9]{40}$/.test(sha))
     )
       error("Chemin et taille requis. Vérifiez aussi l’empreinte SHA-1 si vous la fournissez.");
-    if (size > 90 * 1024 * 1024) error("Limite de 90 Mio par fichier.", 413);
+    if (size > 90 * 1024 * 1024 && !request.replay) error("Utilisez l’envoi par blocs au-delà de 90 Mio.", 413);
   }
   if (github(project.bucket))
     return gitRemote(env, project, request, check, {

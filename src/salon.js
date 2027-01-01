@@ -1,3 +1,4 @@
+import { Uploads, temporary } from "./uploads.js";
 import { hybrid } from "./locations.js";
 import { checkDeployKey } from "./ssh-check.js";
 import { currentGrant, grantKey, prepareKey, readKey, replaceKey, requireKey } from "./deploy.js";
@@ -177,6 +178,9 @@ async function adminMessage(request, hasBucket, answer = null) {
 export class Salon extends DurableObject {
   constructor(ctx, env) {
     super(ctx, env);
+    this.temporary = ctx.id.name?.startsWith("upload:") ??
+      !!ctx.storage.sql.exec("SELECT 1 FROM sqlite_master WHERE type='table' AND name='upload_blocks'").toArray().length;
+    if (this.temporary) return;
     this.sql = ctx.storage.sql;
     this.sql.exec(`
       CREATE TABLE IF NOT EXISTS agents (id TEXT PRIMARY KEY, hash BLOB, created INTEGER);
@@ -199,8 +203,10 @@ export class Salon extends DurableObject {
     Questions.migrate(this.sql);
     migrate(ctx.storage);
     this.projects = new Projects(ctx, env);
+    this.uploads = new Uploads(ctx, this.projects);
   }
   async alarm() {
+    if (this.temporary) return this.ctx.storage.deleteAll();
     this.projects.expire();
     await this.projects.advanceMove();
     await this.projects.schedule();
@@ -332,6 +338,13 @@ export class Salon extends DurableObject {
       const data = await parse(request, 32768);
       requireSession();
       return json(await configureGithub(this.env, this.sql, data, requireSession));
+    }
+    if (path === "/admin/storage/upload" && method === "POST") {
+      if (url.searchParams.has("ticket"))
+        return this.uploads.handle(id, hash, url, requireSession, (max) => readBytes(request, max));
+      const data = await parse(request);
+      requireSession();
+      return this.uploads.start(id, hash, data);
     }
     if (path === "/admin/storage/index" && method === "GET")
       return this.projects.locations.list(id,url,requireSession);
@@ -1266,6 +1279,7 @@ export class Salon extends DurableObject {
   }
 
   async fetch(request) {
+    if (this.temporary) return temporary(this.ctx, request);
     try {
       const url = new URL(request.url);
       const path = url.pathname;

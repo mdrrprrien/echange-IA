@@ -213,10 +213,10 @@ export async function connectGit(env, project, check) {
     }
     if ((await head()) !== id) stop("La branche GitHub n’a pas pu être confirmée.");
   }
-  async function write(path, body, size, expected) {
+  async function write(path, body, size, expected, replay) {
     gitPath(path);
     const current = await snapshot(await head());
-    const file = { path, ...(await upload(body, size, expected)) };
+    const file = { path, ...(await upload(body, size, expected, replay)) };
     const existing = current.files.get(path);
     if (existing?.sha === file.sha && existing.oid === file.oid) return;
     // Refuser tout remplacement implicite d’un dossier par un fichier ou inversement.
@@ -254,7 +254,7 @@ export async function gitRemote(
     stop("Chemin hors projet.", 403);
   const git = await connectGit(env, project, check);
   if (request.method === "POST") {
-    await git.write(path.slice(prefix.length), request.body, size, expected);
+    await git.write(path.slice(prefix.length), request.body, size, expected, request.replay);
     return Response.json({ path, size }, { status: 201 });
   }
   const { files } = await git.snapshot(await git.head());

@@ -258,10 +258,17 @@ async function main() {
     const response = await call(
       cmd === "recevoir" ? "files/" + value : "storage?path=" + encodeURIComponent(value),
     );
-    await writeFile(destination, new Uint8Array(await response.arrayBuffer()), {
-      flag: "wx",
-      mode: 0o600,
-    });
+    // Une pièce jointe distante peut dépasser la mémoire disponible.
+    const { open, unlink } = await import("node:fs/promises");
+    const file = await open(destination, "wx", 0o600);
+    try {
+      await file.writeFile(response.body);
+    } catch (error) {
+      await file.close();
+      await unlink(destination).catch(() => {});
+      throw error;
+    }
+    await file.close();
     return print({ file: target });
   }
   if (cmd === "lire" || cmd === "suivre") {

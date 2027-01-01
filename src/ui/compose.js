@@ -113,7 +113,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
     linked = !!project?.bucket;
     $("composer").hidden = tab !== "chat";
     $("chooseB2").hidden = !linked;
-    $("attach").title = "Joindre jusqu’à 5 fichiers · " + (linked ? "90 Mio chacun" : "1 Mio chacun");
+    $("attach").title = "Joindre jusqu’à 5 fichiers · " + (linked ? "2 Go chacun" : "1 Mio chacun");
     $("uploadTargetLabel").hidden = project?.storage !== "both";
     $("storageFolder").textContent = project?.storage === "both" ? "GitHub + B2 · "+project.folder+"/" : linked ? (project.storage==="github"?"GitHub":project.bucket) + " / " + project.folder + "/" : "";
   }
@@ -152,6 +152,16 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
     }
   }
 
+  function destinationPicker(part) {
+    if (!part.file || room?.storage !== "both") return null;
+    const select = node("select", null, "attachmentTarget");
+    select.setAttribute("aria-label", "Destination de " + part.name);
+    select.append(new Option("Règle du projet", ""), new Option("GitHub", "github"), new Option("Backblaze B2", "b2"));
+    select.value = part.source || "";
+    select.onchange = () => { part.source = select.value || undefined; };
+    return select;
+  }
+
   function renderQueue() {
     $("queued").replaceChildren();
     for (const part of queue) {
@@ -160,7 +170,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
       button.disabled = sending;
       button.title = "Retirer " + (part.path || part.name);
       button.setAttribute("aria-label", button.title);
-      const label = (part.path || part.size > MiB ? "Projet · " : "") + part.name;
+      const label = (part.path || linked ? "Projet · " : "") + part.name;
       button.append(node("span", label), icon("cancel"));
       button.onclick = () => {
         queue = queue.filter(p => p !== part);
@@ -168,6 +178,11 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
         renderQueue();
       };
       $("queued").append(button);
+      const select = destinationPicker(part);
+      if (select) {
+        select.disabled = sending;
+        $("queued").append(select);
+      }
     }
     $("cancelReply").disabled = sending;
     draft.disabled = $("attach").disabled = $("chooseB2").disabled = sending;
@@ -189,18 +204,42 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
 
   function validate(file) {
     if (!file.size) throw Error(file.name + " est vide.");
-    if (file.size > 90 * MiB) throw Error(file.name + " dépasse 90 Mio.");
+    if (file.size > 2_000_000_000) throw Error(file.name + " dépasse la limite de 2 Go.");
   }
 
   function validateAttachment(file) {
     validate(file);
-    if (file.size <= MiB && file.name.trim().length > 150)
+    if (!linked && file.name.trim().length > 150)
       throw Error("Le nom d’une pièce jointe locale est limité à 150 caractères.");
     if (!linked && file.size > MiB) throw Error("Configurez B2 ou GitHub pour dépasser 1 Mio par fichier.");
   }
 
-  async function upload(file, path, version, source) {
+  async function upload(file, path, version, source, progress) {
     validate(file);
+    if (file.size >= 10 * MiB) {
+      // Ne jamais lire toute l’archive en mémoire sur le téléphone.
+      const transfer = await request("storage/upload", "POST", { path, size: file.size, source: source || undefined });
+      const base = "storage/upload?ticket=" + encodeURIComponent(transfer.ticket);
+      const target = transfer.source === "github" ? "GitHub" : "Backblaze B2";
+      const active = () => {
+        if (version !== generation) throw Error("Session fermée.");
+      };
+      try {
+        for (let offset = 0; offset < file.size; offset += transfer.chunk) {
+          active();
+          const end = Math.min(file.size, offset + transfer.chunk);
+          progress.textContent = file.name + " · " + Math.floor(100 * offset / file.size) + " % vers " + target;
+          const ack = await request(base + "&offset=" + offset, "POST", file.slice(offset, end));
+          if (ack.offset !== end) throw Error("Bloc non confirmé. Relancez l’envoi.");
+        }
+        active();
+        progress.textContent = file.name + " · Enregistrement et vérification sur " + target + "…";
+        return await request(base + "&finish=1", "POST", {});
+      } catch (error) {
+        if (version === generation) await request(base + "&cancel=1", "POST", {}).catch(() => {});
+        throw error;
+      }
+    }
     // Empreinte de contenu exigée par l’API native B2.
     const hash = await crypto.subtle.digest("SHA-1", await file.arrayBuffer());
     if (version !== generation) return;
@@ -218,7 +257,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
       if (files.length + queue.length > 5) throw Error("Cinq pièces jointes maximum par message.");
       files.forEach(validateAttachment);
       for (const file of files) queue.push({ file, name: file.name, size: file.size });
-      status.textContent = files.some(f => f.size > MiB) ? "Les fichiers de plus de 1 Mio seront déposés dans le dossier du projet à l’envoi." : "";
+      status.textContent = linked ? "À l’envoi, les fichiers seront déposés dans pièces-jointes/." : "";
       renderQueue();
       draft.focus();
     } catch (error) {
@@ -288,10 +327,10 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
     const version = generation;
     const storage = [];
     for (const part of parts) {
-      if (part.file && part.size > MiB) {
+      if (part.file && linked) {
         progress.textContent = "Dépôt de " + part.name + "…";
-        const path = "discussion/" + crypto.randomUUID() + "/" + part.name;
-        const saved = await upload(part.file, path, version);
+        const path = "pièces-jointes/" + crypto.randomUUID() + "/" + part.name;
+        const saved = await upload(part.file, path, version, part.source, progress);
         if (version !== generation) throw Error("Session fermée.");
         // Une nouvelle tentative après un échec réutilise le dépôt réussi.
         part.path = saved.path;
@@ -332,7 +371,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
     try {
       for (const file of files) {
         progress.textContent = "Dépôt " + (done + 1) + "/" + files.length + " · " + file.name + "…";
-        await upload(file, (folder ? folder + "/" : "") + file.name, version, target);
+        await upload(file, (folder ? folder + "/" : "") + file.name, version, target, progress);
         if (version !== generation) return;
         done++;
       }
@@ -346,5 +385,5 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
       }
     }
   };
-  return { update, reset, attachRemote, reply, prepareFiles, validateAttachment };
+  return { update, reset, attachRemote, reply, prepareFiles, validateAttachment, destinationPicker };
 }

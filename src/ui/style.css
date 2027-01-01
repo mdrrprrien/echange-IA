@@ -1738,6 +1738,12 @@ dialog .actions {
 #queued:not(:empty) {
   padding: 3px 4px 8px;
 }
+select.attachmentTarget {
+  width: auto;
+  max-width: 100%;
+  padding: 6px 10px;
+  font-size: 14px;
+}
 #queued button {
   font-size: 13px;
   max-width: 100%;

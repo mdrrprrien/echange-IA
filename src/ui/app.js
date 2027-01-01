@@ -1386,7 +1386,7 @@ function disconnected() {
 async function request(path, method = "GET", data, headers = {}) {
   const json = !(data instanceof FormData || data instanceof Blob);
   const timeout =
-    path === "storage/move"
+    path === "storage/move" || (path.startsWith("storage/upload?") && path.includes("&finish="))
       ? 900000
       : data instanceof Blob || path === "projects/import"
         ? 180000
@@ -2399,7 +2399,7 @@ function questionRow(q) {
       function listFiles() {
         field.required = q.kind === "text" && !parts.length;
         documents.replaceChildren(
-          ...parts.map((part, index) => {
+          ...parts.flatMap((part, index) => {
             const remove = node("button", part.name);
             remove.type = "button";
             remove.title = "Retirer " + part.name;
@@ -2409,7 +2409,8 @@ function questionRow(q) {
               saveDraft();
               listFiles();
             };
-            return remove;
+            const picker = composer.destinationPicker(part);
+            return picker ? [remove, picker] : [remove];
           }),
         );
       }
