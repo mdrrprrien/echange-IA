@@ -13,14 +13,15 @@ export function agentPrompt(agent, address, project = null, token = null) {
   const origin = new URL(address).origin;
   const start = origin + "/api/start?role=" + agent + (project ? "&project=" + project.id : "");
   return `Lis ce prompt en entier avant toute action.
-Échange IA · Tu es ${roles[agent]} Travaille en français.${agent === "C" ? "" : "\n" + flowVideo}
+Échange IA · ${roles[agent]} Réponds en français.${agent === "C" ? "" : "\n" + flowVideo}
 
-Premier appel HTTPS privé, sans corps ni redirection.
+HTTPS privé, sans corps ni redirection.
 POST ${start}
 Authorization: Bearer ${token ?? "<ton jeton privé déjà configuré>"}
 User-Agent: Echange-IA/1.0
 
-Envoie ces deux en-têtes uniquement à /api/ de cette origine, même avec urllib. Ne divulgue ni jeton ni réponse brute.
-Vérifie agent="${agent}"${project ? " et project.id=" + project.id : ""}. Sinon, arrête-toi. Lis intégralement guide et project. Suis l’objectif et le mode.
-Guide des outils · GET /api/guide.`;
+En-têtes réservés à /api/ de cette origine, même avec urllib. Garde jeton et réponse privés.
+Vérifie agent="${agent}"${project ? " et project.id=" + project.id : ""}. Sinon, arrête-toi. Lis tout guide et project. Suis l’objectif et le mode.
+Évite les appels inutiles sans limiter ton travail ni tes contrôles.
+GET /api/guide.`;
 }

@@ -877,11 +877,12 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
         <button type="button" class="secondary" id="sshManage"></button>
       </section>
       <section id="movePanel" class="gitPanel" hidden>
-        <strong>Déplacer vers GitHub</strong>
+        <strong id="moveHeading">Déplacer vers GitHub</strong>
         <small id="moveLocation"></small>
-        <small>Le Worker réalise jusqu’à deux copies et deux vérifications en parallèle. Il supprime définitivement les versions B2 après validation du dépôt. Le projet reste accessible depuis GitHub.</small>
+        <small id="moveDescription">Le Worker réalise jusqu’à deux copies et deux vérifications en parallèle. Il supprime définitivement les versions B2 après validation du dépôt. Le projet reste accessible depuis GitHub.</small>
         <small id="moveHelp"></small>
-        <div class="moveActions">
+        <small id="moveIssue" class="danger" role="alert" hidden></small>
+        <div id="moveActions" class="moveActions">
           <button id="moveGit" class="primary">Déplacer vers GitHub</button>
           <button id="moveAgent" class="secondary">Demander à une IA</button>
           <button id="moveCancel" class="secondary" hidden>Annuler le déplacement</button>

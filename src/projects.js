@@ -21,6 +21,9 @@ export function reject(status, error) {
 }
 const json = (value, status = 200) => Response.json(value, { status });
 export const idle = 10 * 60 * 1000;
+// Une seule échéance par déplacement, effacée en pause. Les transferts de
+// l’ancien dashboard restent manuels jusqu’à leur reprise explicite.
+const moveDeadline = "json_extract(state, '$.nextAt')";
 const contactTimeout = 3 * 60 * 1000;
 
 // La date de l’incident identifie la dernière activité. La déconnexion
@@ -135,6 +138,7 @@ export function migrate(storage) {
    repo TEXT PRIMARY KEY COLLATE NOCASE, sealed BLOB, revision INTEGER NOT NULL UNIQUE
  );
  CREATE TABLE IF NOT EXISTS git_moves(project INTEGER PRIMARY KEY,bucket TEXT NOT NULL,state TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS git_move_results(project INTEGER PRIMARY KEY,summary TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS git_versions(project INTEGER,seq INTEGER,path TEXT,fileId TEXT,action TEXT,
   size INTEGER,hash TEXT,edited INTEGER,current INTEGER,sha TEXT,oid TEXT,PRIMARY KEY(project,seq),UNIQUE(project,fileId));
  CREATE TABLE IF NOT EXISTS git_dates(project INTEGER,path TEXT,edited INTEGER,PRIMARY KEY(project,path));
@@ -210,6 +214,7 @@ export class Projects {
     this.writers = new Map();
     this.creating = new Set();
     this.gitQueue = new Map();
+    this.b2Sessions = new Map();
   }
   // Ces lignes partagent le curseur du fil. Seul le Worker peut en créer.
   notice(id, kind, text) {
@@ -298,11 +303,61 @@ export class Projects {
       this.moving.delete(id);
     }
   }
+  // Un lot par alarme, en donnant la priorité au projet qui attend depuis le plus longtemps.
+  async advanceMove() {
+    const [row] = this.sql.exec(`SELECT project FROM git_moves WHERE ${moveDeadline}<=?
+      ORDER BY ${moveDeadline},project LIMIT 1`, Date.now());
+    if (!row) return;
+    const id = row.project;
+    const state = moveStatus(this.sql, id, true);
+    if (!state.background || state.paused || this.moving.has(id)) return;
+    // Le mandat vient du démarrage authentifié. Ne conserver ni session ni token d’IA.
+    const check = () => {
+      const current = moveStatus(this.sql, id, true);
+      if (current?.moveId !== state.moveId || current.repo !== state.repo ||
+          current.source !== state.source)
+        reject(409, "Le projet ou la destination du déplacement a changé.");
+      if (!state.requestId) return;
+      const grant = currentGrant(this.sql, id);
+      if (!grant || grant.requestId !== state.requestId || grant.repo !== state.repo ||
+          grant.source !== state.source || (state.revision && grant.revision !== state.revision) ||
+          (state.executor && grant.executor !== state.executor) ||
+          (grant.executor !== "A" && new Jobs(this.sql, id, grant.executor).stopped()))
+        reject(403, "Le mandat de l’IA a changé ou sa veille a été arrêtée.");
+    };
+    try {
+      const bucket = state.phase === "clean" ? "github:" + state.repo : state.source;
+      if (this.get(id).bucket !== bucket) reject(409, "Le stockage du projet a changé.");
+      check();
+      await this.move(id, { action: "next", moveId: state.moveId }, check);
+    } catch (error) {
+      // Relire après la dernière E/S pour ne jamais écraser une pause ni un fichier validé.
+      const response = error instanceof Response;
+      const message = response ? (await error.json().catch(() => null))?.error : null;
+      const saved = moveStatus(this.sql, id, true);
+      if (saved?.moveId !== state.moveId || saved.paused) return;
+      saved.issue = message || "Le Worker n’a pas pu terminer ce lot.";
+      delete saved.lastStep;
+      const retry = saved.retries ?? 0;
+      if ((!response || error.status >= 500 || error.status === 429) && retry < 3) {
+        saved.nextAt = Date.now() + [5000, 15000, 60000][retry];
+        saved.retries = retry + 1;
+      } else {
+        saved.paused = true;
+        delete saved.nextAt;
+        delete saved.retries;
+        this.notice(id, "folder", "Déplacement vers GitHub en pause. Consultez le détail dans Projet.");
+      }
+      this.sql.exec("UPDATE git_moves SET state=? WHERE project=?", JSON.stringify(saved), id);
+    }
+  }
   info(id, admin = false) {
     const { alias, bucket, ...p } = this.get(id);
     const work = admin ? this.work(id) : null;
     const target = admin ? defaultRepository(this.env, this.sql) : null;
     const move = admin ? moveStatus(this.sql, id) : null;
+    const completed = admin && github(bucket) && !move &&
+      this.sql.exec("SELECT summary FROM git_move_results WHERE project=?", id).toArray()[0];
     const grant = currentGrant(this.sql, id);
     const repo = github(bucket) ? bucket.slice(7) : move?.repo ?? (grant?.executor ? grant.repo : target);
     const ssh = !!repo && grant?.repo.toLowerCase() === repo.toLowerCase();
@@ -332,6 +387,7 @@ export class Projects {
             deployRevision: keyRevision(this.sql, repo),
             deployAuthorized: ssh,
             githubBranch: github(bucket) ? branchName(p.folder) : null,
+            lastMove: completed ? JSON.parse(completed.summary) : undefined,
             move: move && { ...move, ...this.moveActivity.get(id), busy: this.moving.has(id) },
             endpoint:
               this.sql.exec("SELECT endpoint FROM b2_connections WHERE project=?", id).toArray()[0]
@@ -420,15 +476,14 @@ export class Projects {
       for (const path of paths) if (!files.has(path)) reject(404, "Fichier absent du projet.");
       return;
     }
-    const { call, prefix } = await connectB2(this.env, config);
+    const { stat } = await connectB2(this.env, config);
     // Vérifier les noms exacts sans télécharger les objets ni créer de doublons dans le fil.
     check();
     await Promise.all(
       Array.from(paths, async (path) => {
-        const name = prefix + path;
-        const data = await call("list_file_names", { prefix: name, maxFileCount: 1 });
+        const file = await stat(path);
         check();
-        if (data.files[0]?.fileName !== name)
+        if (!file)
           reject(404, "Fichier B2 introuvable dans ce projet : " + path);
       }),
     );
@@ -440,9 +495,9 @@ export class Projects {
       "SELECT endpoint,credentials FROM b2_connections WHERE project=?",
       project.id,
     );
-    if (!row) return project; // Les projets plus anciens utilisent encore les secrets B2 du Worker.
+    if (!row) return { ...project, sessions: this.b2Sessions }; // Les projets plus anciens utilisent encore les secrets B2 du Worker.
     const config = { ...project, endpoint: row.endpoint };
-    return { ...config, ...(await loadCredentials(this.env, config, row.credentials)) };
+    return { ...config, sessions: this.b2Sessions, ...(await loadCredentials(this.env, config, row.credentials)) };
   }
   checkFolder(id, folder) {
     if (this.creating.has(folder.toLowerCase())) reject(409, "Ce dossier est déjà en création.");
@@ -546,7 +601,7 @@ export class Projects {
       config = { bucket, folder, alias };
     } else reject(400, "Indiquez l’endpoint S3, le keyID et l’applicationKey.");
     check();
-    const { prefix, readS3 } = await connectB2(this.env, config);
+    const { prefix, readS3 } = await connectB2(this.env, { ...config, sessions: null });
     check();
     if (readS3) {
       const probe = await readS3("/?list-type=2&max-keys=1&prefix=" + encodeURIComponent(prefix));
@@ -650,6 +705,7 @@ export class Projects {
       const from = await this.connection(this.get(source));
       const to = {
         sql: this.sql,
+        sessions: this.b2Sessions,
         bucket: draft.bucket,
         endpoint: draft.endpoint,
         folder: draft.folder,
@@ -814,12 +870,14 @@ export class Projects {
     if (waiting?.length && new Jobs(this.sql, id, role).active().some((j) => waiting.includes(j.id)))
       return this.wake(id, role === "C" ? "twin_stopped" : "muse_stopped");
   }
-  // L'alarme suit le premier silence anormal ou la perte de contact d’un producteur.
+  // Partager l’alarme entre déplacements, importations et surveillance des IA.
   schedule() {
     const { next } = this.sql
       .exec(
         `
       SELECT min(deadline) AS next FROM (
+        SELECT min(${moveDeadline}) AS deadline FROM git_moves
+        UNION ALL
         SELECT min(expires) AS deadline FROM history_imports
         UNION ALL
         SELECT min(deadline) AS deadline FROM watch_deadlines
@@ -1132,7 +1190,7 @@ export class Projects {
       };
     const config = await this.connection(p);
     check();
-    const { access } = await connectB2(this.env, config);
+    const { access } = await connectB2(this.env, { ...config, sessions: null });
     check();
     // Même la première conversation doit perdre l’accès global dès le partage.
     if (this.sharedBucket(id, p.bucket)) {

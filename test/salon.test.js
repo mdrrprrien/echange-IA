@@ -1595,12 +1595,19 @@ test("Transfert d’historique B2 entre deux buckets et dans un même bucket, sa
     }
     if (url.pathname.endsWith("/b2_list_buckets"))
       return reply({ buckets: [{ bucketId: auth, bucketType: "allPrivate" }] });
-    if (url.pathname.endsWith("/b2_list_file_names")) {
-      const { prefix } = await request.json();
-      const bytes = objects.get(auth + "/" + prefix);
-      return reply({ files: bytes === undefined ? [] : [{
-        fileName: prefix, contentLength: Buffer.byteLength(bytes), contentSha1: sha(bytes),
-      }] });
+    if (request.method === "HEAD" && url.pathname.startsWith("/file/" + auth + "/")) {
+      const name = decodeURIComponent(url.pathname.slice(("/file/" + auth + "/").length));
+      const key = auth + "/" + name, bytes = objects.get(key);
+      if (bytes === undefined) return new Response(null, { status:404 });
+      return new Response(null, { headers: {
+        "X-Bz-File-Name":encodeURIComponent(name), "X-Bz-File-Id":encodeURIComponent(key),
+        "X-Bz-Content-Sha1":sha(bytes), "Content-Length":String(Buffer.byteLength(bytes)),
+      } });
+    }
+    if (url.pathname.endsWith("/b2_download_file_by_id")) {
+      const fileId = url.searchParams.get("fileId"), key = decodeURIComponent(fileId);
+      assert.ok(key.startsWith(auth + "/"));
+      return new Response(objects.get(key), { headers: { "X-Bz-File-Id":fileId } });
     }
     if (url.pathname.endsWith("/b2_get_upload_url"))
       return reply({ uploadUrl: "https://pod-1.backblaze.com/upload", authorizationToken: auth });
@@ -1695,7 +1702,7 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
     B2_ID_DOC: "fake-id",
     B2_KEY_DOC: "fake-key",
   };
-  let saved, extra = [];
+  let saved, extra = [], browsing = false;
   const mock = async (request) => {
     const url = new URL(request.url);
     const reply = (data) =>
@@ -1725,7 +1732,8 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
       });
     if (url.pathname.endsWith("/b2_list_file_names")) {
       const { prefix, delimiter, startFileName, maxFileCount } = await request.json();
-      if (delimiter || maxFileCount === 1000) {
+      assert.equal(maxFileCount, 1000);
+      if (browsing) {
         const objects = ["archives/", "archives/doc.txt", "archives/audio/",
           "archives/audio/Été.wav", "archives/audio/mix/été 2.wav", "archives/audio2/test.wav",
           "extra/other.txt"];
@@ -1745,6 +1753,12 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
         .map(fileName => ({ fileName, contentLength: 3 })) });
     }
     if (url.hostname === "f001.backblazeb2.com") {
+      if (request.method === "HEAD") {
+        if (url.pathname !== "/file/archive-test/archives/doc.txt") return new Response(null, {status:404});
+        return new Response(null, {headers: {
+          "X-Bz-File-Name":"archives/doc.txt", "X-Bz-File-Id":"doc", "Content-Length":"3",
+        }});
+      }
       if (url.pathname.endsWith(".gif")) {
         assert.equal(decodeURIComponent(url.pathname), "/file/archive-test/archives/images/été 1.gif");
         return mockRange(request, Buffer.from("GIF89a" + ".".repeat(60)));
@@ -1940,6 +1954,7 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
     const relative = await (await status(call("/api/storage", { token: key }), 200)).json();
     assert.deepEqual(relative.items.map(item => item.path), [own.slice(prefix.length)]);
   }
+  browsing = true;
   // Parcours et recherche dans un même bucket, avec marqueurs de dossier et pagination.
   const browse = (filters, project = id) => call("/admin/storage?" +
     new URLSearchParams({ project, dir: "", ...filters }), { cookie });
@@ -2022,7 +2037,7 @@ test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des cl�
     bucket: "studio-prive", endpoint: host, keyId: "test-id", applicationKey: "test-secret",
     folder: "studio", title: "Studio", mode: "auto", objective: "Produire un film",
   };
-  let authCount = 0, signedCount = 0, lastKey, lastPrefix, namePrefix = "studio/";
+  let authCount = 0, signedCount = 0, lastKey, signedBy, lastPrefix, namePrefix = "studio/";
   const mock = async (request) => {
     const url = new URL(request.url);
     const auth = request.headers.get("Authorization");
@@ -2049,6 +2064,7 @@ test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des cl�
       return reply({ buckets: [{ bucketId: "only", bucketType: "allPrivate" }] });
     if (url.hostname === host) {
       signedCount++;
+      signedBy = auth.match(/Credential=([^/]+)/)?.[1];
       assert.equal(request.method, "GET");
       assert.match(auth, /^AWS4-HMAC-SHA256 Credential=test-(id|new)\/\d+\/eu-central-003\/s3\/aws4_request/);
       if (url.searchParams.get("list-type") === "2") {
@@ -2114,9 +2130,13 @@ test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des cl�
   await status(edit({ applicationKey: "incorrect" }), 409);
   const read = () => call("/api/storage?path=images%2F%C3%A9t%C3%A9.png", { token });
   assert.equal(await (await status(read(), 200)).text(), "image");
-  assert.equal(lastKey, "test-id:test-secret");
+  assert.equal(signedBy, "test-id");
+  const cachedAuth = authCount;
+  await status(read(), 200);
+  assert.equal(authCount, cachedAuth);
   await status(edit({ keyId: "test-new", applicationKey: "test-replacement" }), 200);
   await status(read(), 200);
+  assert.equal(signedBy, "test-new");
   assert.equal(lastKey, "test-new:test-replacement");
   const attach = path => post("messages?project=" + id, { storage: [{ path, size: 5 }] });
   await status(attach("../confidentiel"), 400);

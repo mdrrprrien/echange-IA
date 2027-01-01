@@ -469,3 +469,36 @@ test("Le panneau des générations sépare les projets et pagine uniquement les 
   assert.deepEqual(last.items.map(job => job.id), [102, 101]);
   assert.equal(last.more, false);
 });
+
+test("Alarme partagée · réessais bornés, pause durable et surveillance d’un autre projet", async t => {
+  const { projects, db, alarm } = setup(t);
+  await projects.activity(3, true);
+  const watch = alarm();
+  const state = {
+    background: true, moveId: "unique", phase: "list", source: "bucket-demo",
+    repo: "test/repo", nextAt: Date.now(), done: 0, total: 0,
+  };
+  db.exec("UPDATE projects SET bucket='bucket-demo' WHERE id=2");
+  db.prepare("INSERT INTO git_moves VALUES(2,?,?)").run(state.source, JSON.stringify(state));
+  const move = t.mock.method(projects, "move", async (id, data, check) => {
+    check();
+    throw Response.json({error:"Panne temporaire"}, {status:502});
+  });
+  const info = () => projects.info(2, true).move;
+  for (const delay of [5000,15000,60000]) {
+    await projects.advanceMove();
+    await projects.schedule();
+    assert.equal(info().retryAt, Date.now()+delay);
+    assert.equal(alarm(), info().retryAt+1);
+    await projects.advanceMove();
+    t.mock.timers.tick(delay+1);
+  }
+  await projects.advanceMove();
+  await projects.schedule();
+  assert.equal(info().paused, true);
+  assert.equal(info().issue, "Panne temporaire");
+  assert.equal(info().retryAt, undefined);
+  assert.equal(alarm(), watch);
+  await projects.advanceMove();
+  assert.equal(move.mock.callCount(), 4);
+});

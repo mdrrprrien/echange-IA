@@ -134,6 +134,12 @@ function updateProjects(result) {
     ? states[project.state] +
       (project.last ? " · Dernière activité de Cerveau le " + date(project.last) : "")
     : "Décrivez votre objectif avant de démarrer.";
+  if (project.move) {
+    const m = project.move;
+    $("progress").textContent += " · GitHub " +
+      (m.paused ? "en pause" : !m.background ? "à reprendre" : m.retryAt ? "en attente" : "en cours") +
+      (m.percent == null ? "" : " · " + m.percent + " %");
+  }
   const warning =
     list.find((p) => p.id === project.id && (p.alert || p.state === "review")) ||
     list.find((p) => p.alert || p.state === "review");
@@ -869,13 +875,14 @@ function remaining(seconds) {
   return "Environ " + Math.floor(minutes / 60) + " h " + (minutes % 60) + " min";
 }
 
-let moving = false, pausing = false, activeMove = null;
-let pauseOnStart = false, pauseAck = null;
+let moveAction = "", moveRevision = 0;
 function moveProgress(move) {
-  $("moveMeter").hidden = !moving && !move;
+  $("moveMeter").hidden = !move;
   if ($("moveMeter").hidden) return;
   const measured = Number.isFinite(move?.percent);
   const title = move?.paused ? (move.busy ? "Pause demandée…" : "En pause") :
+    move.retryAt ? "Nouvelle tentative prévue" :
+    !move.background && move.phase !== "done" ? "À reprendre" :
     !measured ? "Inventaire en cours…" : move.phase === "done" ? "Déplacement terminé" : "Déplacement vers GitHub";
   $("moveStatus").textContent = title;
   $("movePercent").textContent = measured ? move.percent + " %" : "";
@@ -896,89 +903,65 @@ function moveProgress(move) {
       detail += " · " + move.copying + " en copie et " + move.checking + " en contrôle";
   }
   $("moveCounts").textContent = detail;
-  $("moveTiming").textContent = move?.paused ? "Estimation suspendue" :
+  $("moveTiming").textContent = move.retryAt ? "Nouvel essai à " + new Date(move.retryAt).toLocaleTimeString("fr-FR") :
+    move.paused ? "Estimation suspendue" :
     move?.phase === "done" ? "Versions contrôlées et nettoyage terminé" :
     remaining(move?.etaSeconds) + (move?.etaSeconds ? " avant la fin" : "");
 }
 function showMove(p) {
-  const fresh = p.move && activeMove && p.move.moveId === activeMove.moveId &&
-    (p.move.percent ?? -1) >= (activeMove.percent ?? -1) &&
-    p.move.copied >= activeMove.copied && p.move.verified >= activeMove.verified && p.move.cleaned >= activeMove.cleaned;
-  const move = p.move?.paused || fresh ? p.move : activeMove ?? p.move;
-  const pendingPause = pausing || pauseOnStart || (move?.paused && (move.busy || moving));
-  const canPause = moving || move?.busy || (p.githubRequest && move && !move.paused);
+  const move = p.move;
+  const pendingPause = moveAction === "pause" || (move?.paused && move.busy);
+  const canPause = move && !move.paused && (move.background || move.busy);
   const control = $("moveGit");
-  control.disabled = !!pendingPause || (!canPause && (!p.githubRepo || p.state === "running" || !!(p.githubRequest && !move)));
+  control.disabled = !!moveAction || !!pendingPause ||
+    (!move && (!p.githubRepo || p.state === "running" || !!p.githubRequest));
   control.textContent = pendingPause ? "Pause demandée…" :
+    moveAction === "start" ? "Démarrage…" :
+    moveAction === "resume" ? "Reprise…" :
     canPause ? "Mettre en pause le transfert" :
     move ? "Reprendre le déplacement" : "Déplacer vers GitHub";
-  control.onclick = canPause ? pauseTransfer : () => runMove();
+  control.onclick = () => runMove(canPause ? "pause" : move ? "resume" : "start");
   projectTest(p.githubRepo, p.deployRevision, false,
     JSON.stringify([p.ssh, p.watchStopped, p.twinStopped, agents.map(agent => agent.created)]));
   $("sshPanel").hidden = p.storage !== "github" || !!p.move;
   $("sshStatus").textContent = p.deployAuthorized ? "Clé du dépôt accessible aux IA de ce projet." :
     "Avant le premier message, autorisez une clé dédiée à ce dépôt.";
   $("sshManage").textContent = p.deployAuthorized ? "Retirer l’accès SSH" : "Autoriser l’accès SSH";
-  $("moveAgent").hidden = !!p.move || moving;
-  $("moveAgentStatus").hidden = !p.githubRequest && (!!p.move || moving);
+  $("moveAgent").hidden = !!p.move || !!moveAction;
+  $("moveAgentStatus").hidden = !p.githubRequest && (!!p.move || !!moveAction);
   $("moveAgent").disabled = !p.githubRepo;
   $("moveAgent").textContent = p.githubRequest ? "Retirer la demande" : "Demander à une IA";
   $("moveAgentStatus").textContent = p.githubRequest
     ? (p.move ? "Transfert confié à " : "Demande en attente · ") + names[p.githubRequest.agent]
-    : "Vous pouvez aussi saisir /github dans le fil. L’IA doit être active pour exécuter la demande.";
-  $("movePanel").hidden = p.storage !== "b2" && !p.move;
+    : "Vous pouvez aussi saisir /github dans le fil. L’IA doit être active pour lancer le transfert.";
+  $("movePanel").hidden = p.storage !== "b2" && !move && !p.lastMove;
+  $("moveActions").hidden = $("moveDescription").hidden = !!p.lastMove;
+  $("moveHeading").textContent = p.lastMove ? "Déplacement vers GitHub" : "Déplacer vers GitHub";
   $("moveLocation").textContent = p.githubRepo
     ? p.githubRepo + " · projet-" + p.folder
     : "Dépôt GitHub à configurer";
-  $("moveHelp").textContent = !p.githubRepo
-    ? "Cliquez sur Configurer GitHub pour choisir le dépôt de destination."
-    : p.state === "running"
-      ? "Mettez le projet en pause pour le déplacer."
-      : "Arrêtez les envois directs vers B2 et gardez cette page ouverte. En cas de coupure, reprenez ici.";
-  if (move?.paused || pendingPause)
-    $("moveHelp").textContent = pendingPause
-      ? "Les opérations déjà lancées se terminent. Aucune nouvelle opération ne démarrera."
-      : "Progression enregistrée. Vous pouvez fermer cette page. Gardez les fichiers source et la branche inchangés.";
-  $("moveCancel").hidden = moving || pausing || !!move?.busy || !p.move;
+  $("moveHelp").textContent = p.lastMove ? "Terminé le " + date(p.lastMove.finished) :
+    pendingPause ? "Pause demandée. Les opérations déjà lancées peuvent se terminer." :
+    move?.paused ? "Progression enregistrée. Gardez les fichiers source et la branche inchangés." :
+    move?.background ? "Le transfert continue en arrière-plan. Vous pouvez fermer cette page. Ne modifiez ni le dossier B2 ni la branche." :
+    move ? "Reprenez ce déplacement pour le poursuivre en arrière-plan." :
+    moveAction === "start" ? "Attendez la confirmation du démarrage avant de fermer cette page." :
+    !p.githubRepo ? "Cliquez sur Configurer GitHub pour choisir le dépôt de destination." :
+    p.state === "running" ? "Mettez le projet en pause pour le déplacer." :
+    "Arrêtez les envois directs vers B2. Une fois le transfert lancé, vous pourrez fermer cette page.";
+  $("moveIssue").textContent = move?.issue ?? "";
+  $("moveIssue").hidden = !move?.issue;
+  $("moveCancel").hidden = !!moveAction || !!canPause || !!move?.busy || !move;
   $("moveCancel").textContent =
     p.move?.phase === "clean" ? "Conserver le reste sur B2" : "Annuler le déplacement";
-  moveProgress(move);
+  moveProgress(move ?? p.lastMove);
 }
-async function pauseTransfer() {
-  if (pausing) return;
-  const move = activeMove ?? project.move;
-  if (!move) {
-    pauseOnStart = moving;
-    showMove(project);
-    return;
-  }
-  const version = epoch;
-  pausing = true;
-  $("projectError").textContent = "";
-  showMove(project);
-  try {
-    const saved = await request("storage/move", "POST", { action: "pause", moveId: move.moveId });
-    if (version !== epoch) return;
-    if (moving) pauseAck = saved;
-    if (!activeMove || activeMove.moveId === saved.moveId)
-      project.move = activeMove?.paused ? activeMove : saved;
-  } catch (error) {
-    if (version === epoch) $("projectError").textContent = error.message;
-  } finally {
-    pausing = false;
-    if (version === epoch) {
-      showMove(project);
-      await sync();
-    }
-  }
-}
-async function runMove(cancel = false) {
-  if (moving || pausing) return;
+async function runMove(action) {
+  if (moveAction) return;
   const p = project,
     version = epoch;
   if (
-    !cancel &&
-    !p.move &&
+    action === "start" &&
     !confirm(
       "Déplacer " +
         p.bucket +
@@ -992,61 +975,34 @@ async function runMove(cancel = false) {
     )
   )
     return;
-  const keep = cancel && p.move?.phase === "clean";
   if (
-    keep &&
+    action === "keep" &&
     !confirm(
       "Terminer sans supprimer les versions B2 restantes ? Le projet utilisera GitHub et les versions B2 déjà supprimées ne seront pas restaurées.",
     )
   )
     return;
-  moving = true;
-  activeMove = p.move;
+  moveAction = action;
   showMove(p);
   $("projectError").textContent = "";
   try {
-    let data = {
-      action: keep ? "keep" : cancel ? "cancel" : p.move?.paused ? "resume" : p.move ? "next" : "start",
-      moveId: p.move?.moveId,
-      folder: p.folder,
-      repo: p.githubRepo,
-    };
-    while (version === epoch) {
-      const res = await request("storage/move", "POST", data);
-      if (version !== epoch) return;
-      if (res.cancelled || res.phase === "done") {
-        if (res.percent === 100) {
-          moveProgress(res);
-          $("moveGit").disabled = true;
-          await new Promise(resolve => setTimeout(resolve, 650));
-        }
-        location.reload();
-        return;
-      }
-      // La confirmation de pause peut arriver avant la réponse du fichier en cours.
-      activeMove = pauseAck && !res.paused ? pauseAck : { ...res, repo: p.githubRepo };
-      project.move = activeMove;
-      showMove(project);
-      if (pauseOnStart) {
-        pauseOnStart = false;
-        await pauseTransfer();
-        break;
-      }
-      if (activeMove.paused || pausing) break;
-      data = { action: "next", moveId: res.moveId };
-    }
+    const result = await request("storage/move", "POST", {
+      action, background: true, moveId: p.move?.moveId, folder: p.folder, repo: p.githubRepo,
+    });
+    if (version !== epoch) return;
+    moveRevision++;
+    project.move = result.cancelled || result.phase === "done" ? null : result;
   } catch (e) {
     if (version === epoch) $("projectError").textContent = e.message;
   } finally {
-    moving = pauseOnStart = false;
-    activeMove = pauseAck = null;
+    moveAction = "";
     if (version === epoch) {
       showMove(project);
       await sync();
     }
   }
 }
-$("moveCancel").onclick = () => runMove(true);
+$("moveCancel").onclick = () => runMove(project.move?.phase === "clean" ? "keep" : "cancel");
 function showInfo() {
   const p = project;
   production(p);
@@ -2084,6 +2040,7 @@ async function sync() {
   clearTimeout(timer);
   pending = true;
   const version = epoch;
+  const revision = moveRevision;
   let delay = 4000;
   try {
     const first = $("dash").hidden;
@@ -2091,9 +2048,14 @@ async function sync() {
       "events" + (items.length ? "?after=" + items.at(-1).id + thread.query() : ""),
     );
     if (version !== epoch) return;
+    if (moveRevision !== revision) {
+      delay = 100;
+      return;
+    }
     const readsChanged = JSON.stringify(reads) !== JSON.stringify(result.reads);
     reads = result.reads;
     updateProjects(result);
+    if ($("projectSheet").open && project.move && (!project.move.paused || project.move.busy)) delay = 1200;
     activity.update(result);
     updateSummary(result.inbox);
     const dirty = JSON.stringify(result.agents) !== JSON.stringify(agents);

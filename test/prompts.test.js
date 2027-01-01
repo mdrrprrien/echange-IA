@@ -32,6 +32,7 @@ for (const agent of ["A", "B", "C"]) {
     for (const prompt of [plain, full]) {
       assert.ok(prompt.startsWith("Lis ce prompt en entier avant toute action"));
       assert.ok(prompt.length < 900);
+      assert.match(prompt, /sans limiter ton travail ni tes contrôles/);
       assert.match(prompt, /^User-Agent: Echange-IA\/1\.0$/m);
       assert.ok(prompt.includes("GET /api/guide"));
       assert.ok(prompt.includes("project.id=5"));
@@ -48,6 +49,8 @@ for (const agent of ["A", "B", "C"]) {
     assert.ok(intro.includes("User-Agent: Echange-IA/1.0"));
     assert.ok(agentGuide(agent, project, "errors").includes("1010"));
     assert.ok(intro.length < 2500);
+    assert.match(intro, /sans te fixer de quota/);
+    assert.match(guide, /en arrière-plan/);
     assert.ok(intro.includes("GET /api/project quand l’objectif change"));
     assert.doesNotMatch(guide, /SECRET_|Livrer deux vidéos|ia_[a-f0-9]{64}/);
     assert.ok(!intro.includes("POST /api/questions {"));

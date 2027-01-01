@@ -67,7 +67,7 @@ function services(name = repo) {
   const versions = [],
     deletes = [],
     unexpected = [];
-  const flags = {};
+  const flags = {}, classC = [];
   function version(fileName, body) {
     const fileId = String(versions.length + 1),
       data = Buffer.from(body ?? "");
@@ -85,6 +85,7 @@ function services(name = repo) {
     const url = new URL(request.url),
       path = url.pathname,
       method = request.method;
+    if (/\/b2_(authorize_account|list_.*|copy_.*)$/.test(path)) classC.push(path.split("/").pop());
     const reply = (data, status = 200) =>
       new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
     if (path.endsWith("/b2_authorize_account"))
@@ -110,6 +111,13 @@ function services(name = repo) {
       });
     if (path.endsWith("/b2_list_buckets"))
       return reply({ buckets: [{ bucketId: "only", bucketType: "allPrivate" }] });
+    if (method === "HEAD" && path.startsWith("/file/bucket-demo/")) {
+      const file = versions.find(f => f.fileName === decodeURIComponent(path.slice("/file/bucket-demo/".length)));
+      return file ? new Response(null, { headers: {
+        "X-Bz-File-Name": encodeURIComponent(file.fileName), "X-Bz-File-Id": file.fileId,
+        "X-Bz-Content-Sha1": file.contentSha1, "Content-Length": String(file.contentLength),
+      } }) : new Response(null, { status: 404 });
+    }
     if (path.endsWith("/b2_list_file_names")) {
       const { prefix } = await request.json();
       return reply({
@@ -118,10 +126,12 @@ function services(name = repo) {
     }
     if (path.endsWith("/b2_list_file_versions")) {
       const { prefix, startFileId, maxFileCount } = await request.json();
+      if (flags.cap) return reply({}, 403);
       if (flags.beforeList) await flags.beforeList();
       const list = versions.filter((v) => v.fileName.startsWith(prefix));
-      const i = startFileId ? list.findIndex((v) => v.fileId === startFileId) : 0;
-      const end = i + Math.min(maxFileCount, 2),
+      let i = startFileId ? list.findIndex((v) => v.fileId === startFileId) : 0;
+      if (i < 0) i = list.length;
+      const end = i + Math.min(maxFileCount, flags.pageSize ?? 2),
         next = list[end];
       return reply({
         files: list.slice(i, end).map(({ data, ...v }) => v),
@@ -140,10 +150,12 @@ function services(name = repo) {
       if (flags.blockDelete) return reply({}, 503);
       const { fileId, fileName } = await request.json();
       const i = versions.findIndex((v) => v.fileId === fileId && v.fileName === fileName);
-      if (i < 0 || (!fileName.startsWith("ancien/") && !fileName.startsWith("extrait/")))
+      if (i < 0) return reply({code:"file_not_present"}, 400);
+      if (!fileName.startsWith("ancien/") && !fileName.startsWith("extrait/"))
         return reply({}, 403);
       versions.splice(i, 1);
       deletes.push(fileId);
+      if (flags.lostDelete) return reply({}, 503);
       return reply({ fileId, fileName });
     }
     if (url.hostname === "github.com" && path === "/" + name + ".git/info/lfs/objects/batch") {
@@ -184,6 +196,7 @@ function services(name = repo) {
       if (!route) return reply({ private: !flags.public, default_branch: "main", full_name: name });
       if (route === "/git/ref/heads/main")
         return reply({ ref: "refs/heads/main", object: { type: "commit", sha: hash("main") } });
+      if (route.startsWith("/git/ref/heads/")) await flags.beforeHead?.();
       if (route.startsWith("/git/ref/heads/"))
         return refs.has(key)
           ? reply({ ref: "refs/heads/" + key, object: { type: "commit", sha: refs.get(key) } })
@@ -231,7 +244,7 @@ function services(name = repo) {
     unexpected.push(method + " " + path);
     return reply({}, 500);
   }
-  return { mock, version, versions, deletes, refs, trees, commits, blobs, lfs, flags, unexpected };
+  return { mock, classC, version, versions, deletes, refs, trees, commits, blobs, lfs, flags, unexpected };
 }
 async function setup(t) {
   const fake = services();
@@ -696,7 +709,15 @@ test("SSH des IA · clé distincte, messages protégés, autorisation par projet
   await status(ssh(a),409);
 });
 
-test("Délégation GitHub · un ordre explicite, un agent, étapes vérifiées, reprise et estimation", async t => {
+async function eventually(condition) {
+  for (let n = 0; n < 500; n++) {
+    if (await condition()) return;
+    await new Promise(resolve => setTimeout(resolve, 50));
+  }
+  assert.fail("Échéance du déplacement dépassée");
+}
+
+test("Délégation GitHub · un ordre explicite, un agent, pause et poursuite sans nouvel ordre", async t => {
   const { admin, create, key, version, refs, deletes } = await isolated(t);
   version("ancien/film.txt", "Projet");
   version("autre/film.txt", "À préserver");
@@ -730,22 +751,8 @@ test("Délégation GitHub · un ordre explicite, un agent, étapes vérifiées, 
   await status(call("/api/github/move", { method:"POST", token:a, data:{event, action:"resume"} }), 409);
   await status(control("resume"), 200);
   await status(call("/api/github/ssh",{token:a,method:"POST"}),409);
-  let measured = false;
-  for(let i=0; i<20 && progress.phase!=="done"; i++) {
-    const res = await post(a,event);
-    if (![200,202].includes(res.status)) assert.fail(progress.phase + " HTTP " + res.status + " " + await res.text());
-    progress = await res.json();
-    if(progress.phase==="tree"){
-      const state = (await (await admin("events?project="+id)).json()).project;
-      assert.equal(state.move.etaSeconds,progress.etaSeconds);
-      assert.ok(progress.etaSeconds>0);
-      assert.equal(state.state,"paused");
-      measured=true;
-    }
-  }
-  assert.ok(measured);
-  assert.equal(progress.phase,"done");
-  assert.equal(progress.etaSeconds,0);
+  assert.equal(progress.background, true);
+  await eventually(async () => (await (await call("/api/github",{token:a})).json()).ssh);
   assert.ok(refs.has("projet-ancien"));
   assert.deepEqual(deletes,["1"]);
   await status(post(a,event),403);
@@ -843,9 +850,9 @@ test("Pause persistante · inventaire en vol et arrêt avant la suppression d’
   const { moveId } = await (await status(start(),202)).json();
   const move = action => admin(url, { action, moveId });
   const info = async () => (await (await admin("events?project=" + id)).json()).project.move;
-  const pauseDuringList = async () => {
+  const pauseDuring = async hook => {
     const entered = Promise.withResolvers(), release = Promise.withResolvers();
-    flags.beforeList = async () => { entered.resolve(); await release.promise; };
+    flags[hook] = async () => { entered.resolve(); await release.promise; };
     const step = move("next");
     await entered.promise;
     try {
@@ -854,7 +861,7 @@ test("Pause persistante · inventaire en vol et arrêt avant la suppression d’
       assert.equal(pause.paused, true);
       await status(move("resume"),409);
     } finally {
-      flags.beforeList = null;
+      flags[hook] = null;
       release.resolve();
     }
     const result = await (await status(step,202)).json();
@@ -865,7 +872,7 @@ test("Pause persistante · inventaire en vol et arrêt avant la suppression d’
     assert.deepEqual(deletes, []);
     return result;
   };
-  const upload = await pauseDuringList();
+  const upload = await pauseDuring("beforeList");
   assert.equal(upload.phase, "transfer");
   assert.equal(upload.total, 1);
   assert.equal((await (await status(move("resume"),200)).json()).paused, false);
@@ -873,7 +880,7 @@ test("Pause persistante · inventaire en vol et arrêt avant la suppression d’
   for (let i=0; i<15 && progress?.phase!=="clean"; i++)
     progress = await (await status(move("next"),202)).json();
   assert.equal(progress.phase, "clean");
-  assert.equal((await pauseDuringList()).done, 0);
+  assert.equal((await pauseDuring("beforeHead")).done, 0);
   await status(move("resume"),200);
   await status(move("next"),202);
   await status(move("next"),200);
@@ -976,4 +983,111 @@ test("Reprise d’un déplacement existant · conserver les copies et les vérif
     assert.equal(progress(cleanup).cleaned, 1);
     assert.ok(progress(cleanup).percent > progress(verify).percent);
   } finally { db.close(); }
+});
+
+test("Déplacement autonome · pause pendant l’inventaire et reprise sans navigateur", { timeout: 20000 }, async t => {
+  const { admin, create, version, flags, deletes, refs } = await isolated(t);
+  version("ancien/film.txt", "Projet");
+  version("autre/film.txt", "À préserver");
+  const { id } = await (await status(create("ancien", {bucket:"bucket-demo",alias:"GIT"}),201)).json();
+  const url = "storage/move?project=" + id;
+  const info = async () => (await (await admin("events?project=" + id)).json()).project;
+  const entered = Promise.withResolvers(), release = Promise.withResolvers();
+  flags.beforeList = async () => { entered.resolve(); await release.promise; };
+  const { moveId, background } = await (await status(admin(url, {
+    action:"start", folder:"ancien", repo, background:true,
+  }),202)).json();
+  assert.equal(background, true);
+  const control = action => admin(url, { action, moveId, background:true });
+  try {
+    await entered.promise;
+    const pause = await (await status(control("pause"),200)).json();
+    assert.equal(pause.busy, true);
+    assert.equal(pause.paused, true);
+    await status(control("resume"),409);
+  } finally {
+    flags.beforeList = null;
+    release.resolve();
+  }
+  await eventually(async () => !(await info()).move.busy);
+  await new Promise(resolve => setTimeout(resolve, 350));
+  const saved = (await info()).move;
+  assert.equal(saved.phase, "transfer");
+  assert.equal(saved.paused, true);
+  assert.equal(saved.total, 1);
+  assert.deepEqual(deletes, []);
+  await status(control("resume"),200);
+  // Aucune requête au Worker jusqu’à la suppression vérifiée de la source.
+  await eventually(() => deletes.length === 1);
+  await eventually(async () => !(await info()).move);
+  assert.equal((await info()).storage, "github");
+  assert.ok(refs.has("projet-ancien"));
+  assert.deepEqual(deletes, ["1"]);
+});
+
+test("Budget B2 · 100 versions déplacées, vérifiées et nettoyées sans liste par fichier", async t => {
+  const { admin, create, version, flags, deletes, classC } = await isolated(t);
+  flags.pageSize = 1000;
+  for (let i=0; i<100; i++) version("ancien/f" + String(i).padStart(3,"0"), "data-" + i);
+  const { id } = await (await status(create("ancien", {bucket:"bucket-demo",alias:"GIT"}),201)).json();
+  classC.length = 0;
+  const url = "storage/move?project=" + id;
+  await status(admin(url, { action:"start", folder:"ancien", repo, background:true }),202);
+  await eventually(() => deletes.length === 100);
+  await eventually(async () => !(await (await admin("events?project=" + id)).json()).project.move);
+  assert.equal(deletes.length, 100);
+  assert.deepEqual(classC, ["b2_authorize_account", "b2_list_buckets",
+    "b2_list_file_versions", "b2_list_file_versions", "b2_list_file_versions"]);
+  const project = (await (await admin("events?project=" + id)).json()).project;
+  assert.equal(project.lastMove.percent, 100);
+  assert.equal(project.lastMove.cleaned, 100);
+});
+
+test("Plafond B2 · arrêt immédiat, suivi sans appel B2 et reprise explicite", async t => {
+  const { admin, create, version, flags, deletes, classC } = await isolated(t);
+  version("ancien/fiche.txt", "Projet");
+  const { id } = await (await status(create("ancien", {bucket:"bucket-demo",alias:"GIT"}),201)).json();
+  const url = "storage/move?project=" + id;
+  const info = async () => (await (await admin("events?project=" + id)).json()).project;
+  flags.cap = true;
+  const { moveId } = await (await status(admin(url, {
+    action:"start", folder:"ancien", repo, background:true,
+  }),202)).json();
+  await eventually(async () => (await info()).move?.paused);
+  const count = classC.length;
+  for (let i=0; i<5; i++) {
+    const { move } = await info();
+    assert.match(move.issue, /plafonds/);
+    assert.equal(move.retryAt, undefined);
+  }
+  assert.equal(classC.length, count);
+  assert.deepEqual(deletes, []);
+  flags.cap = false;
+  await status(admin(url, { action:"resume", moveId, background:true }),200);
+  await eventually(() => deletes.length === 1);
+  await eventually(async () => (await info()).lastMove?.percent === 100);
+});
+
+test("Réponse B2 perdue · aucune suppression de la nouvelle version au même chemin", async t => {
+  const { admin, create, version, flags, deletes, versions, classC } = await isolated(t);
+  version("ancien/film.txt", "Projet");
+  const { id } = await (await status(create("ancien", {bucket:"bucket-demo",alias:"GIT"}),201)).json();
+  const move = (action = "next") => admin("storage/move?project=" + id, { action, folder:"ancien", repo });
+  let state = await (await status(move("start"), 202)).json();
+  for (let i=0; i<10 && state.phase !== "clean"; i++)
+    state = await (await status(move(), 202)).json();
+  assert.equal(state.phase, "clean");
+  flags.lostDelete = true;
+  await status(move(), 502);
+  flags.lostDelete = false;
+  assert.deepEqual(deletes, ["1"]);
+  version("ancien/film.txt", "Nouvelle version");
+  versions[0].fileId = "autre";
+  const count = classC.length;
+  assert.equal((await (await status(move(), 202)).json()).cleaned, 1);
+  assert.deepEqual(classC.slice(count), ["b2_list_file_versions"]);
+  await status(move(), 409);
+  assert.deepEqual(deletes, ["1"]);
+  assert.equal(versions[0].fileId, "autre");
+  await status(move("keep"), 200);
 });

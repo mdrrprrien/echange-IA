@@ -201,6 +201,7 @@ export class Salon extends DurableObject {
   }
   async alarm() {
     this.projects.expire();
+    await this.projects.advanceMove();
     await this.projects.schedule();
   }
 
@@ -334,11 +335,21 @@ export class Salon extends DurableObject {
     if (path === "/admin/storage/move" && method === "POST") {
       const data = await parse(request);
       requireSession();
-      if (data.action === "pause" || data.action === "resume")
-        return pauseMove(this.projects, id, data);
+      if (data.action === "pause" || data.action === "resume") {
+        const result = pauseMove(this.projects, id, data);
+        await this.projects.schedule();
+        return result;
+      }
+      if (data.action === "next") {
+        const move = moveStatus(this.sql, id);
+        if (move?.background && !move.paused && (data.moveId === undefined || move.moveId === data.moveId))
+          return json(move, 202);
+      }
       if (data.action === "start" && currentGrant(this.sql, id)?.executor)
         fail(409, "Retirez la demande confiée aux IA avant un nouveau déplacement manuel.");
-      return this.projects.move(id, data, requireSession);
+      const result = await this.projects.move(id, data, requireSession);
+      await this.projects.schedule();
+      return result;
     }
     if (path === "/admin/storage/test" && method === "POST") {
       const data = await parse(request);
@@ -849,7 +860,7 @@ export class Salon extends DurableObject {
     if (!get) authorizeWrite();
     if (path === "/api/github" && get) {
       const p = info();
-      const { repo, ...progress } = moveStatus(this.sql, id) ?? {};
+      const { repo, issue, ...progress } = moveStatus(this.sql, id) ?? {};
       return json({ ssh: !!p.ssh, request: p.githubRequest ?? null,
         progress: p.githubRequest && repo ? { ...progress, ...this.projects.moveActivity.get(id) } : null });
     }
@@ -874,10 +885,14 @@ export class Salon extends DurableObject {
       const state = moveStatus(this.sql, id, true), p = this.projects.get(id);
       if (state ? state.requestId !== event || state.repo !== grant.repo : p.bucket !== grant.source)
         fail(409, "Le transfert ou le stockage a changé.");
+      if (state?.background && !state.paused) {
+        const { issue, repo, ...progress } = moveStatus(this.sql, id);
+        return json(progress, 202);
+      }
       const result = await this.projects.move(id, {
-        action: state ? "next" : "start", folder: p.folder, repo: grant.repo,
+        action: state ? "next" : "start", folder: p.folder, repo: grant.repo, background: true,
       }, check, grant);
-      if (result.status === 200) await this.projects.schedule();
+      await this.projects.schedule();
       return result;
     }
     if (path === "/api/reactions" && request.method === "POST") {

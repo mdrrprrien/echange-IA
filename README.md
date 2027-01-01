@@ -335,12 +335,12 @@ Le résultat indique aussi quelles IA du projet ouvert peuvent récupérer cette
 
 **La suppression des versions B2 est définitive.** La clé du bucket doit aussi disposer du droit [deleteFiles](https://www.backblaze.com/apidocs/b2-delete-file-version). Avant de démarrer, mettez le projet en pause s’il est actif et arrêtez les écritures directes, y compris celles d’une ancienne session B2. Le Worker bloque les nouveaux dépôts du projet pendant le déplacement.
 
-1. Ouvrez **Projet → Déplacer vers GitHub**. Vérifiez le dossier, le dépôt et la branche proposés, puis confirmez. Gardez la page ouverte. Si elle se ferme, revenez dans **Projet** et cliquez sur **Reprendre le déplacement**.
+1. Ouvrez **Projet → Déplacer vers GitHub**. Vérifiez le dossier, le dépôt et la branche proposés, puis confirmez. Dès que le bouton affiche **Mettre en pause le transfert**, vous pouvez fermer le dashboard. Le Worker poursuit les opérations par lots via les alarmes du Durable Object. Revenez dans **Projet** pour consulter la progression ou le bilan final. Pour un déplacement interrompu avant cette mise à jour, cliquez une fois sur **Reprendre le déplacement**.
 2. Le Worker inventorie les versions du préfixe exact `dossier/`, y compris les fichiers absents du fil. Il enregistre les versions antérieures et les contenus masqués dans le commit parent sous `versions/<numéro>/<chemin>`. Seuls les fichiers actuellement visibles apparaissent dans le dernier commit. Un fichier incompatible ou de plus de **2 Go** bloque le déplacement avant toute suppression. Les versions volumineuses sont relues directement depuis B2 pour alimenter LFS.
 3. Le Worker compare les chemins, les tailles et les empreintes, relit les contenus Git et LFS, puis contrôle à nouveau l’inventaire B2. Après publication et contrôle de la branche, il bascule le projet sur GitHub. Les messages, notes, tokens et pièces locales restent dans le Worker.
 4. Le Worker supprime uniquement les versions inventoriées par nom et identifiant, des anciennes aux plus récentes. Il contrôle la branche avant chaque suppression et vérifie que le préfixe est vide à la fin. Un nouveau fichier B2 inattendu reste intact.
 
-Le bouton noir **Déplacer vers GitHub** devient **Mettre en pause le transfert** pendant le déplacement, y compris si une IA le pilote. Une opération déjà envoyée, y compris une suppression B2, peut se terminer. Attendez la mention **En pause** avant de fermer la page. La progression reste enregistrée dans le Worker. Les appels suivants, y compris ceux des IA, sont bloqués. Gardez la source B2 et la branche inchangées. Dans **Projet**, cliquez sur **Reprendre le déplacement** pour continuer à la dernière étape enregistrée. Seul l’administrateur peut lever la pause.
+Le bouton noir **Déplacer vers GitHub** devient **Mettre en pause le transfert** pendant le déplacement, y compris si une IA l’a lancé. Une opération déjà envoyée, y compris une suppression B2, peut se terminer. La mention **En pause** confirme que les opérations en cours sont terminées. La progression reste enregistrée dans le Worker. La pause reste active après fermeture du dashboard. Gardez la source B2 et la branche inchangées. Dans **Projet**, cliquez sur **Reprendre le déplacement** pour continuer à la dernière étape enregistrée. Seul l’administrateur peut lever la pause.
 
 Une seule barre suit le déplacement jusqu’à la fin du nettoyage. Elle tient compte du nombre de versions, des volumes copiés et vérifiés et des opérations finales. Le Worker effectue jusqu’à deux copies et deux contrôles simultanés. Il relit les objets Git et LFS dès leur envoi et conserve la progression de chaque version dans SQLite. Après une pause ou une coupure, une version copiée peut donc être vérifiée sans nouvel envoi. Le nettoyage B2 reste ordonné et commence après le contrôle complet de la branche.
 
@@ -348,9 +348,17 @@ L’estimation utilise les temps mesurés pour les petits fichiers, les fichiers
 
 **Pour déléguer le déplacement**, ouvrez **Projet → Demander à une IA** ou envoyez la commande seule dans le fil, sans pièce jointe. `/github` choisit Cerveau par défaut. Vous pouvez aussi écrire `/github @cerveau`, `/github @muse` ou `/github @twin`. Vérifiez la destination et confirmez séparément l’accès SSH des IA et la suppression des versions B2 après vérification. La demande peut être retirée avant son démarrage.
 
-L’IA désignée doit être en cours d’exécution pour prendre en charge la demande. Elle pilote les étapes du Worker avec son token. Le Worker met en pause la production active et conserve la progression. Après interruption, l’IA peut reprendre la même demande ou vous pouvez reprendre le déplacement dans **Projet**. Une fois le transfert terminé, la clé devient accessible aux IA autorisées. Si le Worker avait suspendu un projet actif, il le remet en état `ready`.
+L’IA désignée doit être en cours d’exécution pour prendre en charge la demande. Elle lance le transfert une fois avec son token. Le Worker met en pause la production active et conserve la progression. Dès la prise en charge, le transfert continue même si l’IA se déconnecte. Une fois le transfert terminé, la clé devient accessible aux IA autorisées. Si le Worker avait suspendu un projet actif, il le remet en état `ready`.
 
-Avant la bascule, **Annuler le déplacement** conserve le projet sur B2. Des objets déjà transférés peuvent rester sur GitHub ou dans LFS. Après la bascule, si le nettoyage s’interrompt, reprenez-le ou choisissez **Conserver le reste sur B2** pour arrêter les suppressions et rouvrir le projet sur GitHub. Cette action ne restaure aucune version déjà supprimée.
+Mettez le transfert en pause pour afficher les actions supplémentaires. Avant la bascule, **Annuler le déplacement** conserve le projet sur B2. Des objets déjà transférés peuvent rester sur GitHub ou dans LFS. Après la bascule, si le nettoyage s’interrompt, reprenez-le ou choisissez **Conserver le reste sur B2** pour arrêter les suppressions et rouvrir le projet sur GitHub. Cette action ne restaure aucune version déjà supprimée.
+
+### Économiser les transactions de classe C de Backblaze
+
+- Le Worker conserve les connexions validées en mémoire pendant cinq minutes au maximum, séparément par clé, bucket, endpoint et dossier. Il renouvelle le contrôle au démarrage d’un déplacement, lors d’un test de connexion et avant de transmettre une session native à Cerveau.
+- Pour chaque déplacement, le Worker inventorie et compare les versions par pages de 1 000 au maximum. Il vérifie la branche avant chaque suppression, cible uniquement le nom et l’identifiant déjà validés et contrôle la réponse B2. Si une version est signalée absente lors d’une reprise, le Worker vérifie son absence. Il contrôle le préfixe vide en fin de transfert.
+- L’affichage de la progression utilise SQLite. Dans **Fichiers**, l’inventaire B2 reste réutilisable pendant 30 secondes. **Actualiser** force une nouvelle lecture. Une copie entre projets ou la vérification d’un lien utilise les métadonnées du fichier connu via `HEAD`.
+- Une erreur temporaire pendant le traitement en arrière-plan déclenche jusqu’à trois nouvelles tentatives espacées de 5, 15 et 60 secondes. En cas de refus B2 (403), le déplacement se met en pause. Vérifiez le plafond et les droits de la clé avant de reprendre.
+- Les agents évitent les inventaires et les envois redondants. Ils conservent la veille, les sauvegardes nécessaires et les contrôles de qualité, sans quota supplémentaire imposé par le prompt.
 
 ### Backblaze B2 facultatif
 
@@ -391,7 +399,7 @@ Toutes les routes utilisent le token de la conversation. Les chemins et noms pas
 | `POST /api/jobs` | A, demande de génération |
 | `POST /api/jobs/42` | B ou C, réservation ou livraison. A, annulation |
 | `GET /api/github` | État SSH, demande autorisée et progression du déplacement, sans secret |
-| `POST /api/github/move` | IA désignée uniquement, corps `{"event":42}` avec le numéro de la demande. Répéter séquentiellement tant que le statut vaut 202 et que `paused` est faux. En pause, consulter uniquement `GET /api/github` toutes les 90 secondes |
+| `POST /api/github/move` | IA désignée uniquement, corps `{"event":42}` avec le numéro de la demande. Après le statut 202, le Worker poursuit le transfert. Suivre la demande via `GET /api/github` toutes les 90 secondes. Seul l’administrateur peut lever la pause |
 | `POST /api/github/ssh` | IA autorisée sur le projet GitHub, sans corps. Renvoie `repo`, `remote`, `branch` et `privateKey`. Ne jamais afficher ni journaliser cette réponse |
 | `GET /api/bucket` ou `POST /api/bucket?path=…` | A, chemins complets dans le préfixe autorisé, limité au dossier du projet sur GitHub ou sur un bucket partagé |
 | `GET /api/project` | Fiche du projet |

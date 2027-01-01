@@ -26,7 +26,7 @@ export function relativePath(value) {
     error("Chemin relatif invalide.");
   return value;
 }
-async function send(address, opts) {
+async function send(address, opts, invalidate) {
   const url = new URL(address);
   if (
     url.protocol !== "https:" ||
@@ -43,9 +43,19 @@ async function send(address, opts) {
     error("Connexion B2 impossible.", 502);
   }
   if (!response.ok) {
+    if (response.status === 401 || response.status === 403) invalidate?.();
+    // Une coupure après le DELETE peut laisser une version déjà retirée.
+    // Seule la réponse explicite de B2 autorise ce contrôle de reprise.
+    if (response.status === 400 && url.pathname.endsWith("/b2_delete_file_version")) {
+      const problem = await response.json().catch(() => null);
+      if (problem?.code === "file_not_present") return null;
+      error("Suppression de version refusée par B2.", 409);
+    }
     response.body?.cancel().catch(() => {});
     if (response.status === 401 && url.pathname.endsWith("/b2_authorize_account"))
       error("Backblaze a refusé le keyID ou l’applicationKey. Vérifiez la paire et sa date d’expiration.", 409);
+    if (response.status === 403)
+      error("Backblaze a refusé la requête (403). Vérifiez les plafonds de transactions et les droits de la clé avant de reprendre.", 403);
     if (response.status === 404) error("Objet B2 introuvable.", 404);
     error(
       "Backblaze B2 a refusé la requête (" +
@@ -76,13 +86,39 @@ export async function loadCredentials(env, config, stored) {
   return JSON.parse(await unseal(env, credentialScope(config), "B2", stored));
 }
 
-export async function connectB2(env, { bucket, alias, folder, endpoint, keyId, applicationKey }) {
+// Cache borné du Durable Object, sans persistance des sessions B2. Le test de
+// configuration et la remise d’un token natif à Cerveau restent indépendants.
+export async function connectB2(env, config, fresh = false) {
+  const { sessions, bucket, folder, endpoint, alias, keyId, applicationKey } = config;
+  if (!sessions) return openB2(env, config);
+  const credentials = [bucket, folder, endpoint, alias ? env["B2_ID_" + alias] : keyId,
+    alias ? env["B2_KEY_" + alias] : applicationKey];
+  const digest = await crypto.subtle.digest("SHA-256", new TextEncoder().encode(JSON.stringify(credentials)));
+  const scope = new Uint8Array(digest).join("-");
+  const now = Date.now();
+  for (const [k,v] of sessions) if (v.until <= now) sessions.delete(k);
+  if (!fresh && sessions.has(scope)) return sessions.get(scope).connection;
+  if (sessions.size >= 24) sessions.delete(sessions.keys().next().value);
+  const entry = { until: now + 300000 };
+  const invalidate = () => {
+    if (sessions.get(scope) === entry) sessions.delete(scope);
+  };
+  entry.connection = openB2(env, config, invalidate).catch(err => {
+    invalidate();
+    throw err;
+  });
+  sessions.set(scope, entry);
+  return entry.connection;
+}
+
+async function openB2(env, { bucket, alias, folder, endpoint, keyId, applicationKey }, invalidate) {
+  const request = (url, opts) => send(url, opts, invalidate);
   const key = alias ? env["B2_KEY_" + alias] : applicationKey;
   const id = alias ? env["B2_ID_" + alias] : keyId;
   if (!key || !id)
     error("Renseignez le keyID et l’applicationKey Backblaze du projet.", 409);
   const auth = await (
-    await send("https://api.backblazeb2.com/b2api/v4/b2_authorize_account", {
+    await request("https://api.backblazeb2.com/b2api/v4/b2_authorize_account", {
       headers: { Authorization: "Basic " + btoa(id + ":" + key) },
     })
   ).json();
@@ -109,7 +145,7 @@ export async function connectB2(env, { bucket, alias, folder, endpoint, keyId, a
   const headers = { Authorization: auth.authorizationToken };
   const call = async (name, args = {}) =>
     (
-      await send(apiUrl + "/b2api/v4/b2_" + name, {
+      await request(apiUrl + "/b2api/v4/b2_" + name, {
         method: "POST",
         headers: { ...headers, "Content-Type": "application/json" },
         body: JSON.stringify({ bucketId, ...args }),
@@ -127,7 +163,7 @@ export async function connectB2(env, { bucket, alias, folder, endpoint, keyId, a
   });
   const readS3 = s3 && (async (suffix, headers) => {
     const signed = await s3.sign(endpoint + "/" + bucket + suffix, { headers });
-    return send(signed.url, { headers: signed.headers });
+    return request(signed.url, { headers: signed.headers });
   });
   // Une session native hérite de TOUS les droits de la clé. Ne pas déléguer
   // les permissions sur les autres buckets, les clés du compte ou les groupes.
@@ -144,23 +180,56 @@ export async function connectB2(env, { bucket, alias, folder, endpoint, keyId, a
     native: scoped ? { apiUrl, downloadUrl, authorizationToken: auth.authorizationToken } : null,
     root: "/api/bucket", project: "/api/storage",
   };
-  // Ces opérations ne sont utilisées que par la migration administrateur.
-  const readVersion = (fileId) =>
-    send(downloadUrl + "/b2api/v4/b2_download_file_by_id?fileId=" + encodeURIComponent(fileId), {
-      headers,
-    });
+  // Copies et déplacements du projet par identifiant de version.
+  const readVersion = async fileId => {
+    const response = await request(downloadUrl + "/b2api/v4/b2_download_file_by_id?fileId=" +
+      encodeURIComponent(fileId), { headers });
+    if (response.headers.get("X-Bz-File-Id") !== fileId) {
+      await response.body?.cancel();
+      error("Version B2 inattendue. Déplacement interrompu.", 409);
+    }
+    return response;
+  };
   const deleteVersion = async (fileName, fileId) => {
     if (!fileName.startsWith(prefix) || !fileId) error("Version hors projet.", 403);
-    const res = await send(apiUrl + "/b2api/v4/b2_delete_file_version", {
+    const res = await request(apiUrl + "/b2api/v4/b2_delete_file_version", {
       method: "POST",
       headers: { ...headers, "Content-Type": "application/json" },
       body: JSON.stringify({ fileName, fileId }),
     });
+    if (!res) {
+      const page = await call("list_file_versions", {
+        prefix: fileName, startFileName: fileName, startFileId: fileId, maxFileCount: 1,
+      });
+      if (!Array.isArray(page.files) || page.nextFileName === undefined ||
+          page.files.some(f => f.fileId === fileId))
+        error("Absence de la version B2 non confirmée.", 409);
+      return;
+    }
     const removed = await res.json();
     if (removed.fileName !== fileName || removed.fileId !== fileId)
       error("Suppression B2 non confirmée.", 502);
   };
-  return { prefix, headers, call, downloadUrl, readS3, access, readVersion, deleteVersion };
+  const readName = (name, extra = {}) =>
+    request(downloadUrl + "/file/" + bucket + "/" + name, { headers: { ...headers, ...extra } });
+  // Un chemin connu se vérifie par HEAD, sans énumérer le dossier (classe C).
+  const stat = async path => {
+    const name = prefix + relativePath(path);
+    let response;
+    try {
+      response = await request(downloadUrl + "/file/" + bucket + "/" + encode(name), { method: "HEAD", headers });
+    } catch (e) {
+      if (e instanceof Response && e.status === 404) return null;
+      throw e;
+    }
+    const h = response.headers;
+    const fileId = h.get("X-Bz-File-Id"), contentLength = Number(h.get("Content-Length"));
+    if (!fileId || !h.has("Content-Length") || !Number.isSafeInteger(contentLength) || contentLength < 0 ||
+        decodeURIComponent((h.get("X-Bz-File-Name") ?? "").replaceAll("+", " ")) !== name)
+      error("Métadonnées de la version B2 non confirmées.", 502);
+    return { fileId, contentLength, contentSha1: h.get("X-Bz-Content-Sha1") };
+  };
+  return { prefix, call, readName, readS3, access, readVersion, deleteVersion, stat };
 }
 
 // B2 accepte l’empreinte en fin de flux. Les agents peuvent poster les octets
@@ -196,7 +265,7 @@ async function listDirectory(call, check, root, directory, match, cursor) {
   if (cursor && !cursor.startsWith(directory)) error("Curseur hors du dossier.", 403);
   const data = await call("list_file_names", {
     prefix,
-    maxFileCount: match ? 1000 : 100,
+    maxFileCount: 1000,
     ...(match ? {} : { delimiter: "/" }),
     ...(cursor ? { startFileName: root + cursor } : {}),
   });
@@ -257,7 +326,7 @@ export async function remote(env, project, request, url, check, wholeBucket = fa
       wholeBucket,
       preview,
     });
-  const { prefix: folder, headers, call, downloadUrl, readS3, access } = await connectB2(env, project);
+  const { prefix: folder, call, readName, readS3, access } = await connectB2(env, project);
   const prefix = wholeBucket ? "" : folder;
   const scope = wholeBucket && !project.shared ? access.keyPrefix : folder;
   if ((path && !(prefix + path).startsWith(scope)) || (cursor && !(prefix + cursor).startsWith(scope)))
@@ -270,7 +339,7 @@ export async function remote(env, project, request, url, check, wholeBucket = fa
   if (!path) {
     const data = await call("list_file_names", {
       prefix: scope,
-      maxFileCount: 100,
+      maxFileCount: 1000,
       ...(cursor ? { startFileName: prefix + cursor } : {}),
     });
     check();
@@ -288,7 +357,7 @@ export async function remote(env, project, request, url, check, wholeBucket = fa
   if (request.method === "GET") {
     const read = (extra = {}) => readS3
       ? readS3("/" + name, extra)
-      : send(downloadUrl + "/file/" + project.bucket + "/" + name, { headers: { ...headers, ...extra } });
+      : readName(name, extra);
     if (preview) return previewRemote(read, check, preview, request.headers.get("Range"));
     const file = await read();
     check();
@@ -340,9 +409,7 @@ export async function copyObject(env, from, to, path, check) {
       read = () => git.read(file);
     } else {
       const source = await connectB2(env, from);
-      const name = source.prefix + path;
-      const result = await source.call("list_file_names", { prefix: name, maxFileCount: 1 });
-      const f = result.files.find((item) => item.fileName === name);
+      const f = await source.stat(path);
       if (f) file = { size: f.contentLength, hash: f.contentSha1 };
       read = () => source.readVersion(f.fileId);
     }
@@ -358,9 +425,7 @@ export async function copyObject(env, from, to, path, check) {
     } else {
       if (file.size > 90 * 1024 * 1024) error("Fichier trop volumineux.", 413);
       const target = await connectB2(env, to);
-      const name = target.prefix + path;
-      const result = await target.call("list_file_names", { prefix: name, maxFileCount: 1 });
-      if (result.files.some((f) => f.fileName === name))
+      if (await target.stat(path))
         error("Un fichier existe déjà à cet emplacement.", 409);
       const fileResponse = await read();
       check();
@@ -372,28 +437,22 @@ export async function copyObject(env, from, to, path, check) {
   check();
   const destination = await connectB2(env, to);
   check();
-  async function stat(connection) {
-    const name = connection.prefix + path;
-    const { files } = await connection.call("list_file_names", { prefix: name, maxFileCount: 1 });
-    check();
-    return files.find(file => file.fileName === name);
-  }
-  const file = await stat(source);
+  const file = await source.stat(path);
+  check();
   if (!file) error("Objet absent du dossier source.", 404);
   const size = file.contentLength;
   if (!Number.isSafeInteger(size) || size < 0 || size > 90 * 1024 * 1024)
     error("Limite de 90 Mio par fichier.", 413);
-  const existing = await stat(destination);
+  const existing = await destination.stat(path);
+  check();
   if (existing) {
     // Une reprise après une coupure ne doit pas remplacer un fichier différent.
     if (/^[a-f0-9]{40}$/.test(file.contentSha1) && existing.contentSha1 === file.contentSha1 &&
         existing.contentLength === size) return;
     error("Un fichier existe déjà à cet emplacement.", 409);
   }
-  const name = encode(source.prefix + path);
-  const response = source.readS3
-    ? await source.readS3("/" + name)
-    : await send(source.downloadUrl + "/file/" + from.bucket + "/" + name, { headers: source.headers });
+  // Lire précisément la version dont on vient de contrôler les métadonnées.
+  const response = await source.readVersion(file.fileId);
   check();
   await uploadFile(destination.call, check, destination.prefix, path, response.body, size, null);
 }

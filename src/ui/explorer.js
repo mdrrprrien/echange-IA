@@ -50,6 +50,7 @@ export function initExplorer({
   const sort = $("fileSort"),
     selected = new Set(),
     controls = new Map();
+  let recentInventory = null;
   let entries = [],
     allKeys = [];
 
@@ -201,7 +202,9 @@ export function initExplorer({
     };
     try {
       const result = bucket
-        ? await bucketInventory(request, active, progress)
+        ? recentInventory && Date.now() < recentInventory.until
+          ? recentInventory.files
+          : await bucketInventory(request, active, progress)
         : await inventory(
             request,
             "file-list",
@@ -213,6 +216,8 @@ export function initExplorer({
             progress,
           );
       if (!active()) return;
+      if (bucket && project.storage === "b2" && recentInventory?.files !== result)
+        recentInventory = { files: result, until: Date.now() + 30000 };
       entries = bucket ? result : result.map((f) => ({ ...f, key: f.path ?? f.id }));
       loaded = true;
       if (bucket) {
@@ -277,6 +282,7 @@ export function initExplorer({
     const entering = open && panel.hidden;
     panel.hidden = !open;
     if (changed) {
+      recentInventory = null;
       directory = "";
       selected.clear();
       $("fileWho").value = "";
@@ -299,7 +305,10 @@ export function initExplorer({
     }
     $("documents").showModal();
   };
-  $("reloadFiles").onclick = () => load();
+  $("reloadFiles").onclick = () => {
+    recentInventory = null;
+    load();
+  };
   search.oninput = () => {
     if (bucket) {
       if (loaded) render();
@@ -329,10 +338,12 @@ export function initExplorer({
   return {
     update,
     changed() {
+      recentInventory = null;
       if (!panel.hidden && !bucket && !search.value && !$("fileWho").value && entries.length <= 100)
         load();
     },
     uploaded(folder, success) {
+      recentInventory = null;
       if (success) $("documents").close();
       if (bucket && !panel.hidden) {
         directory = folder;
@@ -341,6 +352,7 @@ export function initExplorer({
       }
     },
     reset() {
+      recentInventory = null;
       cancel();
       panel.hidden = true;
       project = null;

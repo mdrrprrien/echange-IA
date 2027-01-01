@@ -54,7 +54,7 @@ export function progress(state) {
     + finalSteps + cleaned;
   const percent = phase === "done" ? 100 : !state.groups ? null : Math.min(99, Math.floor(100 * completed / work));
   return { phase, done, total, ...counts, cleaned, percent, etaSeconds: estimateMove(state),
-    paused: !!state.paused, moveId: state.moveId ?? null };
+    background: !!state.background, paused: !!state.paused, moveId: state.moveId ?? null };
 }
 
 export function estimateMove(state) {
@@ -134,12 +134,7 @@ export async function transferBatch({ projects, id, state, b2, git, check, check
   async function upload(f) {
     const read = async () => {
       check();
-      const response = await b2.readVersion(f.fileId);
-      if (response.headers.get("x-bz-file-id") !== f.fileId) {
-        await response.body?.cancel();
-        stop("Version B2 inattendue. Déplacement interrompu.");
-      }
-      return response;
+      return b2.readVersion(f.fileId);
     };
     const source = await read();
     return git.upload(source.body, f.size, /^[a-f0-9]{40}$/.test(f.hash) ? f.hash : null, read,

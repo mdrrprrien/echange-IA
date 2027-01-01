@@ -9,7 +9,8 @@ export function moveStatus(sql, id, internal = false) {
   const [row] = sql.exec("SELECT state FROM git_moves WHERE project=?", id);
   if (!row) return null;
   const state = JSON.parse(row.state);
-  return internal ? state : { ...progress(state), repo: state.repo };
+  return internal ? state : { ...progress(state), repo: state.repo,
+    issue: state.issue, retryAt: state.retries ? state.nextAt : undefined };
 }
 // La pause doit pouvoir passer pendant un appel réseau qui détient le verrou de déplacement.
 export function pauseMove(projects, id, data) {
@@ -21,6 +22,13 @@ export function pauseMove(projects, id, data) {
     stop("L’étape en cours se termine. Attendez la confirmation de la pause.");
   state.paused = data.action === "pause";
   delete state.lastStep;
+  delete state.nextAt;
+  delete state.retries;
+  delete state.issue;
+  if (!state.paused && (state.background || data.background === true)) {
+    state.background = true;
+    state.nextAt = Date.now() + 100;
+  }
   sql.exec("UPDATE git_moves SET state=? WHERE project=?", JSON.stringify(state), id);
   return Response.json({ ...progress(state), repo: state.repo, busy: moving.has(id) });
 }
@@ -56,6 +64,7 @@ export async function moveProject(projects, id, data, check, delegation = null) 
   const checkpoint = () => {
     check();
     state.paused = paused();
+    if (state.paused) delete state.nextAt;
     sql.exec(
       "INSERT OR REPLACE INTO git_moves(project,bucket,state) VALUES(?,?,?)",
       id, state.source, JSON.stringify(state),
@@ -64,6 +73,9 @@ export async function moveProject(projects, id, data, check, delegation = null) 
   const save = () => {
     observe(state, phase, Date.now() - started);
     state.lastStep = Date.now();
+    delete state.retries;
+    delete state.issue;
+    if (state.background) state.nextAt = state.lastStep + 100;
     checkpoint();
     return Response.json(progress(state), { status: 202 });
   };
@@ -105,6 +117,9 @@ export async function moveProject(projects, id, data, check, delegation = null) 
     state = {
       moveId: crypto.randomUUID(),
       phase: "list",
+      background: data.background === true,
+      executor: delegation?.executor,
+      revision: delegation?.revision,
       source: p.bucket,
       alias: p.alias,
       repo: destination,
@@ -119,7 +134,7 @@ export async function moveProject(projects, id, data, check, delegation = null) 
   initializeTransfer(sql, id, state);
   const source = await projects.connection({ ...p, bucket: state.source, alias: state.alias });
   const target = { folder: p.folder, bucket: "github:" + state.repo, sql };
-  const [b2, git] = await Promise.all([connectB2(env, source), connectGit(env, target, check)]);
+  const [b2, git] = await Promise.all([connectB2(env, source, data.action === "start"), connectGit(env, target, check)]);
   observe(state, "setup", Date.now() - started);
   if (!b2.access.capabilities.includes("deleteFiles"))
     stop("La clé B2 doit disposer du droit deleteFiles pour ce déplacement.");
@@ -145,7 +160,7 @@ export async function moveProject(projects, id, data, check, delegation = null) 
   const changed = () => stop("Le contenu B2 a changé. Aucun fichier non vérifié ne sera supprimé.");
   if (state.phase === "list" || state.phase === "compare") {
     const listing = state.phase === "list";
-    const page = await b2.call("list_file_versions", { prefix, maxFileCount: 500, ...state.cursor });
+    const page = await b2.call("list_file_versions", { prefix, maxFileCount: 1000, ...state.cursor });
     check();
     if (!Array.isArray(page.files) || page.nextFileName === undefined)
       stop("Inventaire des versions B2 incomplet.");
@@ -276,21 +291,11 @@ export async function moveProject(projects, id, data, check, delegation = null) 
         .exec("SELECT * FROM git_versions WHERE project=? AND seq=?", id, state.total - 1 - state.done)
         .one();
       const fileName = prefix + f.path;
-      const page = await b2.call("list_file_versions", {
-        prefix: fileName,
-        startFileName: fileName,
-        startFileId: f.fileId,
-        maxFileCount: 1,
-      });
-      if (!Array.isArray(page.files) || page.nextFileName === undefined)
-        stop("Vérification B2 impossible.");
+      // La comparaison exhaustive a déjà validé ce couple nom + identifiant.
+      // B2 ne peut retirer que cette version, même si une autre est arrivée depuis.
       check();
-      if (page.files[0]?.fileId === f.fileId) {
-        if (page.files[0].fileName !== fileName) changed();
-        const beforeDelete = moveStatus(sql, id, true);
-        if (beforeDelete.paused) return Response.json(progress(beforeDelete), { status: 202 });
-        await b2.deleteVersion(fileName, f.fileId);
-      }
+      if (paused()) return Response.json(progress(moveStatus(sql, id, true)), { status: 202 });
+      await b2.deleteVersion(fileName, f.fileId);
       state.done++;
       observe(state, "delete", Date.now() - before);
       checkpoint();
@@ -305,6 +310,9 @@ export async function moveProject(projects, id, data, check, delegation = null) 
     sql.exec("DELETE FROM b2_connections WHERE project=?", id);
     clear(sql, id);
     projects.notice(id, "folder", "Déplacement vers GitHub vérifié. Le dossier B2 est vide.");
-    return Response.json(progress({ ...state, phase: "done", paused: false }));
+    const result = progress({ ...state, phase: "done", paused: false, background: false });
+    sql.exec("INSERT OR REPLACE INTO git_move_results(project,summary) VALUES(?,?)",
+      id, JSON.stringify({ ...result, finished: Date.now() }));
+    return Response.json(result);
   });
 }
