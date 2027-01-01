@@ -57,7 +57,7 @@ const bindings = {
   B2_KEY_GIT: "fake",
 };
 
-function services() {
+function services(name = repo) {
   const refs = new Map(),
     trees = new Map(),
     commits = new Map(),
@@ -143,10 +143,10 @@ function services() {
       deletes.push(fileId);
       return reply({ fileId, fileName });
     }
-    if (url.hostname === "github.com" && path === "/" + repo + ".git/info/lfs/objects/batch") {
+    if (url.hostname === "github.com" && path === "/" + name + ".git/info/lfs/objects/batch") {
       if (
         request.headers.get("Authorization") !==
-        "Basic " + Buffer.from("x-access-token:github-fake").toString("base64")
+        "Basic " + Buffer.from("x-access-token:" + (flags.token || "github-fake")).toString("base64")
       )
         return reply({}, 401);
       const {
@@ -172,12 +172,15 @@ function services() {
       }
       return new Response(flags.corruptLfs ? "corrompu" : lfs.get(path));
     }
-    if (url.hostname === "api.github.com" && path.startsWith("/repos/" + repo)) {
-      if (request.headers.get("Authorization") !== "Bearer github-fake") return reply({}, 401);
-      const route = path.slice(("/repos/" + repo).length),
+    if (url.hostname === "api.github.com" && path.startsWith("/repos/" + name)) {
+      if (request.headers.get("Authorization") !== "Bearer " + (flags.token || "github-fake"))
+        return reply({}, 401);
+      const route = path.slice(("/repos/" + name).length),
         key = route.split("/").at(-1);
       const data = method === "GET" ? null : await request.json();
-      if (!route) return reply({ private: !flags.public, default_branch: "main", full_name: repo });
+      if (!route) return reply({ private: !flags.public, default_branch: "main", full_name: name });
+      if (route === "/git/ref/heads/main")
+        return reply({ ref: "refs/heads/main", object: { type: "commit", sha: hash("main") } });
       if (route.startsWith("/git/ref/heads/"))
         return refs.has(key)
           ? reply({ ref: "refs/heads/" + key, object: { type: "commit", sha: refs.get(key) } })
@@ -356,7 +359,9 @@ test("Déplacement GitHub avec LFS, versions et reprises sans suppression antici
   for (let i = 0; i < 5; i++) await status(move(), 202);
   await status(move(), 200);
   const log = await (await status(call("/api/events?after=0", { token }), 200)).json();
-  assert.ok(log.items.some(item => item.notice === "folder" && item.text.includes("dossier B2 est vide")));
+  assert.ok(
+    log.items.some((item) => item.notice === "folder" && item.text.includes("dossier B2 est vide")),
+  );
   assert.deepEqual(deletes, ["5", "4", "3", "2", "1"]);
   assert.deepEqual(
     versions.map((f) => f.fileName),
@@ -459,4 +464,144 @@ test("Copie B2 vers GitHub sans publication partielle, annulation et conservatio
     versions.map((v) => v.fileName),
     ["extrait/z"],
   );
+});
+
+test("Réglages GitHub administrateur, rotation, persistance et conservation des destinations", async () => {
+  const secondRepo = "test/archives";
+  const first = services(),
+    second = services(secondRepo);
+  const local = {
+    ADMIN_USERNAME: username,
+    ADMIN_PASSWORD: password,
+    B2_ID_GIT: "fake",
+    B2_KEY_GIT: "fake",
+  };
+  const mock = (request) =>
+    new URL(request.url).pathname.startsWith("/repos/" + secondRepo)
+      ? second.mock(request)
+      : first.mock(request);
+  await mf.setOptions(options(local, mock));
+  const cookie = await login();
+  const configure = (data, headers) =>
+    call("/admin/github", { cookie, method: data ? "POST" : "GET", data, headers });
+  const get = async () => (await status(configure(), 200)).json();
+  const initial = await get();
+  assert.deepEqual(initial, { repo: null, repositories: [], revision: 0 });
+  const secret = "private-web-value",
+    rotated = "private-new-value";
+  first.flags.token = secret;
+  const data = { repo, token: secret, revision: 0, action: "save" };
+  await status(call("/admin/github"), 401);
+  await status(call("/admin/github", { method: "POST", data }), 401);
+  await status(configure(data, { Origin: "https://elsewhere.test" }), 403);
+  await status(configure({ ...data, repo: "test/../autre" }), 400);
+  await status(configure({ ...data, token: "" }), 409);
+  await status(configure({ ...data, action: "test" }), 200);
+  assert.deepEqual(await get(), initial);
+  first.flags.public = true;
+  await status(configure(data), 409);
+  first.flags.public = false;
+  await status(configure({ ...data, token: "wrong" }), 409);
+  assert.deepEqual(await get(), initial);
+  const saved = await (await status(configure(data), 200)).json();
+  assert.deepEqual(saved, { repo, repositories: [repo], revision: 1 });
+  assert.equal(first.refs.size, 0);
+  await status(configure(data), 409);
+  const create = (folder, githubRepo) =>
+    call("/admin/projects", {
+      method: "POST",
+      cookie,
+      data: {
+        storage: "github",
+        githubRepo,
+        folder,
+        title: "Test",
+        objective: "Essai",
+        mode: "step",
+      },
+    });
+  const { id } = await (await status(create("depuis-web", repo), 201)).json();
+  const adminFile = () => call("/admin/storage?project=" + id, { cookie });
+  const agent = (
+    await (await status(call("/admin/tokens/A?project=" + id, { method: "POST", cookie }), 201)).json()
+  ).token;
+  await status(call("/admin/github", { token: agent }), 401);
+  await status(call("/admin/github", { token: agent, method: "POST", data }), 401);
+  const agentData = await (
+    await status(call("/api/start?role=A&project=" + id, { token: agent, method: "POST" }), 200)
+  ).text();
+  assert.doesNotMatch(agentData, /private-web-value|test\/projects|githubDefault/);
+  first.flags.token = rotated;
+  await status(adminFile(), 409);
+  await status(configure({ ...data, token: rotated, revision: 1 }), 200);
+  await status(configure({ ...data, token: "", revision: 2 }), 200);
+  await status(adminFile(), 200);
+  await status(configure({ ...data, repo: secondRepo, token: "", revision: 3 }), 409);
+  const source = await (
+    await status(
+      call("/admin/projects", {
+        cookie,
+        method: "POST",
+        data: {
+          folder: "pendant",
+          title: "Déplacement",
+          mode: "auto",
+          objective: "Essai",
+          bucket: "bucket-demo",
+          alias: "GIT",
+        },
+      }),
+      201,
+    )
+  ).json();
+  const move = (action) =>
+    call("/admin/storage/move?project=" + source.id, {
+      cookie,
+      method: "POST",
+      data: { action, folder: "pendant", repo },
+    });
+  await status(move("start"), 202);
+  second.flags.token = "alternate-token";
+  await status(configure({ ...data, repo: secondRepo, token: second.flags.token, revision: 3 }), 200);
+  assert.deepEqual(await get(), { repo: secondRepo, repositories: [secondRepo, repo], revision: 4 });
+  const active = await (
+    await status(call("/admin/events?project=" + source.id, { cookie }), 200)
+  ).json();
+  assert.equal(active.project.githubRepo, repo);
+  assert.equal(active.project.githubDefault, secondRepo);
+  let progress;
+  for (let i = 0; i < 12; i++) {
+    const step = await move("next");
+    progress = await step.json();
+    if (step.status === 200) break;
+    assert.equal(step.status, 202);
+  }
+  assert.equal(progress.phase, "done");
+  assert.ok(first.refs.has("projet-pendant"));
+  assert.ok(!second.refs.has("projet-pendant"));
+  await status(create("stale", repo), 409);
+  await status(create("destination", secondRepo), 201);
+  assert.ok(second.refs.has("projet-destination"));
+  assert.ok(!first.refs.has("projet-destination"));
+  const events = await (await status(call("/admin/events?project=" + id, { cookie }), 200)).json();
+  assert.equal(events.project.githubRepo, repo);
+  assert.equal(events.project.githubDefault, secondRepo);
+  assert.doesNotMatch(JSON.stringify(events), /private-new-value|private-web-value|alternate-token/);
+  await status(adminFile(), 200);
+  await status(
+    call("/api/storage?path=media.mp4", {
+      token: agent,
+      method: "POST",
+      body: Buffer.alloc(10 * 1024 * 1024, 12),
+    }),
+    201,
+  );
+  assert.equal(first.lfs.size, 1);
+  assert.equal(second.lfs.size, 0);
+  // Une mauvaise clé doit rendre le jeton illisible, même après redémarrage du Worker.
+  await mf.setOptions(options({ ...local, TOKEN_ENCRYPTION_KEY: "f".repeat(64) }, mock));
+  await status(adminFile(), 503);
+  await mf.setOptions(options(local, mock));
+  await status(adminFile(), 200);
+  assert.deepEqual([...first.unexpected, ...second.unexpected], []);
 });

@@ -1,4 +1,5 @@
-import { connectGit, github, gitPath, repository, stop } from "./github.js";
+import { repository, stop } from "./github-access.js";
+import { connectGit, github, gitPath } from "./github.js";
 import { connectB2, relativePath } from "./storage.js";
 
 function progress({ phase, done, total }) {
@@ -8,7 +9,7 @@ export function moveStatus(sql, id, internal = false) {
   const [row] = sql.exec("SELECT state FROM git_moves WHERE project=?", id);
   if (!row) return null;
   const state = JSON.parse(row.state);
-  return internal ? state : progress(state);
+  return internal ? state : { ...progress(state), repo: state.repo };
 }
 function clear(sql, id) {
   sql.exec("DELETE FROM git_versions WHERE project=?", id);
@@ -59,7 +60,7 @@ export async function moveProject(projects, id, data, check) {
       !p.bucket ||
       github(p.bucket) ||
       data.folder !== p.folder ||
-      data.repo !== repository(env)
+      data.repo !== repository(env, sql)
     )
       stop("Confirmez le dossier B2 et le dépôt de destination.");
     if (p.state === "running") stop("Mettez le projet en pause avant le déplacement.");
@@ -73,7 +74,7 @@ export async function moveProject(projects, id, data, check) {
       phase: "list",
       source: p.bucket,
       alias: p.alias,
-      repo: repository(env),
+      repo: repository(env, sql),
       done: 0,
       total: 0,
     };

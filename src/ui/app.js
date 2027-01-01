@@ -100,6 +100,7 @@ for (const button of document.querySelectorAll("[data-close]"))
 function updateProjects(result) {
   const list = result.projects;
   project = result.project;
+  showGitDefault();
   composer.update(project, tab);
   explorer.update(project, tab);
   const key = JSON.stringify(list);
@@ -183,6 +184,108 @@ const form = $("brief"),
 let b2Revision = 0;
 const reuseBucket = $("reuseBucket");
 const storageChoice = $("storageChoice");
+const gitDialog = $("githubDialog");
+const gitRepo = $("githubRepository");
+const gitToken = $("githubToken");
+let gitSettings = null,
+  gitView = 0,
+  formRepo = null;
+
+function showGitDefault() {
+  $("githubSummary").textContent = project.githubDefault
+    ? "Dépôt par défaut · " + project.githubDefault
+    : "Aucun dépôt configuré";
+}
+function feedbackGit(text, error = false) {
+  $("githubFeedback").classList.toggle("danger", error);
+  $("githubFeedback").textContent = text;
+}
+function busyGit(busy) {
+  gitRepo.disabled = gitToken.disabled = $("githubCheck").disabled = $("githubSave").disabled = busy;
+}
+function tokenHint() {
+  const name = gitRepo.value.trim().toLowerCase();
+  const saved = gitSettings?.repositories.some((repo) => repo.toLowerCase() === name);
+  gitToken.required = !saved;
+  gitToken.placeholder = saved ? "Jeton déjà configuré" : "Coller le jeton privé";
+  $("githubTokenHint").textContent = saved
+    ? "Laissez ce champ vide pour conserver le jeton de ce dépôt ou collez son remplaçant."
+    : "Utilisez un jeton limité à ce dépôt avec Contents en lecture et écriture.";
+  feedbackGit("");
+}
+gitRepo.oninput = tokenHint;
+gitToken.oninput = () => feedbackGit("");
+function resetGit() {
+  ++gitView;
+  gitSettings = null;
+  gitRepo.value = gitToken.value = "";
+  $("githubRepos").replaceChildren();
+  feedbackGit("");
+}
+gitDialog.onclose = resetGit;
+for (const button of document.querySelectorAll("[data-github]")) {
+  button.onclick = async () => {
+    resetGit();
+    const view = gitView;
+    busyGit(true);
+    feedbackGit("Chargement…");
+    gitDialog.showModal();
+    try {
+      const result = await request("github");
+      if (view !== gitView || !gitDialog.open) return;
+      gitSettings = result;
+      $("githubRepos").replaceChildren(...result.repositories.map((repo) => new Option(repo, repo)));
+      gitRepo.value = result.repo || "";
+      tokenHint();
+      busyGit(false);
+      gitRepo.focus();
+    } catch (error) {
+      if (view === gitView) feedbackGit(error.message, true);
+    }
+  };
+}
+async function configureGit(action) {
+  if (!gitSettings || $("githubSave").disabled || !$("githubForm").reportValidity()) return;
+  const view = gitView;
+  busyGit(true);
+  feedbackGit("Vérification du dépôt privé…");
+  try {
+    const result = await request("github", "POST", {
+      action,
+      repo: gitRepo.value.trim(),
+      token: gitToken.value.trim(),
+      revision: gitSettings.revision,
+    });
+    if (view !== gitView || !gitDialog.open) return;
+    if (action === "test") {
+      feedbackGit("Dépôt privé et branche principale accessibles. Aucun fichier créé.");
+      return;
+    }
+    gitToken.value = "";
+    gitDialog.close();
+    project.githubDefault = result.repo;
+    if (project.storage !== "github" && !project.move) project.githubRepo = result.repo;
+    showGitDefault();
+    if ($("editor").open) {
+      b2Hint();
+      $("briefError").textContent = "";
+      $("gitTestStatus").textContent = "Configuration GitHub enregistrée.";
+    } else if ($("projectSheet").open) {
+      $("projectError").textContent = "";
+      showInfo();
+    } else notify({ message: "Configuration GitHub enregistrée." });
+    await sync();
+  } catch (error) {
+    if (view === gitView) feedbackGit(error.message, true);
+  } finally {
+    if (view === gitView) busyGit(false);
+  }
+}
+$("githubCheck").onclick = () => configureGit("test");
+$("githubForm").onsubmit = (event) => {
+  event.preventDefault();
+  configureGit("save");
+};
 const useGit = () => storageChoice.value === "github";
 storageChoice.onchange = updateStorageChoice;
 $("gitTest").onclick = async () => {
@@ -193,6 +296,7 @@ $("gitTest").onclick = async () => {
   try {
     await request("storage/test", "POST", {
       storage: "github",
+      githubRepo: formRepo,
       existing: form.dataset.edit === "true",
       folder: fields.folder.value,
     });
@@ -231,9 +335,12 @@ function b2Hint() {
   ++b2Revision;
   const folder = fields.folder.value.trim();
   $("gitTestStatus").textContent = "";
-  $("gitLocation").textContent = project?.githubRepo
-    ? project.githubRepo + " · projet-" + (folder || "…")
-    : "Configurez GITHUB_REPOSITORY et GITHUB_TOKEN dans le Worker.";
+  formRepo = form.dataset.edit === "true" && project?.storage === "github"
+    ? project.githubRepo : project?.githubDefault ?? null;
+  $("gitLocation").textContent = formRepo
+    ? formRepo + " · projet-" + (folder || "…")
+    : "Configurez un dépôt privé avant de créer le projet.";
+  $("gitTest").hidden = !formRepo;
   $("prefix").textContent = (folder || "dossier") + "/";
   if (reuseBucket.checked) {
     $("reuseDestination").textContent = folder
@@ -315,7 +422,7 @@ form.onsubmit = async (e) => {
   e.preventDefault();
   const existing = form.dataset.edit === "true";
   const data = Object.fromEntries(new FormData(form));
-  if (useGit()) data.storage = "github";
+  if (useGit()) Object.assign(data, { storage: "github", githubRepo: formRepo });
   if (reuseBucket.checked) data.reuseBucket = true;
   if ([data.bucket, data.endpoint, data.keyId, data.applicationKey].some(Boolean)) $("b2").open = true;
   $("saveProject").disabled = true;
@@ -518,7 +625,7 @@ function showMove(p) {
     ? p.githubRepo + " · projet-" + p.folder
     : "Dépôt GitHub à configurer";
   $("moveHelp").textContent = !p.githubRepo
-    ? "Ajoutez les secrets GITHUB_REPOSITORY et GITHUB_TOKEN au Worker."
+    ? "Cliquez sur Configurer GitHub pour choisir le dépôt de destination."
     : p.state === "running"
       ? "Mettez le projet en pause pour le déplacer."
       : "Arrêtez les envois directs vers B2 et gardez cette page ouverte. En cas de coupure, reprenez ici.";
@@ -824,6 +931,9 @@ function disconnected() {
   $("reuseSource").textContent = $("reuseDestination").textContent = "";
   $("briefError").textContent = "";
   project = null;
+  resetGit();
+  formRepo = null;
+  $("githubSummary").textContent = $("gitLocation").textContent = $("moveLocation").textContent = "";
   projectKey = "";
   $("notebook").removeAttribute("data-key");
   $("jobList").removeAttribute("data-key");
@@ -904,7 +1014,7 @@ async function request(path, method = "GET", data, headers = {}) {
       ? 900000
       : data instanceof Blob || path === "projects/import"
         ? 180000
-        : data instanceof FormData || ["storage/test", "project", "projects", "messages"].includes(path)
+        : data instanceof FormData || ["github", "storage/test", "project", "projects", "messages"].includes(path)
           ? 45000
           : 15000;
   const res = await fetch(scoped(path), {

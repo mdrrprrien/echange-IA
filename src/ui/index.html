@@ -346,6 +346,13 @@
               seules. Utilisez l’icône en forme d’œil pour lire le prompt et consulter le guide des outils.
             </p>
             <div id="prompts"></div>
+            <div class="gitPanel gitAccount">
+              <div>
+                <strong>Stockage GitHub</strong>
+                <small id="githubSummary"></small>
+              </div>
+              <button class="secondary" data-github>Configurer GitHub</button>
+            </div>
             <h2>Connexion directe</h2>
             <p>
               Chaque agent utilise <code>POST /api/start</code> puis <code>GET /api/guide</code>
@@ -485,6 +492,33 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
     <dialog id="generationDialog" aria-label="Générations">
       <button data-close="generationDialog" aria-label="Fermer"><svg><use href="#cancel" /></svg></button>
     </dialog>
+    <dialog id="githubDialog" class="sheet" aria-labelledby="githubTitle">
+      <form id="githubForm" autocomplete="off">
+        <div class="promptHeading">
+          <h2 id="githubTitle">Configurer GitHub</h2>
+          <button type="button" data-close="githubDialog" aria-label="Fermer">
+            <svg><use href="#cancel" /></svg>
+          </button>
+        </div>
+        <p>Ce dépôt servira aux nouveaux projets GitHub et aux prochains déplacements.
+          Les projets existants et les transferts en cours garderont leur dépôt.</p>
+        <label for="githubRepository">Dépôt privé <code>GITHUB_REPOSITORY</code></label>
+        <input id="githubRepository" list="githubRepos" required maxlength="160" placeholder="propriétaire/dépôt"
+          autocapitalize="none" spellcheck="false" autocomplete="off" />
+        <datalist id="githubRepos"></datalist>
+        <small>Indiquez le nom sans URL. Le dépôt doit déjà contenir un premier commit.</small>
+        <label for="githubToken">Jeton GitHub <code>GITHUB_TOKEN</code></label>
+        <input id="githubToken" type="password" maxlength="1024" autocomplete="off"
+          autocapitalize="none" spellcheck="false" aria-describedby="githubTokenHint"/>
+        <small id="githubTokenHint"></small>
+        <p class="gitPrivacy">Le Worker chiffre le jeton avant de l’enregistrer. Les agents n’y ont pas accès.</p>
+        <div id="githubFeedback" role="status" aria-live="polite"></div>
+        <div class="sheetButtons">
+          <button type="button" id="githubCheck" class="secondary">Tester la connexion</button>
+          <button id="githubSave" class="primary">Enregistrer</button>
+        </div>
+      </form>
+    </dialog>
     <dialog id="editor" class="sheet" aria-labelledby="editorTitle">
       <form id="brief">
         <div class="promptHeading">
@@ -523,7 +557,10 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
         <div id="gitTarget" class="gitPanel" hidden>
           <strong id="gitLocation"></strong>
           <small>Une branche par projet. Git LFS prend le relais dès 10 Mio. Les agents accèdent uniquement aux fichiers par le Worker.</small>
-          <button type="button" class="secondary" id="gitTest">Vérifier le dépôt</button>
+          <div class="moveActions">
+            <button type="button" class="secondary" data-github>Configurer GitHub</button>
+            <button type="button" class="secondary" id="gitTest">Vérifier le dépôt</button>
+          </div>
           <small id="gitTestStatus" role="status"></small>
         </div>
         <label id="reuseOption" hidden>
@@ -776,6 +813,7 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
       <h3>Dossier du projet</h3>
       <p id="rootPath"></p>
       <button id="browse" class="secondary">Consulter ou ajouter des documents</button>
+      <button type="button" class="secondary" id="githubProject" data-github>Configurer GitHub</button>
       <section id="movePanel" class="gitPanel" hidden>
         <strong>Déplacer vers GitHub</strong>
         <small id="moveLocation"></small>

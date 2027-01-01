@@ -1,5 +1,6 @@
 import { previewLocal, validate as validMedia } from "./media.js";
 import { mediaFamily, previewType } from "./ui/formats.js";
+import { configureGithub, githubSettings } from "./github-access.js";
 import { Jobs } from "./jobs.js";
 import { agentGuide } from "./guide.js";
 import { DurableObject } from "cloudflare:workers";
@@ -297,6 +298,13 @@ export class Salon extends DurableObject {
     }
     if (path === "/admin/notes" && method === "GET")
       return this.projects.note(id, url.searchParams.get("name"));
+    if (path === "/admin/github") {
+      if (method === "GET") return json(githubSettings(this.env, this.sql));
+      if (method !== "POST") fail(405, "Méthode refusée");
+      const data = await parse(request);
+      requireSession();
+      return json(await configureGithub(this.env, this.sql, data, requireSession));
+    }
     if (path === "/admin/storage/move" && method === "POST") {
       const data = await parse(request);
       requireSession();

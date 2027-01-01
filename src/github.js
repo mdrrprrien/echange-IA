@@ -1,21 +1,9 @@
 import { largeFiles, threshold, attributes, restoreAttributes, comparePaths } from "./lfs.js";
 import { previewRemote } from "./media.js";
+import { githubAccess, stop } from "./github-access.js";
 
-export function stop(message, status = 409) {
-  throw Response.json({ error: message }, { status });
-}
 export const github = (bucket) => bucket?.startsWith("github:");
 export const branchName = (folder) => "projet-" + folder;
-export function repository(env) {
-  const name = env.GITHUB_REPOSITORY?.trim();
-  if (
-    !env.GITHUB_TOKEN?.trim() ||
-    !/^[a-zA-Z0-9-]+\/[a-zA-Z0-9_.-]+$/.test(name || "") ||
-    /\/\.{1,2}$/.test(name)
-  )
-    stop("Configurez GITHUB_REPOSITORY (propriétaire/dépôt) et GITHUB_TOKEN dans le Worker.");
-  return name;
-}
 export function gitPath(path) {
   if (
     /^\.github\/workflows(?:\/|$)/i.test(path) ||
@@ -105,57 +93,12 @@ function sliceBody(response, size, range) {
 }
 
 export async function connectGit(env, project, check) {
-  const repo = repository(env);
-  if (project.bucket !== "github:" + repo) stop("Le dépôt configuré ne correspond plus au projet.");
+  if (!github(project.bucket)) stop("Ce projet n’utilise pas GitHub.");
+  const repo = project.bucket.slice(7);
+  const { api, meta, token } = await githubAccess(env, project.sql, repo, check);
   const branch = branchName(project.folder);
+  if (meta.default_branch === branch) stop("La branche du projet doit être distincte de la branche par défaut.");
   const ref = "/heads/" + branch;
-  async function api(route, method = "GET", data, options = {}) {
-    check();
-    const headers = {
-      Authorization: "Bearer " + env.GITHUB_TOKEN.trim(),
-      "User-Agent": "Echange-IA/1.0",
-      Accept: options.raw ? "application/vnd.github.raw+json" : "application/vnd.github+json",
-      "Cache-Control": "no-cache",
-    };
-    if (options.range) headers.Range = options.range;
-    if (data) headers["Content-Type"] = "application/json";
-    let response;
-    try {
-      response = await fetch("https://api.github.com/repos/" + repo + route, {
-        method,
-        headers,
-        body: data == null ? undefined : data instanceof ReadableStream ? data : JSON.stringify(data),
-        redirect: "manual",
-        signal: AbortSignal.timeout(120000),
-      });
-    } catch {
-      stop("GitHub inaccessible. Réessayez.", 502);
-    }
-    check();
-    if (!response.ok) {
-      await response.body?.cancel();
-      if (options.optional && response.status === 404) return null;
-      if (options.allowEmpty && response.status === 422) return null;
-      stop(
-        "GitHub a refusé la requête (" +
-          response.status +
-          "). Vérifiez le dépôt, les droits Contents, la branche et les quotas.",
-        response.status === 404 ? 404 : 409,
-      );
-    }
-    return options.raw ? response : response.json();
-  }
-  const meta = await api("");
-  if (
-    meta.private !== true ||
-    meta.full_name?.toLowerCase() !== repo.toLowerCase() ||
-    meta.archived ||
-    !meta.default_branch ||
-    meta.default_branch === branch
-  )
-    stop(
-      "Utilisez un dépôt privé initialisé et une branche de projet distincte de la branche par défaut.",
-    );
   const head = async (optional = false) => {
     const row = await api("/git/ref" + ref, "GET", null, { optional });
     if (!row) return null;
@@ -163,7 +106,7 @@ export async function connectGit(env, project, check) {
     return sha(row.object.sha);
   };
   const raw = (id, range) => api("/git/blobs/" + sha(id), "GET", null, { raw: true, range });
-  const lfs = largeFiles(env, repo, project.sql, check);
+  const lfs = largeFiles(token, repo, project.sql, check);
   async function upload(body, size, expected, replay) {
     if (!Number.isSafeInteger(size) || size < 0 || size > (replay ? 2000000000 : 90 * 1024 * 1024))
       stop("Taille de fichier non prise en charge.", 413);

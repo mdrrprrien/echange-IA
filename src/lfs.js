@@ -40,7 +40,7 @@ async function action(method, a, body, range) {
   return r;
 }
 
-export function largeFiles(env, repo, sql, check) {
+export function largeFiles(token, repo, sql, check) {
   async function batch(operation, { oid, size }) {
     check();
     const res = await fetch("https://github.com/" + repo + ".git/info/lfs/objects/batch", {
@@ -51,7 +51,7 @@ export function largeFiles(env, repo, sql, check) {
         Accept: format,
         "Content-Type": format,
         "User-Agent": "Echange-IA/1.0",
-        Authorization: "Basic " + btoa("x-access-token:" + env.GITHUB_TOKEN.trim()),
+        Authorization: "Basic " + btoa("x-access-token:" + token),
       },
       body: JSON.stringify({ operation, transfers: ["basic"], objects: [{ oid, size }] }),
     });

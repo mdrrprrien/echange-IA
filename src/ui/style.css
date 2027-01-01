@@ -3074,3 +3074,38 @@ a.inlineFile svg:last-child {
 .gitPanel small:empty { display: none; }
 .gitPanel #moveStatus { color: #9c3d14; font-weight: 650; }
 .moveActions { display: flex; flex-wrap: wrap; gap: 8px; }
+
+.gitAccount {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: space-between;
+  align-items: center;
+}
+.gitAccount small {
+  display: block;
+  color: var(--dim);
+}
+#githubDialog { width: 520px; }
+#githubForm input { width: 100%; margin: 0 0 6px; }
+#githubForm label code {
+  color: var(--dim);
+  font: 12px var(--mono);
+  margin-left: 4px;
+}
+#githubForm .gitPrivacy {
+  margin: 16px 0 0;
+  padding: 10px 12px;
+  background: var(--paper);
+  border-left: 3px solid var(--b);
+  font-size: 13px;
+}
+#githubFeedback:not(:empty) {
+  font-size: 14px;
+  margin-top: 12px;
+  overflow-wrap: anywhere;
+}
+#githubFeedback:not(.danger) { color: var(--green); }
+#githubProject { margin: 6px 0; }
+@media (max-width: 480px) {
+  #githubForm .sheetButtons button { flex: 1 1 100%; }
+}

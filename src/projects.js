@@ -1,4 +1,5 @@
-import { branchName, connectGit, github, repository } from "./github.js";
+import { defaultRepository, repository } from "./github-access.js";
+import { branchName, connectGit, github } from "./github.js";
 import { moveStatus, moveProject } from "./move.js";
 import { copyHistory, planHistory } from "./history.js";
 import { pollSeconds } from "./watch.js";
@@ -128,6 +129,9 @@ export function migrate(storage) {
  CREATE UNIQUE INDEX IF NOT EXISTS agent_token ON agents(hash);
  ${projectTable}
  INSERT OR IGNORE INTO projects (id,title,objective,mode,folder) VALUES (1,'Salon initial','','step','salon-initial');
+ CREATE TABLE IF NOT EXISTS github_connections(
+   repo TEXT PRIMARY KEY COLLATE NOCASE, sealed BLOB, revision INTEGER NOT NULL UNIQUE
+ );
  CREATE TABLE IF NOT EXISTS git_moves(project INTEGER PRIMARY KEY,bucket TEXT NOT NULL,state TEXT NOT NULL);
  CREATE TABLE IF NOT EXISTS git_versions(project INTEGER,seq INTEGER,path TEXT,fileId TEXT,action TEXT,
   size INTEGER,hash TEXT,edited INTEGER,current INTEGER,sha TEXT,oid TEXT,PRIMARY KEY(project,seq),UNIQUE(project,fileId));
@@ -291,6 +295,8 @@ export class Projects {
   info(id, admin = false) {
     const { alias, bucket, ...p } = this.get(id);
     const work = admin ? this.work(id) : null;
+    const target = admin ? defaultRepository(this.env, this.sql) : null;
+    const move = admin ? moveStatus(this.sql, id) : null;
     const jobs = new Jobs(this.sql, id);
     return {
       ...p,
@@ -310,11 +316,10 @@ export class Projects {
       ...(admin
         ? {
             bucket,
-            githubRepo: github(bucket)
-              ? bucket.slice(7)
-              : (this.env.GITHUB_TOKEN?.trim() && this.env.GITHUB_REPOSITORY?.trim()) || null,
+            githubDefault: target,
+            githubRepo: github(bucket) ? bucket.slice(7) : move?.repo ?? target,
             githubBranch: github(bucket) ? branchName(p.folder) : null,
-            move: moveStatus(this.sql, id),
+            move,
             endpoint:
               this.sql.exec("SELECT endpoint FROM b2_connections WHERE project=?", id).toArray()[0]
                 ?.endpoint ?? null,
@@ -465,11 +470,13 @@ export class Projects {
       this.checkFolder(id, folder);
       const config = {
         folder,
-        bucket: existing?.bucket || "github:" + repository(this.env),
+        bucket: existing?.bucket || "github:" + repository(this.env, this.sql),
         alias: null,
       };
+      if (data.githubRepo !== undefined && data.githubRepo !== config.bucket.slice(7))
+        reject(409, "La destination GitHub a changé. Vérifiez le dépôt puis réessayez.");
       if (test) {
-        const git = await connectGit(this.env, config, check);
+        const git = await connectGit(this.env, { ...config, sql: this.sql }, check);
         if (!existing?.bucket && (await git.head(true))) reject(409, "Branche déjà utilisée.");
       }
       return config;
@@ -571,7 +578,7 @@ export class Projects {
       this.checkFolder(id, folder);
       this.creating.add(key);
       try {
-        const git = await connectGit(this.env, draft, check);
+        const git = await connectGit(this.env, { ...draft, sql: this.sql }, check);
         if (await git.head(true)) reject(409, "Cette branche existe déjà. Choisissez un autre dossier.");
         if (!plan?.remote.length) {
           const commit = await git.build([]);
