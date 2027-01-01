@@ -107,10 +107,10 @@ export async function connectGit(env, project, check) {
   };
   const raw = (id, range) => api("/git/blobs/" + sha(id), "GET", null, { raw: true, range });
   const lfs = largeFiles(token, repo, project.sql, check);
-  async function upload(body, size, expected, replay) {
+  async function upload(body, size, expected, replay, options) {
     if (!Number.isSafeInteger(size) || size < 0 || size > (replay ? 2000000000 : 90 * 1024 * 1024))
       stop("Taille de fichier non prise en charge.", 413);
-    if (size >= threshold) return lfs.upload(body, size, expected, putBlob, replay);
+    if (size >= threshold) return lfs.upload(body, size, expected, putBlob, replay, options);
     return { sha: await putBlob(body, size, expected), size };
   }
   async function putBlob(body, size, expected) {

@@ -164,6 +164,9 @@ export function migrate(storage) {
  CREATE TABLE IF NOT EXISTS brain_sessions(project INTEGER PRIMARY KEY, started INTEGER NOT NULL, calls INTEGER NOT NULL);
  INSERT OR IGNORE INTO brain_sessions SELECT id,last,0 FROM projects WHERE state='running' AND last IS NOT NULL;
  `);
+    if (!sql.exec("PRAGMA table_info(git_versions)").toArray().some(row => row.name === "checked"))
+      sql.exec("ALTER TABLE git_versions ADD COLUMN checked INTEGER NOT NULL DEFAULT 0");
+    sql.exec("CREATE INDEX IF NOT EXISTS pending_versions ON git_versions(project,checked,seq)");
     const columns = sql.exec("PRAGMA table_info(projects)").toArray();
     for (const name of ["twin", "twinSeen", "twinStopped"])
       if (!columns.some((c) => c.name === name))
@@ -203,6 +206,7 @@ export class Projects {
     this.env = env;
     this.transfers = new Set();
     this.moving = new Set();
+    this.moveActivity = new Map();
     this.writers = new Map();
     this.creating = new Set();
     this.gitQueue = new Map();
@@ -328,7 +332,7 @@ export class Projects {
             deployRevision: keyRevision(this.sql, repo),
             deployAuthorized: ssh,
             githubBranch: github(bucket) ? branchName(p.folder) : null,
-            move: move && { ...move, busy: this.moving.has(id) },
+            move: move && { ...move, ...this.moveActivity.get(id), busy: this.moving.has(id) },
             endpoint:
               this.sql.exec("SELECT endpoint FROM b2_connections WHERE project=?", id).toArray()[0]
                 ?.endpoint ?? null,

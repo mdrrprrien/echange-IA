@@ -3072,7 +3072,11 @@ a.inlineFile svg:last-child {
 #storageChoice { width: 100%; }
 .gitPanel button { justify-self: start; }
 .gitPanel small:empty { display: none; }
-.gitPanel #moveStatus { color: #9c3d14; font-weight: 650; }
+#moveMeter { padding-top: 6px; font-variant-numeric: tabular-nums; }
+.moveLine { display: flex; justify-content: space-between; gap: 8px; font-size: 15px; }
+#movePercent { white-space: nowrap; color: var(--green); }
+#moveBar { width: 100%; height: 10px; margin: 10px 0; display: block; accent-color: var(--green); }
+#moveTiming { margin-top: 5px; font-weight: 600; color: var(--ink); }
 .moveActions { display: flex; flex-wrap: wrap; gap: 8px; }
 
 .gitAccount {

@@ -849,9 +849,9 @@ export class Salon extends DurableObject {
     if (!get) authorizeWrite();
     if (path === "/api/github" && get) {
       const p = info();
-      const move = moveStatus(this.sql, id);
+      const { repo, ...progress } = moveStatus(this.sql, id) ?? {};
       return json({ ssh: !!p.ssh, request: p.githubRequest ?? null,
-        progress: p.githubRequest && move ? { phase: move.phase, done: move.done, total: move.total, paused: move.paused, etaSeconds: move.etaSeconds } : null });
+        progress: p.githubRequest && repo ? { ...progress, ...this.projects.moveActivity.get(id) } : null });
     }
     if (path === "/api/github/ssh" && request.method === "POST") {
       const p = this.projects.get(id);

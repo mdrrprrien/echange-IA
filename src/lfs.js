@@ -93,7 +93,7 @@ export function largeFiles(token, repo, sql, check) {
       fail("Le contenu relu dans Git LFS diffère du fichier source.");
     check();
   }
-  async function upload(body, size, expected, putBlob, replay) {
+  async function upload(body, size, expected, putBlob, replay, { deferVerification = false } = {}) {
     // LFS exige l’empreinte avant la requête. Une version B2 est immuable et
     // peut être relue. Seuls les envois directs nécessitent un tampon SQLite.
     const ticket = crypto.randomUUID();
@@ -170,7 +170,8 @@ export function largeFiles(token, repo, sql, check) {
         if (actions.verify)
           await (await action("POST", actions.verify, JSON.stringify(file))).body?.cancel();
       }
-      await verify(file);
+      // Seul le déplacement relit le contenu dans sa file de vérification avant publication.
+      if (!deferVerification) await verify(file);
       const data = enc.encode(pointer(file));
       return { ...file, sha: await putBlob(new Response(data).body, data.length) };
     } finally {

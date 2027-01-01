@@ -131,6 +131,7 @@ function services(name = repo) {
     }
     if (path.endsWith("/b2_download_file_by_id")) {
       const fileId = url.searchParams.get("fileId");
+      await flags.onCopy?.(fileId);
       return new Response(versions.find((v) => v.fileId === fileId).data, {
         headers: { "X-Bz-File-Id": fileId },
       });
@@ -200,8 +201,10 @@ function services(name = repo) {
         blobs.set(sha, bytes);
         return reply({ sha });
       }
-      if (route.startsWith("/git/blobs/"))
+      if (route.startsWith("/git/blobs/")) {
+        await flags.onVerify?.(key);
         return new Response(flags.corrupt === key ? "erreur" : blobs.get(key));
+      }
       if (route === "/git/trees") {
         const list = new Map(trees.get(data.base_tree)?.map((f) => [f.path, f]));
         for (const f of data.tree)
@@ -320,14 +323,15 @@ test("Déplacement GitHub avec LFS, versions et reprises sans suppression antici
     assert.equal(state.phase, phase);
   };
   await status(call("/api/storage?path=autre", { method: "POST", body: "x", token }), 409);
-  await until("verify");
-  assert.equal(lfs.size, 1);
+  await until("transfer");
+  flags.corruptLfs = true;
   flags.corrupt = blobId(Buffer.from("nouveau"));
   await status(move(), 502);
   flags.corrupt = null;
-  for (let i = 0; i < 4; i++) await status(move(), 202);
-  flags.corruptLfs = true;
   await status(move(), 409);
+  assert.equal(lfs.size, 1);
+  assert.equal(refs.size, 0);
+  assert.deepEqual(deletes, []);
   flags.corruptLfs = false;
   await until("compare");
   versions[0].fileId = "different";
@@ -358,7 +362,7 @@ test("Déplacement GitHub avec LFS, versions et reprises sans suppression antici
   await status(move(), 502);
   flags.blockDelete = false;
   assert.equal(deletes.length, 0);
-  for (let i = 0; i < 5; i++) await status(move(), 202);
+  assert.equal((await (await status(move(), 202)).json()).cleaned, 5);
   await status(move(), 200);
   const log = await (await status(call("/api/events?after=0", { token }), 200)).json();
   assert.ok(
@@ -457,8 +461,7 @@ test("Copie B2 vers GitHub sans publication partielle, annulation et conservatio
     result = await (await status(move(), 202)).json();
   assert.equal(result.phase, "clean");
   version("extrait/z", "externe");
-  await status(move(), 202);
-  await status(move(), 202);
+  assert.equal((await (await status(move(), 202)).json()).cleaned, 2);
   await status(move(), 409);
   await status(move("cancel"), 409);
   await status(move("keep"), 200);
@@ -611,14 +614,26 @@ test("Réglages GitHub administrateur, rotation, persistance et conservation des
   assert.deepEqual([...first.unexpected, ...second.unexpected], []);
 });
 
-test("Temps restant · inventaire, moyennes par étape et fin du nettoyage", () => {
-  const timings = { list: { ms: 1000, count: 1 }, upload: { ms: 4000, count: 2 } };
-  const estimate = (phase, done) => estimateMove({ phase, total: 3, done, timings });
-  assert.equal(estimate("list", 0), null);
-  assert.equal(estimate("upload", 1) - estimate("upload", 2), 2);
-  assert.ok(estimate("verify", 2) > estimate("clean", 2));
-  assert.equal(estimate("clean", 3), 1);
-  assert.equal(estimate("done", 3), 0);
+test("Estimation · débit mesuré, taille, parallélisme et nettoyage restant", () => {
+  const timings = { list: { ms: 1000, count: 1 }, setup: { ms: 500, count: 1 } };
+  const MiB = 1048576;
+  const lfs = { n: 5, bytes: 100 * MiB, copied: 2, verified: 2, copyBytes: 40 * MiB, verifyBytes: 40 * MiB };
+  const state = { phase: "transfer", total: 5, done: 2, groups: { lfs }, timings };
+  assert.equal(estimateMove({ ...state, phase: "list" }), null);
+  assert.equal(estimateMove(state), null);
+  Object.assign(lfs, { copyRate: 1200, verifyRate: 800 });
+  const slow = estimateMove(state);
+  state.overlap = 0.6;
+  const fast = estimateMove(state);
+  assert.ok(fast < slow);
+  lfs.bytes += 120 * MiB;
+  assert.ok(estimateMove(state) > slow);
+  lfs.verifyRate = 4000;
+  assert.ok(estimateMove(state) > slow * 2);
+  timings.delete = { ms: 6000, count: 2 };
+  state.phase = "clean";
+  assert.equal(estimateMove(state) - estimateMove({ ...state, done: 3 }), 3);
+  assert.equal(estimateMove({ ...state, phase: "done" }), 0);
 });
 
 // setOptions conserve le SQLite des tests précédents, y compris les dépôts enregistrés.
@@ -720,7 +735,7 @@ test("Délégation GitHub · un ordre explicite, un agent, étapes vérifiées, 
     const res = await post(a,event);
     if (![200,202].includes(res.status)) assert.fail(progress.phase + " HTTP " + res.status + " " + await res.text());
     progress = await res.json();
-    if(progress.phase==="upload"){
+    if(progress.phase==="tree"){
       const state = (await (await admin("events?project="+id)).json()).project;
       assert.equal(state.move.etaSeconds,progress.etaSeconds);
       assert.ok(progress.etaSeconds>0);
@@ -851,7 +866,7 @@ test("Pause persistante · inventaire en vol et arrêt avant la suppression d’
     return result;
   };
   const upload = await pauseDuringList();
-  assert.equal(upload.phase, "upload");
+  assert.equal(upload.phase, "transfer");
   assert.equal(upload.total, 1);
   assert.equal((await (await status(move("resume"),200)).json()).paused, false);
   let progress;
@@ -864,4 +879,101 @@ test("Pause persistante · inventaire en vol et arrêt avant la suppression d’
   await status(move("next"),200);
   assert.deepEqual(deletes, ["1"]);
   assert.equal(await info(), null);
+});
+
+test("Deux copies et deux contrôles simultanés · pause, reprise et progression globale", {timeout: 30000}, async t => {
+  const { admin, create, version, flags, deletes, refs } = await isolated(t);
+  const count = 17;
+  for (let i = 0; i < count; i++) version("ancien/f" + String(i).padStart(2, "0"), "data-" + i);
+  const { id } = await (await status(create("ancien", {bucket:"bucket-demo",alias:"GIT"}),201)).json();
+  const url = "storage/move?project=" + id;
+  let state = await (await status(admin(url, { action:"start", folder:"ancien", repo }),202)).json();
+  const move = action => admin(url, { action, moveId: state.moveId });
+  const info = async () => (await (await admin("events?project=" + id)).json()).project.move;
+  while (state.phase === "list") state = await (await status(move("next"),202)).json();
+  assert.equal(state.percent, 0);
+  const four = Promise.withResolvers(), release = Promise.withResolvers();
+  let copying = 0, checking = 0, peakCopy = 0, peakCheck = 0;
+  const reads = new Set(), checks = new Set();
+  const wait = async () => {
+    if (copying === 2 && checking === 2) four.resolve();
+    await release.promise;
+  };
+  flags.onCopy = async file => {
+    assert.ok(!reads.has(file));
+    reads.add(file);
+    peakCopy = Math.max(peakCopy, ++copying);
+    if (+file > 2) await wait();
+    copying--;
+  };
+  flags.onVerify = async key => {
+    assert.ok(!checks.has(key));
+    checks.add(key);
+    peakCheck = Math.max(peakCheck, ++checking);
+    await wait();
+    checking--;
+  };
+  const step = move("next");
+  let timer;
+  try {
+    await Promise.race([four.promise, new Promise((_,reject) => {
+      timer = setTimeout(() => reject(Error("Quatre opérations simultanées attendues")), 6000);
+    })]);
+    const busy = await info();
+    assert.equal(busy.copying, 2);
+    assert.equal(busy.checking, 2);
+    await status(move("pause"),200);
+  } finally {
+    clearTimeout(timer);
+    release.resolve();
+  }
+  state = await (await status(step,202)).json();
+  assert.equal(state.copied, 4);
+  assert.equal(state.verified, 2);
+  assert.ok(state.paused);
+  assert.equal(refs.size, 0);
+  await status(move("next"),409);
+  await status(move("resume"),200);
+  for (let i=0; i<35 && state.phase!=="done"; i++) {
+    const next = await (await move("next")).json();
+    assert.ok(next.percent >= state.percent);
+    assert.ok(next.copied >= next.verified);
+    if (next.phase !== "done") assert.ok(next.percent < 100);
+    if (refs.size || deletes.length) assert.equal(next.verified, count);
+    state = next;
+  }
+  assert.equal(state.percent, 100);
+  assert.equal(state.etaSeconds, 0);
+  assert.equal(peakCopy, 2);
+  assert.equal(peakCheck, 2);
+  assert.equal(reads.size, count);
+  assert.equal(checks.size, count);
+  assert.equal(deletes.length, count);
+});
+
+test("Reprise d’un déplacement existant · conserver les copies et les vérifications terminées", async () => {
+  const { DatabaseSync } = await import("node:sqlite");
+  const { initializeTransfer, progress } = await import("../src/transfer.js");
+  const db = new DatabaseSync(":memory:");
+  try {
+    db.exec(`CREATE TABLE git_versions(project,seq,path,action,size,sha,checked DEFAULT 0);
+      INSERT INTO git_versions VALUES(1,0,'a','upload',30,'sha1',0),(1,1,'b','upload',40,'sha2',0);`);
+    const sql = { exec(query, ...values) { return db.prepare(query).all(...values); } };
+    const upload = { phase: "upload", done: 2, total: 2, paused: true };
+    initializeTransfer(sql, 1, upload);
+    assert.equal(upload.phase, "transfer");
+    assert.equal(progress(upload).copied, 2);
+    assert.equal(progress(upload).verified, 0);
+    assert.equal(progress(upload).paused, true);
+    const verify = { phase: "verify", total: 2, done: 1, commit: "prior" };
+    initializeTransfer(sql, 1, verify);
+    assert.equal(progress(verify).verifyBytes, 30);
+    assert.equal(progress(verify).verified, 1);
+    assert.equal(verify.commit, "prior");
+    const cleanup = { phase: "clean", total: 2, done: 1 };
+    initializeTransfer(sql, 1, cleanup);
+    assert.equal(progress(cleanup).verified, 2);
+    assert.equal(progress(cleanup).cleaned, 1);
+    assert.ok(progress(cleanup).percent > progress(verify).percent);
+  } finally { db.close(); }
 });

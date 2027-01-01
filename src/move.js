@@ -2,31 +2,9 @@ import { repository, stop } from "./github-access.js";
 import { connectGit, github, gitPath } from "./github.js";
 import { connectB2, relativePath } from "./storage.js";
 
-// Moyennes par phase sur les appels terminés. Le temps passé hors ligne,
-// les requêtes en échec et les pauses entre deux reprises ne sont pas comptés.
-export function estimateMove(state) {
-  const { phase, done, total, timings = {} } = state;
-  if (phase === "done") return 0;
-  if (phase === "list") return null;
-  const pages = Math.max(1, Math.ceil(total / 500));
-  const counts = { upload: total + 1, tree: 1, verify: total + 1, compare: pages, publish: 1, clean: total + 1 };
-  const average = key => timings[key]?.ms / timings[key]?.count;
-  const base = average("list") || average("start") || average("upload") || average(phase);
-  if (!base) return null;
-  const costs = { verify: average("upload"), clean: average("list"), publish: average("tree") };
-  let remaining = 0, reached = false;
-  for (const [step, count] of Object.entries(counts)) {
-    if (step === phase) reached = true;
-    if (!reached) continue;
-    const finished = step !== phase ? 0 : phase === "compare" ? Math.floor(done / 500) : done;
-    remaining += Math.max(0, count - finished) * (average(step) || costs[step] || base);
-  }
-  return Math.max(1, Math.ceil(remaining / 1000));
-}
-function progress(state) {
-  const { phase, done, total } = state;
-  return { phase, done, total, etaSeconds: estimateMove(state), paused: !!state.paused, moveId: state.moveId ?? null };
-}
+import { initializeTransfer, transferBatch, cleanBatch, observe, progress } from "./transfer.js";
+export { estimateMove } from "./transfer.js";
+
 export function moveStatus(sql, id, internal = false) {
   const [row] = sql.exec("SELECT state FROM git_moves WHERE project=?", id);
   if (!row) return null;
@@ -42,6 +20,7 @@ export function pauseMove(projects, id, data) {
   if (data.action === "resume" && moving.has(id))
     stop("L’étape en cours se termine. Attendez la confirmation de la pause.");
   state.paused = data.action === "pause";
+  delete state.lastStep;
   sql.exec("UPDATE git_moves SET state=? WHERE project=?", JSON.stringify(state), id);
   return Response.json({ ...progress(state), repo: state.repo, busy: moving.has(id) });
 }
@@ -63,7 +42,7 @@ function verifyTree(snapshot, expected) {
   }
 }
 
-// Une page ou une version par appel. La progression survit aux fermetures du navigateur.
+// Une page ou un lot borné par appel. La progression survit aux fermetures du navigateur.
 export async function moveProject(projects, id, data, check, delegation = null) {
   const { sql, env, storage } = projects;
   const p = projects.get(id);
@@ -73,19 +52,19 @@ export async function moveProject(projects, id, data, check, delegation = null) 
   if (state?.paused && data.action === "next")
     return Response.json({ ...progress(state), error: "Déplacement en pause. Seul l’administrateur peut le reprendre." }, { status: 409 });
   const started = Date.now(), phase = state?.phase ?? "start";
-  const save = () => {
+  const paused = () => !!moveStatus(sql, id, true)?.paused;
+  const checkpoint = () => {
     check();
-    // Une pause peut être arrivée pendant le traitement de cette version.
-    state.paused = !!moveStatus(sql, id, true)?.paused;
-    const timing = ((state.timings ??= {})[phase] ??= { ms: 0, count: 0 });
-    timing.ms += Math.max(1, Date.now() - started);
-    timing.count++;
+    state.paused = paused();
     sql.exec(
       "INSERT OR REPLACE INTO git_moves(project,bucket,state) VALUES(?,?,?)",
-      id,
-      state.source,
-      JSON.stringify(state),
+      id, state.source, JSON.stringify(state),
     );
+  };
+  const save = () => {
+    observe(state, phase, Date.now() - started);
+    state.lastStep = Date.now();
+    checkpoint();
     return Response.json(progress(state), { status: 202 });
   };
   if (data.action === "cancel") {
@@ -134,12 +113,16 @@ export async function moveProject(projects, id, data, check, delegation = null) 
       total: 0,
     };
   } else if (data.action !== "next") stop("Reprenez le déplacement déjà en cours.");
+  if (state.lastStep && started - state.lastStep < 5000)
+    observe(state, "gap", started - state.lastStep);
+  delete state.lastStep;
+  initializeTransfer(sql, id, state);
   const source = await projects.connection({ ...p, bucket: state.source, alias: state.alias });
-  const b2 = await connectB2(env, source);
+  const target = { folder: p.folder, bucket: "github:" + state.repo, sql };
+  const [b2, git] = await Promise.all([connectB2(env, source), connectGit(env, target, check)]);
+  observe(state, "setup", Date.now() - started);
   if (!b2.access.capabilities.includes("deleteFiles"))
     stop("La clé B2 doit disposer du droit deleteFiles pour ce déplacement.");
-  const target = { folder: p.folder, bucket: "github:" + state.repo, sql };
-  const git = await connectGit(env, target, check);
   const prefix = b2.prefix;
   check();
   if (data.action === "start") {
@@ -226,45 +209,15 @@ export async function moveProject(projects, id, data, check, delegation = null) 
         if (!listing && state.done !== state.total) changed();
         delete state.cursor;
         delete state.previous;
-        state.phase = listing ? "upload" : "publish";
+        state.phase = listing ? "transfer" : "publish";
         state.done = 0;
+        initializeTransfer(sql, id, state);
       }
       return save();
     });
   }
-  if (state.phase === "upload" || state.phase === "verify") {
-    if (state.done === state.total) {
-      state.phase = state.phase === "upload" ? "tree" : "compare";
-      state.done = 0;
-      return save();
-    }
-    const f = sql.exec("SELECT * FROM git_versions WHERE project=? AND seq=?", id, state.done).one();
-    if (f.action === "upload" && f.path && !f.path.endsWith("/")) {
-      if (state.phase === "upload") {
-        const read = async () => {
-          check();
-          const response = await b2.readVersion(f.fileId);
-          if (response.headers.get("x-bz-file-id") !== f.fileId) changed();
-          return response;
-        };
-        const response = await read();
-        const result = await git.upload(
-          response.body,
-          f.size,
-          /^[a-f0-9]{40}$/.test(f.hash) ? f.hash : null,
-          read,
-        );
-        check();
-        sql.exec(
-          "UPDATE git_versions SET sha=?,oid=? WHERE project=? AND seq=?",
-          result.sha,
-          result.oid ?? null,
-          id,
-          f.seq,
-        );
-      } else await git.verify(f);
-    }
-    state.done++;
+  if (state.phase === "transfer") {
+    await transferBatch({ projects, id, state, b2, git, check, checkpoint, paused });
     return save();
   }
   if (state.phase === "tree") {
@@ -287,7 +240,7 @@ export async function moveProject(projects, id, data, check, delegation = null) 
       verifyTree(await git.snapshot(parent), previous);
     }
     state.commit = commit;
-    state.phase = "verify";
+    state.phase = "compare";
     state.done = 0;
     return save();
   }
@@ -311,30 +264,40 @@ export async function moveProject(projects, id, data, check, delegation = null) 
   }
   if (state.phase !== "clean" || p.bucket !== target.bucket) stop("État de transfert invalide.");
   // Supprimer les anciennes versions avant les versions visibles. Aucun DELETE par préfixe.
-  if ((await git.head()) !== state.commit) stop("La branche a changé. Suppression B2 suspendue.");
+  const verifyHead = async () => {
+    if ((await git.head()) !== state.commit) stop("La branche a changé. Suppression B2 suspendue.");
+  };
   if (state.done < state.total) {
-    const f = sql
-      .exec("SELECT * FROM git_versions WHERE project=? AND seq=?", id, state.total - 1 - state.done)
-      .one();
-    const fileName = prefix + f.path;
-    const page = await b2.call("list_file_versions", {
-      prefix: fileName,
-      startFileName: fileName,
-      startFileId: f.fileId,
-      maxFileCount: 1,
-    });
-    if (!Array.isArray(page.files) || page.nextFileName === undefined)
-      stop("Vérification B2 impossible.");
-    check();
-    if (page.files[0]?.fileId === f.fileId) {
-      if (page.files[0].fileName !== fileName) changed();
-      const beforeDelete = moveStatus(sql, id, true);
-      if (beforeDelete.paused) return Response.json(progress(beforeDelete), { status: 202 });
-      await b2.deleteVersion(fileName, f.fileId);
+    const end = Math.min(state.total, state.done + cleanBatch);
+    while (state.done < end && !paused()) {
+      const before = Date.now();
+      await verifyHead();
+      const f = sql
+        .exec("SELECT * FROM git_versions WHERE project=? AND seq=?", id, state.total - 1 - state.done)
+        .one();
+      const fileName = prefix + f.path;
+      const page = await b2.call("list_file_versions", {
+        prefix: fileName,
+        startFileName: fileName,
+        startFileId: f.fileId,
+        maxFileCount: 1,
+      });
+      if (!Array.isArray(page.files) || page.nextFileName === undefined)
+        stop("Vérification B2 impossible.");
+      check();
+      if (page.files[0]?.fileId === f.fileId) {
+        if (page.files[0].fileName !== fileName) changed();
+        const beforeDelete = moveStatus(sql, id, true);
+        if (beforeDelete.paused) return Response.json(progress(beforeDelete), { status: 202 });
+        await b2.deleteVersion(fileName, f.fileId);
+      }
+      state.done++;
+      observe(state, "delete", Date.now() - before);
+      checkpoint();
     }
-    state.done++;
     return save();
   }
+  await verifyHead();
   const last = await b2.call("list_file_versions", { prefix, maxFileCount: 1 });
   if (!Array.isArray(last.files) || last.files.length || last.nextFileName !== null) changed();
   check();
@@ -342,6 +305,6 @@ export async function moveProject(projects, id, data, check, delegation = null) 
     sql.exec("DELETE FROM b2_connections WHERE project=?", id);
     clear(sql, id);
     projects.notice(id, "folder", "Déplacement vers GitHub vérifié. Le dossier B2 est vide.");
-    return Response.json({ phase: "done", total: state.total, etaSeconds: 0 });
+    return Response.json(progress({ ...state, phase: "done", paused: false }));
   });
 }

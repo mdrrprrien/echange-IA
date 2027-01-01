@@ -879,7 +879,7 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
       <section id="movePanel" class="gitPanel" hidden>
         <strong>Déplacer vers GitHub</strong>
         <small id="moveLocation"></small>
-        <small>Le Worker copie les fichiers et leurs anciennes versions, vérifie leur contenu, puis supprime définitivement toutes les versions du dossier B2. Le projet reste accessible depuis GitHub.</small>
+        <small>Le Worker réalise jusqu’à deux copies et deux vérifications en parallèle. Il supprime définitivement les versions B2 après validation du dépôt. Le projet reste accessible depuis GitHub.</small>
         <small id="moveHelp"></small>
         <div class="moveActions">
           <button id="moveGit" class="primary">Déplacer vers GitHub</button>
@@ -887,7 +887,12 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
           <button id="moveCancel" class="secondary" hidden>Annuler le déplacement</button>
         </div>
         <small id="moveAgentStatus"></small>
-        <small id="moveStatus" role="status"></small>
+        <div id="moveMeter" hidden>
+          <div class="moveLine"><strong id="moveStatus" role="status"></strong><strong id="movePercent"></strong></div>
+          <progress id="moveBar" max="100" aria-label="Progression globale du déplacement"></progress>
+          <small id="moveCounts"></small>
+          <small id="moveTiming"></small>
+        </div>
       </section>
       <div id="projectError" class="danger" role="alert"></div>
     </dialog>

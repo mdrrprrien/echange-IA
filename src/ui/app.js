@@ -862,36 +862,49 @@ $("moveAgent").onclick = () => manageSSH(true);
 $("sshManage").onclick = () => manageSSH(false);
 
 function remaining(seconds) {
-  if (!Number.isFinite(seconds)) return "Estimation en cours…";
-  const minutes = Math.ceil(seconds / 60);
-  if (seconds < 60) return "Temps restant estimé à " + seconds + " s";
-  if (minutes < 60) return "Temps restant estimé à " + minutes + " min";
-  return "Temps restant estimé à " + Math.floor(minutes / 60) + " h " + (minutes % 60) + " min";
+  if (!Number.isFinite(seconds)) return "Mesure du temps restant…";
+  if (seconds < 60) return "Environ " + seconds + " s";
+  const minutes = Math.floor(seconds / 60);
+  if (minutes < 60) return "Environ " + minutes + " min " + (seconds % 60) + " s";
+  return "Environ " + Math.floor(minutes / 60) + " h " + (minutes % 60) + " min";
 }
 
 let moving = false, pausing = false, activeMove = null;
 let pauseOnStart = false, pauseAck = null;
 function moveProgress(move) {
-  const steps = {
-    list: "Inventaire B2",
-    upload: "Copie des versions",
-    tree: "Préparation de la branche",
-    verify: "Relecture des fichiers GitHub et LFS",
-    compare: "Nouvel inventaire B2",
-    publish: "Vérification de la branche",
-    clean: "Suppression des versions B2 vérifiées",
-  };
-  return (
-    (move.paused ? (move.busy ? "Pause demandée · " : "En pause · ") : "") + steps[move.phase] +
-    (move.phase === "list"
-      ? " · " + move.total
-      : move.total
-        ? " · " + move.done + " / " + move.total
-        : "") + " · " + remaining(move.etaSeconds)
-  );
+  $("moveMeter").hidden = !moving && !move;
+  if ($("moveMeter").hidden) return;
+  const measured = Number.isFinite(move?.percent);
+  const title = move?.paused ? (move.busy ? "Pause demandée…" : "En pause") :
+    !measured ? "Inventaire en cours…" : move.phase === "done" ? "Déplacement terminé" : "Déplacement vers GitHub";
+  $("moveStatus").textContent = title;
+  $("movePercent").textContent = measured ? move.percent + " %" : "";
+  if (measured) $("moveBar").value = move.percent;
+  else $("moveBar").removeAttribute("value");
+  const count = move?.total ?? 0;
+  let detail = count + (count === 1 ? " version" : " versions");
+  if (measured) {
+    const fmt = n => n.toLocaleString("fr-FR", { maximumFractionDigits: 1 });
+    detail = "Copies " + move.copied + "/" + count + " · Contrôles " + move.verified + "/" + count;
+    if (move.bytes) {
+      const unit = move.bytes >= 1048576 ? 1048576 : move.bytes >= 1024 ? 1024 : 1;
+      detail += " · " + fmt(move.verifyBytes / unit) + " / " + fmt(move.bytes / unit) +
+        (unit === 1 ? " o" : unit === 1024 ? " Kio" : " Mio");
+    }
+    if (move.phase === "clean") detail += " · Nettoyage B2 " + move.cleaned + "/" + count;
+    else if (move.copying || move.checking)
+      detail += " · " + move.copying + " en copie et " + move.checking + " en contrôle";
+  }
+  $("moveCounts").textContent = detail;
+  $("moveTiming").textContent = move?.paused ? "Estimation suspendue" :
+    move?.phase === "done" ? "Versions contrôlées et nettoyage terminé" :
+    remaining(move?.etaSeconds) + (move?.etaSeconds ? " avant la fin" : "");
 }
 function showMove(p) {
-  const move = p.move?.paused ? p.move : activeMove ?? p.move;
+  const fresh = p.move && activeMove && p.move.moveId === activeMove.moveId &&
+    (p.move.percent ?? -1) >= (activeMove.percent ?? -1) &&
+    p.move.copied >= activeMove.copied && p.move.verified >= activeMove.verified && p.move.cleaned >= activeMove.cleaned;
+  const move = p.move?.paused || fresh ? p.move : activeMove ?? p.move;
   const pendingPause = pausing || pauseOnStart || (move?.paused && (move.busy || moving));
   const canPause = moving || move?.busy || (p.githubRequest && move && !move.paused);
   const control = $("moveGit");
@@ -924,12 +937,12 @@ function showMove(p) {
       : "Arrêtez les envois directs vers B2 et gardez cette page ouverte. En cas de coupure, reprenez ici.";
   if (move?.paused || pendingPause)
     $("moveHelp").textContent = pendingPause
-      ? "L’opération déjà lancée peut se terminer. Aucune nouvelle étape ne démarrera."
+      ? "Les opérations déjà lancées se terminent. Aucune nouvelle opération ne démarrera."
       : "Progression enregistrée. Vous pouvez fermer cette page. Gardez les fichiers source et la branche inchangés.";
   $("moveCancel").hidden = moving || pausing || !!move?.busy || !p.move;
   $("moveCancel").textContent =
     p.move?.phase === "clean" ? "Conserver le reste sur B2" : "Annuler le déplacement";
-  $("moveStatus").textContent = move ? moveProgress(move) : moving ? "Préparation du déplacement…" : "";
+  moveProgress(move);
 }
 async function pauseTransfer() {
   if (pausing) return;
@@ -1002,6 +1015,11 @@ async function runMove(cancel = false) {
       const res = await request("storage/move", "POST", data);
       if (version !== epoch) return;
       if (res.cancelled || res.phase === "done") {
+        if (res.percent === 100) {
+          moveProgress(res);
+          $("moveGit").disabled = true;
+          await new Promise(resolve => setTimeout(resolve, 650));
+        }
         location.reload();
         return;
       }
