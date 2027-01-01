@@ -305,7 +305,7 @@ export async function remote(env, project, request, url, check, wholeBucket = fa
   if (request.method === "POST") {
     if (
       !path ||
-      !request.body ||
+      (!request.body && !request.verifiedParts) ||
       !Number.isSafeInteger(size) ||
       size <= 0 ||
       (sha !== null && !/^[a-f0-9]{40}$/.test(sha))

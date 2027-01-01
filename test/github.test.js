@@ -185,23 +185,24 @@ function services(name = repo) {
         "Basic " + Buffer.from("x-access-token:" + (flags.token || "github-fake")).toString("base64")
       )
         return reply({}, 401);
-      const {
-        objects: [file],
-        operation,
-      } = await request.json();
+      const { objects, operation } = await request.json();
       return reply({
-        objects: [
-          {
-            ...file,
-            actions: { [operation]: { href: "https://media.githubusercontent.com/" + file.oid } },
-          },
-        ],
+        objects: objects.map((file) => ({
+          ...file,
+          actions: { [operation]: { href: "https://media.githubusercontent.com/" + file.oid } },
+        })),
       });
     }
     if (url.hostname === "media.githubusercontent.com") {
       if (request.headers.has("Authorization")) return reply({}, 403);
       if (method === "PUT") {
+        if(flags.early){
+          flags.early=false;
+          return reply({},413);
+        }
         const bytes = Buffer.from(await request.arrayBuffer());
+        flags.putSizes?.push(bytes.length);
+        if (bytes.length > flags.limit) return reply({}, 413);
         if (createHash("sha256").update(bytes).digest("hex") !== path.slice(1)) return reply({}, 400);
         lfs.set(path, bytes);
         return new Response("");
@@ -1295,7 +1296,9 @@ test(
   "PJ par blocs · archive de plus de 90 Mio sur GitHub puis fichier B2, sans fuite entre fournisseurs",
   { timeout: 120000 },
   async (t) => {
-    const { create, admin, cookie, key, flags, lfs, versions } = await isolated(t);
+    const { create, admin, cookie, key, flags, lfs, versions, refs, commits, trees } = await isolated(t);
+    flags.limit = 32 * 1024 * 1024;
+    flags.putSizes = [];
     for (const storage of ["github", "b2"]) {
       const folder = "blocs-" + storage;
       const cfg = storage === "github" ? { storage } : { storage, bucket: "bucket-demo", alias: "GIT" };
@@ -1330,13 +1333,44 @@ test(
         const ack = await (await status(send(offset, bytes), 200)).json();
         assert.equal(ack.offset, offset + bytes.length);
       }
-      const result = await (await status(admin(url + "&finish", {}), 201)).json();
+      const branch = "projet-" + folder;
+      const before = refs.get(branch);
+      let result;
+      for (let i = 0; i < 10; i++) {
+        const step = await admin(url + "&finish=1&step=1", {});
+        if (step.status !== 202) {
+          result = await (await status(step, 201)).json();
+          break;
+        }
+        assert.equal(refs.get(branch), before);
+        const progress = await step.json();
+        assert.equal(progress.pending, true);
+        assert.ok(progress.verifiedBytes < size);
+      }
       assert.equal(result.path, path);
       assert.equal(result.size, size);
       await status(admin(url + "&finish", {}), 404);
       const oid = expected.digest("hex");
       if (storage === "github") {
-        assert.equal(lfs.get("/" + oid)?.length, size);
+        assert.deepEqual(
+          flags.putSizes,
+          [64, 32, 32, 27].map((n, i) => n * 1024 * 1024 + (i === 3 ? 53 : 0)),
+        );
+        assert.equal(lfs.size, 3);
+        const tree = trees.get(commits.get(refs.get(branch)).tree.sha);
+        assert.deepEqual(
+          tree.map((f) => f.path).sort(),
+          [".gitattributes", path + ".001", path + ".002", path + ".003"].sort(),
+        );
+        const list = await (await status(call("/api/storage", { token }), 200)).json();
+        assert.deepEqual(
+          list.items.map((f) => [f.path, f.size]),
+          [[path, size]],
+        );
+        const put = (name, body) =>
+          call("/api/storage?path=" + encodeURIComponent(name), { method: "POST", token, body });
+        await status(put(path + ".001", "conflit"), 409);
+        await status(put("autre.txt", "autre"), 201);
         await status(
           admin("github/agents?project=" + id, {
             repo,
@@ -1356,11 +1390,62 @@ test(
       const digest = createHash("sha256");
       for await (const bytes of response.body) digest.update(bytes);
       assert.equal(digest.digest("hex"), oid);
+      if (storage === "github") {
+        await status(
+          call("/api/storage?path=" + encodeURIComponent(path), {
+            method: "POST",
+            token,
+            body: "court",
+          }),
+          201,
+        );
+        const tree = trees.get(commits.get(refs.get(branch)).tree.sha);
+        assert.deepEqual(tree.map((f) => f.path).sort(), ["autre.txt", path].sort());
+      }
       assert.ok(
         flags.hosts.every((h) =>
           storage === "github" ? !h.includes("backblaze") : h.includes("backblaze"),
         ),
       );
     }
+  },
+);
+
+test(
+  "Volumes Git LFS · refus anticipé, relecture avant publication et aperçu à cheval sur deux volumes",
+  { timeout: 60000 },
+  async (t) => {
+    const { create, admin, cookie, flags, refs } = await isolated(t);
+    const { id } = await (await status(create("film-coupe"), 201)).json();
+    const path = "pièces-jointes/film.mp4",
+      size = 10 * 1024 * 1024;
+    const start = "storage/upload?project=" + id;
+    const { ticket, chunk } = await (await status(admin(start, { path, size }), 200)).json();
+    const url = start + "&ticket=" + ticket;
+    for (let offset = 0; offset < size; offset += chunk) {
+      const body = Buffer.alloc(Math.min(chunk, size - offset), 1 + offset / chunk);
+      if (!offset) body.write("ftyp", 4);
+      await status(call("/admin/" + url + "&offset=" + offset, { cookie, method: "POST", body }), 200);
+    }
+    flags.early = true;
+    const head = refs.get("projet-film-coupe");
+    const next = () => admin(url + "&finish=1&step=1", {});
+    assert.equal((await (await status(next(), 202)).json()).verifiedBytes, 0);
+    flags.corruptLfs = true;
+    await status(next(), 409);
+    assert.equal(refs.get("projet-film-coupe"), head);
+    flags.corruptLfs = false;
+    await status(next(), 202);
+    await status(next(), 202);
+    await status(next(), 201);
+    const range = "bytes=" + (chunk - 2) + "-" + (chunk + 1);
+    const partial = await status(
+      call("/admin/storage?preview=1&project=" + id + "&path=" + encodeURIComponent(path), {
+        cookie,
+        headers: { Range: range },
+      }),
+      206,
+    );
+    assert.deepEqual([...new Uint8Array(await partial.arrayBuffer())], [1, 1, 2, 2]);
   },
 );

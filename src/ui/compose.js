@@ -228,13 +228,19 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
         for (let offset = 0; offset < file.size; offset += transfer.chunk) {
           active();
           const end = Math.min(file.size, offset + transfer.chunk);
-          progress.textContent = file.name + " · " + Math.floor(100 * offset / file.size) + " % vers " + target;
+          progress.textContent = file.name + " · " + Math.floor(100 * offset / file.size) + " % reçus par le Worker";
           const ack = await request(base + "&offset=" + offset, "POST", file.slice(offset, end));
           if (ack.offset !== end) throw Error("Bloc non confirmé. Relancez l’envoi.");
         }
         active();
         progress.textContent = file.name + " · Enregistrement et vérification sur " + target + "…";
-        return await request(base + "&finish=1", "POST", {});
+        for (;;) {
+          const result = await request(base + "&finish=1&step=1", "POST", {});
+          if (!result.pending) return result;
+          active();
+          progress.textContent = file.name + " · " + Math.floor(100 * result.verifiedBytes / file.size)
+            + " % vérifiés sur " + target + "…";
+        }
       } catch (error) {
         if (version === generation) await request(base + "&cancel=1", "POST", {}).catch(() => {});
         throw error;

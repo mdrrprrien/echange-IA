@@ -1,11 +1,12 @@
 import { relativePath } from "./storage.js";
-import { gitPath } from "./github.js";
+import { connectGit, gitPath } from "./github.js";
 import { hybrid } from "./locations.js";
 import { stop } from "./github-access.js";
 
 const block = 512 * 1024;
 const chunk = 8 * block;
 const group = 64 * chunk;
+const volume = 16 * chunk; // Un PUT Git LFS de 64 Mio maximum.
 const lifetime = 2 * 60 * 60 * 1000;
 const maxBytes = 2_000_000_000;
 
@@ -33,10 +34,13 @@ export async function temporary(ctx, request) {
     });
     return new Response(null);
   }
-  let n = 0;
+  const params = new URL(request.url).searchParams;
+  let n = Number(params.get("from")) / block;
+  const limit = Math.ceil(Number(params.get("to")) / block);
   return new Response(
     new ReadableStream({
       pull(controller) {
+        if (n >= limit) return controller.close();
         const [row] = sql.exec("SELECT data FROM upload_blocks WHERE n=?", n++);
         if (!row) return controller.close();
         controller.enqueue(new Uint8Array(row.data));
@@ -58,6 +62,8 @@ export class Uploads {
     projects.sql.exec(`CREATE TABLE IF NOT EXISTS uploads(
       ticket TEXT PRIMARY KEY, project INTEGER, session BLOB, path TEXT, source TEXT,
       target TEXT, size INTEGER, offset INTEGER, expires INTEGER)`);
+    projects.sql.exec(`CREATE TABLE IF NOT EXISTS upload_lfs(
+      ticket TEXT PRIMARY KEY, parts TEXT, ceiling INTEGER)`);
   }
   start(id, session, { path, size, source }) {
     const { sql, locations } = this.projects;
@@ -69,6 +75,7 @@ export class Uploads {
     if (selected === "github") gitPath(path);
     const ticket = crypto.randomUUID();
     sql.exec("DELETE FROM uploads WHERE expires<=?", Date.now());
+    sql.exec("DELETE FROM upload_lfs WHERE ticket NOT IN (SELECT ticket FROM uploads)");
     sql.exec(
       "INSERT INTO uploads VALUES(?,?,?,?,?,?,?,0,?)",
       ticket,
@@ -111,6 +118,7 @@ export class Uploads {
     const count = Math.ceil(size / group);
     const clear = async () => {
       sql.exec("DELETE FROM uploads WHERE ticket=?", ticket);
+      sql.exec("DELETE FROM upload_lfs WHERE ticket=?", ticket);
       // L’alarme prend le relais si le navigateur se déconnecte.
       await Promise.allSettled(
         Array.from({ length: count }, (_, i) => shard(i).fetch("https://temp/", { method: "DELETE" })),
@@ -145,20 +153,23 @@ export class Uploads {
       if (offset !== size) stop("Le fichier est incomplet.");
       // Relecture bornée en mémoire, une fois pour B2, deux fois pour Git LFS
       // qui exige l’empreinte SHA-256 avant de fournir l’URL d’envoi.
-      function stream() {
-        let index = 0,
+      function stream(start = 0, length = size) {
+        const last = Math.ceil((start + length) / group);
+        let index = Math.floor(start / group),
           reader,
-          remaining = size;
+          remaining = length;
         return new ReadableStream({
           async pull(controller) {
             for (;;) {
               if (!reader) {
-                if (index === count) {
+                if (index === last) {
                   if (remaining !== 0) throw Error("Fichier temporaire incomplet");
                   return controller.close();
                 }
                 fresh();
-                const res = await shard(index++).fetch("https://temp/");
+                const from = Math.max(0, start - index * group);
+                const to = Math.min(group, start + length - index * group);
+                const res = await shard(index++).fetch("https://temp/?from=" + from + "&to=" + to);
                 if (!res.ok) throw Error("Lecture temporaire impossible");
                 reader = res.body.getReader();
               }
@@ -178,12 +189,46 @@ export class Uploads {
           },
         });
       }
+      // Ne publier la branche qu’après relecture et vérification de chaque
+      // volume. Les octets et les empreintes proviennent uniquement du Worker.
+      let verifiedParts;
+      if (source === "github") {
+        const [saved] = sql.exec("SELECT parts,ceiling FROM upload_lfs WHERE ticket=?", ticket);
+        verifiedParts = saved ? JSON.parse(saved.parts) : [];
+        let ceiling = saved?.ceiling ?? volume;
+        let done = verifiedParts.reduce((total, part) => total + part.size, 0);
+        const config = await locations.config(projects.get(id), source);
+        const git = await connectGit(projects.env, config, fresh);
+        while (done < size) {
+          const length = Math.min(size - done, ceiling);
+          const read = () => stream(done, length);
+          try {
+            const part = await git.uploadPart(read(), length, () => new Response(read()));
+            verifiedParts.push(part);
+            done += length;
+          } catch (error) {
+            if (!(error instanceof Response) || error.status !== 413 || length <= chunk) throw error;
+            // Une passerelle peut imposer une limite encore plus basse.
+            ceiling = Math.max(chunk, Math.floor(length / (2 * chunk)) * chunk);
+          }
+          fresh();
+          sql.exec(
+            "INSERT OR REPLACE INTO upload_lfs VALUES(?,?,?)",
+            ticket,
+            JSON.stringify(verifiedParts),
+            ceiling,
+          );
+          if (done < size && url.searchParams.has("step"))
+            return Response.json({ pending: true, verifiedBytes: done }, { status: 202 });
+        }
+      }
       const dest = new URL(url);
       dest.search = new URLSearchParams({ path, source });
       const upload = {
         method: "POST",
         headers: new Headers({ "Content-Length": String(size) }),
-        body: stream(),
+        verifiedParts,
+        body: verifiedParts ? null : stream(),
         replay: () => new Response(stream()),
       };
       const response = await projects.files(id, upload, dest, fresh);

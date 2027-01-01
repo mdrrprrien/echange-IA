@@ -1,4 +1,4 @@
-import { largeFiles, threshold, attributes, restoreAttributes, comparePaths } from "./lfs.js";
+import { largeFiles, threshold, physical, attributes, restoreAttributes, comparePaths } from "./lfs.js";
 import { previewRemote } from "./media.js";
 import { githubAccess, stop } from "./github-access.js";
 
@@ -97,7 +97,8 @@ export async function connectGit(env, project, check) {
   const repo = project.bucket.slice(7);
   const { api, meta, token } = await githubAccess(env, project.sql, repo, check);
   const branch = branchName(project.folder);
-  if (meta.default_branch === branch) stop("La branche du projet doit être distincte de la branche par défaut.");
+  if (meta.default_branch === branch)
+    stop("La branche du projet doit être distincte de la branche par défaut.");
   const ref = "/heads/" + branch;
   const head = async (optional = false) => {
     // Une absence est attendue avant la création. Une lecture obligatoire peut
@@ -107,11 +108,14 @@ export async function connectGit(env, project, check) {
     if (!row && optional) return null;
     for (const delay of [150, 450, 1000]) {
       if (row) break;
-      await new Promise(resolve => setTimeout(resolve, delay));
+      await new Promise((resolve) => setTimeout(resolve, delay));
       row = await lookup();
     }
     if (!row)
-      stop(`Branche « ${branch} » introuvable ou inaccessible dans « ${repo} » (404). Vérifiez le jeton du Worker. Si la branche a été supprimée, restaurez-la sur GitHub.`, 404);
+      stop(
+        `Branche « ${branch} » introuvable ou inaccessible dans « ${repo} » (404). Vérifiez le jeton du Worker. Si la branche a été supprimée, restaurez-la sur GitHub.`,
+        404,
+      );
     if (row.ref !== "refs" + ref || row.object?.type !== "commit") stop("Branche de projet invalide.");
     return sha(row.object.sha);
   };
@@ -134,7 +138,11 @@ export async function connectGit(env, project, check) {
     if (result.sha !== hash) stop("GitHub a renvoyé une empreinte différente.", 502);
     return hash;
   }
-  async function verify({ sha: id, size, oid }) {
+  async function verify({ sha: id, size, oid, parts }) {
+    if (parts) {
+      for (const part of parts) await lfs.verify(part);
+      return;
+    }
     if (oid) return lfs.verify({ oid, size });
     const file = await raw(id);
     const { writer, digest } = await startBlob(size);
@@ -167,17 +175,44 @@ export async function connectGit(env, project, check) {
       files.delete(".gitattributes");
       if (attr.size > 4 * 1024 * 1024) stop("Index LFS trop grand.");
       await restoreAttributes(files, await (await raw(attr.sha)).text());
+      for (const f of files.values()) if (f.parts) gitPath(f.path);
     }
     return { files, tree, commit, parents: info.parents, hasAttributes: !!attr };
   }
-  async function build(entries, parent = null, base = null, all = entries, hadAttrs = false) {
-    const tree = entries.map((e) => ({
+  async function build(
+    entries,
+    parent = null,
+    base = null,
+    all = entries,
+    hadAttrs = false,
+    previous = null,
+  ) {
+    // Réserver les noms physiques sans écraser un fichier ou un dossier existant.
+    const names = new Set(all.map((f) => f.path));
+    for (const file of all)
+      if (file.parts) {
+        for (const part of physical(file)) {
+          if (names.has(part.path)) stop("Nom de volume Git LFS déjà utilisé.");
+          names.add(part.path);
+        }
+      }
+    for (const name of names) {
+      for (let i = name.indexOf("/"); i >= 0; i = name.indexOf("/", i + 1))
+        if (names.has(name.slice(0, i))) stop("Conflit entre fichier et dossier GitHub.");
+    }
+    const changes = entries.filter((e) => !e.remove).flatMap(physical);
+    if (previous) {
+      const current = new Set(changes.map((f) => f.path));
+      for (const old of physical(previous))
+        if (!current.has(old.path)) changes.push({ path: old.path, remove: true });
+    } else changes.push(...entries.filter((e) => e.remove));
+    const tree = changes.map((e) => ({
       path: gitPath(e.path),
       sha: e.remove ? null : sha(e.sha),
       type: "blob",
       mode: "100644",
     }));
-    const tracked = all.filter((f) => f.oid).sort(comparePaths);
+    const tracked = all.filter((f) => f.oid || f.parts).sort(comparePaths);
     // Une branche sans fichiers utilisateur démarre avec notre seul index LFS.
     // Ne jamais dépendre de la création d’un arbre vide ou copier la branche par défaut.
     if (tracked.length || !all.length) {
@@ -209,16 +244,23 @@ export async function connectGit(env, project, check) {
       const created = await api("/git/refs", "POST", { ref: "refs" + ref, sha: sha(id) });
       // La réponse de création confirme déjà la branche et le commit. Éviter
       // une relecture immédiate qui pourrait encore répondre 404.
-      if (created.ref === "refs" + ref && created.object?.type === "commit" && created.object.sha === id) return;
+      if (created.ref === "refs" + ref && created.object?.type === "commit" && created.object.sha === id)
+        return;
     }
     if ((await head()) !== id) stop("La branche GitHub n’a pas pu être confirmée.");
   }
-  async function write(path, body, size, expected, replay) {
+  const uploadPart = (body, size, replay) => lfs.upload(body, size, null, putBlob, replay);
+  async function write(path, body, size, expected, replay, verifiedParts) {
     gitPath(path);
     const current = await snapshot(await head());
-    const file = { path, ...(await upload(body, size, expected, replay)) };
+    const data = verifiedParts
+      ? verifiedParts.length === 1
+        ? verifiedParts[0]
+        : { size, parts: verifiedParts }
+      : await upload(body, size, expected, replay);
+    const file = { path, ...data };
     const existing = current.files.get(path);
-    if (existing?.sha === file.sha && existing.oid === file.oid) return;
+    if (existing && !file.parts && existing.sha === file.sha && existing.oid === file.oid) return;
     // Refuser tout remplacement implicite d’un dossier par un fichier ou inversement.
     for (const key of current.files.keys())
       if (key.startsWith(path + "/") || path.startsWith(key + "/"))
@@ -230,16 +272,22 @@ export async function connectGit(env, project, check) {
       current.tree,
       [...current.files.values()],
       current.hasAttributes,
+      existing,
     );
     await publish(commit, current.commit);
   }
-  const read = (file, range) => (file.oid ? lfs.download(file, range) : raw(file.sha, range));
+  const read = (file, range) =>
+    file.parts
+      ? lfs.join(file.parts, file.size, range, sliceBody)
+      : file.oid
+        ? lfs.download(file, range)
+        : raw(file.sha, range);
   async function modified(path) {
-    const query = new URLSearchParams({sha:branch,path,per_page:"1"});
+    const query = new URLSearchParams({ sha: branch, path, per_page: "1" });
     const rows = await api("/commits?" + query);
     return Date.parse(rows[0]?.commit?.committer?.date) || null;
   }
-  return { head, read, upload, verify, snapshot, build, publish, write, modified };
+  return { head, read, upload, uploadPart, verify, snapshot, build, publish, write, modified };
 }
 
 export async function gitRemote(
@@ -254,7 +302,14 @@ export async function gitRemote(
     stop("Chemin hors projet.", 403);
   const git = await connectGit(env, project, check);
   if (request.method === "POST") {
-    await git.write(path.slice(prefix.length), request.body, size, expected, request.replay);
+    await git.write(
+      path.slice(prefix.length),
+      request.body,
+      size,
+      expected,
+      request.replay,
+      request.verifiedParts,
+    );
     return Response.json({ path, size }, { status: 201 });
   }
   const { files } = await git.snapshot(await git.head());

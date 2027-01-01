@@ -199,7 +199,7 @@ export class Locations {
             confirmed.contentSha1 !== saved.contentSha1) stop("Copie B2 non confirmée. Source conservée.");
         current.files.delete(path);
         const commit = await git.build([{path,remove:true}],current.commit,current.tree,
-          [...current.files.values()],current.hasAttributes);
+          [...current.files.values()],current.hasAttributes,file);
         if ((await b2.stat(path))?.fileId !== saved.fileId) stop("La copie B2 a changé. Source conservée.");
         await git.publish(commit,current.commit);
         sql.exec("DELETE FROM git_dates WHERE project=? AND path=?",id,path);
