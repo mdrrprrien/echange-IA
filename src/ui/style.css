@@ -3109,3 +3109,25 @@ a.inlineFile svg:last-child {
 @media (max-width: 480px) {
   #githubForm .sheetButtons button { flex: 1 1 100%; }
 }
+
+#sshDialog { width: 540px; }
+#sshForm label, #sshForm select, #sshConfig label { margin-block: 10px 6px; }
+#sshForm select { width: 100%; border: 1px solid var(--faint); }
+#sshForm .sshCheck, #sshConfig .sshCheck {
+  display: flex;
+  gap: 10px;
+  align-items: flex-start;
+  font: 500 14px/1.5 var(--sans);
+}
+#sshForm .sshCheck input, #sshConfig .sshCheck input {
+  flex: none;
+  width: 18px;
+  height: 18px;
+  margin: 2px 0;
+  accent-color: var(--green);
+}
+.sshInput { -webkit-text-security: disc; font: 14px/1.4 var(--mono); }
+#sshTarget, #sshSource, #sshStatus { overflow-wrap: anywhere; }
+#sshTarget { background: #edf4ef; border-radius: 9px; padding: 10px 12px; }
+#sshSaved { color: var(--green); }
+#sshError:not(:empty) { padding-top: 12px; }

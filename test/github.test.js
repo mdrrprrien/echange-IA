@@ -1,6 +1,7 @@
+import { estimateMove } from "../src/move.js";
 import { test, after } from "node:test";
 import assert from "node:assert/strict";
-import { createHash, randomBytes } from "node:crypto";
+import { createHash, randomBytes, generateKeyPairSync } from "node:crypto";
 import { Miniflare, Response, convertV4MiniflareOptions } from "miniflare";
 
 const origin = "https://salon.test";
@@ -16,7 +17,7 @@ const options = (bindings, outboundService) =>
     bindings: { TOKEN_ENCRYPTION_KEY: encryptionKey, ...bindings },
     outboundService,
   });
-const mf = new Miniflare(options({ ADMIN_USERNAME: username, ADMIN_PASSWORD: password }));
+let mf = new Miniflare(options({ ADMIN_USERNAME: username, ADMIN_PASSWORD: password }));
 after(() => mf.dispose());
 
 function call(path, { method = "GET", token, cookie, data, body, headers } = {}) {
@@ -607,4 +608,127 @@ test("Réglages GitHub administrateur, rotation, persistance et conservation des
   await mf.setOptions(options(local, mock));
   await status(adminFile(), 200);
   assert.deepEqual([...first.unexpected, ...second.unexpected], []);
+});
+
+test("Temps restant · inventaire, moyennes par étape et fin du nettoyage", () => {
+  const timings = { list: { ms: 1000, count: 1 }, upload: { ms: 4000, count: 2 } };
+  const estimate = (phase, done) => estimateMove({ phase, total: 3, done, timings });
+  assert.equal(estimate("list", 0), null);
+  assert.equal(estimate("upload", 1) - estimate("upload", 2), 2);
+  assert.ok(estimate("verify", 2) > estimate("clean", 2));
+  assert.equal(estimate("clean", 3), 1);
+  assert.equal(estimate("done", 3), 0);
+});
+
+// setOptions conserve le SQLite des tests précédents, y compris les dépôts enregistrés.
+async function isolated(t) {
+  const previous = mf;
+  mf = new Miniflare(options(bindings));
+  t.after(async () => {
+    await mf.dispose();
+    mf = previous;
+  });
+  return setup(t);
+}
+
+function temporaryKey() {
+  return generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" });
+}
+
+test("SSH des IA · clé distincte, messages protégés, autorisation par projet et retrait", async t => {
+  const { create, admin, key } = await isolated(t);
+  const { id } = await (await status(create("atelier"), 201)).json();
+  const other = (await (await status(create("atelier2"), 201)).json()).id;
+  const a = await key(id), b = await key(id, "B"), c = await key(id, "C");
+  const outsider = await key(other);
+  const target = "?project=" + id;
+  const agents = data => admin("github/agents" + target, { repo, folder: "atelier", confirm: true, revision: null, ...data });
+  const ssh = token => call("/api/github/ssh", { method:"POST", token });
+  const message = () => admin("messages" + target, { text: "@cerveau Travaille sur le projet" });
+  await status(message(), 409);
+  await status(agents({ action: "grant", deployKey: "ssh-ed25519 clé publique" }), 400);
+  const secret = temporaryKey();
+  await status(agents({ action: "grant", deployKey: secret, repo:"test/inconnu" }), 409);
+  await status(agents({ action: "grant", deployKey: secret, confirm:false }), 400);
+  const saved = await (await status(agents({ action: "grant", deployKey: secret }), 200)).json();
+  assert.ok(saved.deployAuthorized);
+  await status(message(), 201);
+  await status(admin("messages" + target, { text: "Clé envoyée par erreur " + secret }), 400);
+  await status(ssh(outsider), 409);
+  await status(call("/api/github/ssh", { token:a }), 404);
+  await status(call("/api/github/ssh?project=" + other, { method:"POST", token:a }), 403);
+  for (const token of [a,b,c]) {
+    const response = await status(ssh(token), 200);
+    assert.equal(response.headers.get("cache-control"), "no-store");
+    const result = await response.json();
+    assert.equal(result.remote, "git@github.com:" + repo + ".git");
+    assert.equal(result.branch, "projet-atelier");
+    assert.ok(result.privateKey === secret);
+    for (const path of ["events","github","project","start"]) {
+      const r = await status(call("/api/" + path, { token, method:path === "start" ? "POST":"GET" }), 200);
+      assert.doesNotMatch(await r.text(), /PRIVATE KEY|github-fake|privateKey":/);
+    }
+  }
+  assert.doesNotMatch(await (await admin("events" + target)).text(), /PRIVATE KEY|github-fake/);
+  await status(agents({ action:"withdraw", revision:saved.deployRevision }), 200);
+  await status(ssh(a), 409);
+  await status(message(), 409);
+  await status(agents({ action:"grant", revision:saved.deployRevision }), 200);
+  const remove = { action: "save", repo, revision: 0, removeDeploy: true };
+  await status(admin("github", remove), 409);
+  await status(admin("github", { ...remove, deployRevision: saved.deployRevision }), 200);
+  await status(ssh(a),409);
+});
+
+test("Délégation GitHub · un ordre explicite, un agent, étapes vérifiées, reprise et estimation", async t => {
+  const { admin, create, key, version, refs, deletes } = await isolated(t);
+  version("ancien/film.txt", "Projet");
+  version("autre/film.txt", "À préserver");
+  const { id } = await (await status(create("ancien",{bucket:"bucket-demo",alias:"GIT"}),201)).json();
+  const a = await key(id), b = await key(id,"B");
+  const post = (token, event) => call("/api/github/move", { method:"POST",token,data:{event,repo:"test/intrus",action:"keep"} });
+  await status(post(a,1),403);
+  await status(call("/api/state",{method:"POST",token:a,data:{state:"running"}}),200);
+  const secret = temporaryKey();
+  const config = await (await status(admin("github", {action:"save",repo,revision:0,deployKey:secret}),200)).json();
+  assert.ok(config.sshRevisions[repo.toLowerCase()]);
+  const p = (await (await admin("events?project="+id)).json()).project;
+  const delegate = (patch={}) => admin("github/agents?project="+id,{action:"request",folder:"ancien",agent:"A",repo,
+    confirm:true, revision:p.deployRevision, deleteVerifiedSource:true,...patch});
+  await status(delegate({deleteVerifiedSource:false}),400);
+  const request = (await (await status(delegate(),200)).json()).githubRequest;
+  await status(post(b,request.event),403);
+  await status(post(a,request.event+1),403);
+  await status(delegate({action:"withdraw"}),200);
+  await status(post(a,request.event),403);
+  const { event } = (await (await status(delegate(),200)).json()).githubRequest;
+  await status(delegate(),409);
+  let progress = await (await status(post(a,event),202)).json();
+  assert.equal(progress.etaSeconds,null);
+  assert.equal(progress.phase,"list");
+  await status(call("/api/github/ssh",{token:a,method:"POST"}),409);
+  let measured = false;
+  for(let i=0; i<20 && progress.phase!=="done"; i++) {
+    const res = await post(a,event);
+    if (![200,202].includes(res.status)) assert.fail(progress.phase + " HTTP " + res.status + " " + await res.text());
+    progress = await res.json();
+    if(progress.phase==="upload"){
+      const state = (await (await admin("events?project="+id)).json()).project;
+      assert.equal(state.move.etaSeconds,progress.etaSeconds);
+      assert.ok(progress.etaSeconds>0);
+      assert.equal(state.state,"paused");
+      measured=true;
+    }
+  }
+  assert.ok(measured);
+  assert.equal(progress.phase,"done");
+  assert.equal(progress.etaSeconds,0);
+  assert.ok(refs.has("projet-ancien"));
+  assert.deepEqual(deletes,["1"]);
+  await status(post(a,event),403);
+  const statusData = await (await call("/api/github",{token:a})).json();
+  assert.equal(statusData.request,null);
+  assert.equal(statusData.ssh,true);
+  await status(call("/api/github/ssh",{token:a,method:"POST"}),200);
+  assert.equal((await (await call("/api/project",{token:a})).json()).state,"ready");
 });

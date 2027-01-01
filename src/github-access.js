@@ -1,3 +1,4 @@
+import { keyRevision, prepareKey, replaceKey } from "./deploy.js";
 import { seal, unseal } from "./tokens.js";
 
 export function stop(message, status = 409) {
@@ -39,7 +40,13 @@ export function githubSettings(env, sql) {
   const original = fallback(env);
   if (original && !repositories.some((name) => name.toLowerCase() === original.toLowerCase()))
     repositories.push(original);
-  return { repo: repositories[0] ?? null, repositories, revision: rows[0]?.revision ?? 0 };
+  const keys = sql.exec("SELECT repo,revision FROM github_deploy_keys ORDER BY repo").toArray();
+  const sshRevisions = Object.fromEntries(keys.map(k => [k.repo.toLowerCase(), k.revision]));
+  return {
+    repo: repositories[0] ?? null, repositories,
+    ...(keys.length ? { sshRevisions } : {}),
+    revision: rows[0]?.revision ?? 0,
+  };
 }
 
 async function savedToken(env, sql, repo) {
@@ -113,10 +120,14 @@ export async function configureGithub(env, sql, data, check) {
   if (replacement && !/^[!-~]{1,1024}$/.test(replacement)) stop("Jeton GitHub invalide.", 400);
   const fresh = () => {
     check();
-    if (action === "save" && revision !== githubSettings(env, sql).revision)
+    const changesKey = data.deployKey || data.removeDeploy === true;
+    if (action === "save" && (revision !== githubSettings(env, sql).revision ||
+        (changesKey && (data.deployRevision ?? null) !== keyRevision(sql, repo))))
       stop("La configuration GitHub a changé. Fermez puis rouvrez les réglages.");
   };
   fresh();
+  if (data.deployKey && data.removeDeploy) stop("Choisissez entre retrait et remplacement.", 400);
+  const key = await prepareKey(env, repo, data.deployKey);
   const token = replacement || (await savedToken(env, sql, repo));
   const { api, meta } = await open(repo, token, fresh);
   if (meta.permissions?.push === false) stop("L’accès en écriture au dépôt GitHub est requis.");
@@ -139,5 +150,9 @@ export async function configureGithub(env, sql, data, check) {
     sealed,
     revision + 1,
   );
+  if (data.removeDeploy === true) {
+    sql.exec("DELETE FROM github_deploy_keys WHERE repo=?", repo);
+    sql.exec("DELETE FROM github_grants WHERE repo=?", repo);
+  } else replaceKey(sql, repo, key);
   return githubSettings(env, sql);
 }

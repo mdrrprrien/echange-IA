@@ -2,8 +2,30 @@ import { repository, stop } from "./github-access.js";
 import { connectGit, github, gitPath } from "./github.js";
 import { connectB2, relativePath } from "./storage.js";
 
-function progress({ phase, done, total }) {
-  return { phase, done, total };
+// Moyennes par phase sur les appels terminés. Le temps passé hors ligne,
+// les requêtes en échec et les pauses entre deux reprises ne sont pas comptés.
+export function estimateMove(state) {
+  const { phase, done, total, timings = {} } = state;
+  if (phase === "done") return 0;
+  if (phase === "list") return null;
+  const pages = Math.max(1, Math.ceil(total / 500));
+  const counts = { upload: total + 1, tree: 1, verify: total + 1, compare: pages, publish: 1, clean: total + 1 };
+  const average = key => timings[key]?.ms / timings[key]?.count;
+  const base = average("list") || average("start") || average("upload") || average(phase);
+  if (!base) return null;
+  const costs = { verify: average("upload"), clean: average("list"), publish: average("tree") };
+  let remaining = 0, reached = false;
+  for (const [step, count] of Object.entries(counts)) {
+    if (step === phase) reached = true;
+    if (!reached) continue;
+    const finished = step !== phase ? 0 : phase === "compare" ? Math.floor(done / 500) : done;
+    remaining += Math.max(0, count - finished) * (average(step) || costs[step] || base);
+  }
+  return Math.max(1, Math.ceil(remaining / 1000));
+}
+function progress(state) {
+  const { phase, done, total } = state;
+  return { phase, done, total, etaSeconds: estimateMove(state) };
 }
 export function moveStatus(sql, id, internal = false) {
   const [row] = sql.exec("SELECT state FROM git_moves WHERE project=?", id);
@@ -12,6 +34,9 @@ export function moveStatus(sql, id, internal = false) {
   return internal ? state : { ...progress(state), repo: state.repo };
 }
 function clear(sql, id) {
+  const state = moveStatus(sql, id, true);
+  if (state?.resume) sql.exec("UPDATE projects SET state='ready' WHERE id=? AND state='paused'", id);
+  sql.exec("UPDATE github_grants SET executor=NULL,requestId=NULL,source=NULL WHERE project=?", id);
   sql.exec("DELETE FROM git_versions WHERE project=?", id);
   sql.exec("DELETE FROM git_moves WHERE project=?", id);
 }
@@ -26,11 +51,16 @@ function verifyTree(snapshot, expected) {
 }
 
 // Une page ou une version par appel. La progression survit aux fermetures du navigateur.
-export async function moveProject(projects, id, data, check) {
+export async function moveProject(projects, id, data, check, delegation = null) {
   const { sql, env, storage } = projects;
   const p = projects.get(id);
   let state = moveStatus(sql, id, true);
+  const started = Date.now(), phase = state?.phase ?? "start";
   const save = () => {
+    check();
+    const timing = ((state.timings ??= {})[phase] ??= { ms: 0, count: 0 });
+    timing.ms += Math.max(1, Date.now() - started);
+    timing.count++;
     sql.exec(
       "INSERT OR REPLACE INTO git_moves(project,bucket,state) VALUES(?,?,?)",
       id,
@@ -41,7 +71,10 @@ export async function moveProject(projects, id, data, check) {
   };
   if (data.action === "cancel") {
     if (!state || state.phase === "clean") stop("Impossible d’annuler après le changement de stockage.");
-    storage.transactionSync(() => clear(sql, id));
+    storage.transactionSync(() => {
+      if (state.requestId) sql.exec("DELETE FROM github_grants WHERE project=?", id);
+      clear(sql, id);
+    });
     return Response.json({ cancelled: true });
   }
   if (data.action === "keep") {
@@ -55,15 +88,16 @@ export async function moveProject(projects, id, data, check) {
     });
   }
   if (!state) {
+    const destination = delegation?.repo ?? repository(env, sql);
     if (
       data.action !== "start" ||
       !p.bucket ||
       github(p.bucket) ||
       data.folder !== p.folder ||
-      data.repo !== repository(env, sql)
+      data.repo !== destination
     )
       stop("Confirmez le dossier B2 et le dépôt de destination.");
-    if (p.state === "running") stop("Mettez le projet en pause avant le déplacement.");
+    if (p.state === "running" && !delegation) stop("Mettez le projet en pause avant le déplacement.");
     if (
       sql
         .exec("SELECT 1 FROM history_imports WHERE source=? AND expires>? LIMIT 1", id, Date.now())
@@ -74,7 +108,8 @@ export async function moveProject(projects, id, data, check) {
       phase: "list",
       source: p.bucket,
       alias: p.alias,
-      repo: repository(env, sql),
+      repo: destination,
+      requestId: delegation?.requestId,
       done: 0,
       total: 0,
     };
@@ -89,10 +124,19 @@ export async function moveProject(projects, id, data, check) {
   check();
   if (data.action === "start") {
     if (await git.head(true)) stop("La branche GitHub de ce projet existe déjà.");
-    if (projects.get(id).bucket !== p.bucket || projects.get(id).state === "running")
+    if (projects.get(id).bucket !== p.bucket || projects.get(id).state !== p.state)
       stop("Le projet a changé.");
+    check();
     state.bucketId = b2.access.bucketId;
-    return save();
+    return storage.transactionSync(() => {
+      if (delegation && p.state === "running") {
+        state.resume = true;
+        sql.exec("UPDATE projects SET state='paused',alert=NULL,reminded=NULL WHERE id=?", id);
+        sql.exec("DELETE FROM brain_sessions WHERE project=?", id);
+        projects.notice(id, "pause", "Transfert GitHub demandé par l’utilisateur. Production suspendue.");
+      }
+      return save();
+    });
   }
   if (b2.access.bucketId !== state.bucketId) stop("Le bucket source a changé.");
   const changed = () => stop("Le contenu B2 a changé. Aucun fichier non vérifié ne sera supprimé.");
@@ -274,6 +318,6 @@ export async function moveProject(projects, id, data, check) {
     sql.exec("DELETE FROM b2_connections WHERE project=?", id);
     clear(sql, id);
     projects.notice(id, "folder", "Déplacement vers GitHub vérifié. Le dossier B2 est vide.");
-    return Response.json({ phase: "done", total: state.total });
+    return Response.json({ phase: "done", total: state.total, etaSeconds: 0 });
   });
 }

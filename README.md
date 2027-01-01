@@ -311,9 +311,19 @@ Le tableau de bord affiche l’incident même si Muse est absente. Cliquez sur l
 
 **Conservation des accès.** Seul l’administrateur peut modifier ces réglages. Le Worker chiffre chaque jeton avec le secret Cloudflare `TOKEN_ENCRYPTION_KEY` et le conserve dans SQLite. Le formulaire ne récupère jamais le jeton enregistré. Les éventuels secrets Cloudflare `GITHUB_REPOSITORY` et `GITHUB_TOKEN` restent utilisables pour leur dépôt tant que le tableau de bord ne fournit pas de jeton de remplacement. L’enregistrement sur le site ne modifie pas les secrets Cloudflare.
 
-Pour un dossier `film-ete`, le Worker réserve la branche indépendante `projet-film-ete`. Les fichiers se trouvent à sa racine. Il refuse de réutiliser une branche existante et ne pousse jamais de force. L’application continue à servir les liens `[titre](b2:chemin)`, les téléchargements et les aperçus. Cerveau utilise toujours `/api/storage` ou les commandes `dossier`, `deposer` et `retirer`. Muse et Twin conservent leurs droits habituels sur les pièces du fil. Les agents ne reçoivent ni clé GitHub ni commande de gestion Git.
+Pour un dossier `film-ete`, le Worker réserve la branche indépendante `projet-film-ete`. Les fichiers se trouvent à sa racine. Il refuse de réutiliser une branche existante et ne pousse jamais de force. L’application continue à servir les liens `[titre](b2:chemin)`, les téléchargements et les aperçus. Cerveau utilise toujours `/api/storage` ou les commandes `dossier`, `deposer` et `retirer`. Muse et Twin conservent leurs droits habituels sur les pièces du fil.
 
 À partir de **10 Mio inclus**, le Worker calcule le SHA-256, transfère le contenu par le [protocole Git LFS](https://github.com/git-lfs/git-lfs/blob/main/docs/api/batch.md), relit l’objet et écrit le pointeur et les règles de suivi. Le gestionnaire montre le fichier original. Pour retrouver les médias dans un clone local, installez Git LFS. Le Worker réserve les chemins `.git`, `.gitattributes`, `.lfsconfig` et `.github/workflows`. Les dossiers vides ne sont pas représentés par Git. Les envois via le tableau de bord et les agents restent limités à **90 Mio par fichier**.
+
+### Donner un accès SSH direct aux IA
+
+Le jeton du Worker sert aux opérations du site, aux déplacements et à Git LFS. La clé SSH des IA est distincte. Elle est facultative à la configuration du dépôt et pour un déplacement manuel. Sur un projet GitHub, le site la demande avant le premier message ou la première réponse aux IA. Une fois l’accès autorisé pour cette conversation, vous pouvez continuer à écrire sans ressaisir la clé.
+
+1. Générez une paire SSH dédiée au dépôt, par exemple une clé Ed25519 au format OpenSSH sans phrase secrète. Sur GitHub, ouvrez **Settings → Deploy keys → Add deploy key**, ajoutez la partie publique et cochez **Allow write access**. [Documentation GitHub](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys).
+2. Collez la partie privée dans **Accès API → Configurer GitHub** ou dans la fenêtre SSH au premier envoi. Le Worker la chiffre avec `TOKEN_ENCRYPTION_KEY`. Le test de connexion vérifie le jeton du Worker. Pour la clé, seul le format est contrôlé. GitHub vérifie les droits au moment du push.
+3. Vérifiez le dépôt et la branche puis confirmez pour cette conversation. Chaque IA active de ce projet peut récupérer la clé avec son propre token. La clé reste hors du fil et des prompts. Les guides demandent aux IA de pousser uniquement sur la branche du projet.
+
+**Une clé en écriture couvre tout le dépôt, y compris les autres branches.** L’autorisation par conversation limite la distribution de la clé. Pour arrêter cette distribution, ouvrez **Projet**. Le remplacement ou le retrait depuis **Configurer GitHub** annule les autorisations et demandes liées à cette clé sur tous les projets du dépôt. Pour invalider aussi les copies déjà distribuées, supprimez la clé publique sur GitHub.
 
 ### Déplacer un dossier B2 vers GitHub
 
@@ -323,6 +333,12 @@ Pour un dossier `film-ete`, le Worker réserve la branche indépendante `projet-
 2. Le Worker inventorie les versions du préfixe exact `dossier/`, y compris les fichiers absents du fil. Il enregistre les versions antérieures et les contenus masqués dans le commit parent sous `versions/<numéro>/<chemin>`. Seuls les fichiers actuellement visibles apparaissent dans le dernier commit. Un fichier incompatible ou de plus de **2 Go** bloque le déplacement avant toute suppression. Les versions volumineuses sont relues directement depuis B2 pour alimenter LFS.
 3. Le Worker compare les chemins, les tailles et les empreintes, relit les contenus Git et LFS, puis contrôle à nouveau l’inventaire B2. Après publication et contrôle de la branche, il bascule le projet sur GitHub. Les messages, notes, tokens et pièces locales restent dans le Worker.
 4. Le Worker supprime uniquement les versions inventoriées par nom et identifiant, des anciennes aux plus récentes. Il contrôle la branche avant chaque suppression et vérifie que le préfixe est vide à la fin. Un nouveau fichier B2 inattendu reste intact.
+
+Après l’inventaire, le site estime le temps restant à partir des durées observées par étape et du nombre de versions. Cette estimation évolue à chaque réponse. Les pauses entre les appels sont exclues. Une grosse vidéo ou un changement de débit peut faire varier le résultat.
+
+**Pour déléguer le déplacement**, ouvrez **Projet → Demander à une IA** ou envoyez la commande seule dans le fil, sans pièce jointe. `/github` choisit Cerveau par défaut. Vous pouvez aussi écrire `/github @cerveau`, `/github @muse` ou `/github @twin`. Vérifiez la destination et confirmez séparément l’accès SSH des IA et la suppression des versions B2 après vérification. La demande peut être retirée avant son démarrage.
+
+L’IA désignée doit être en cours d’exécution pour prendre en charge la demande. Elle pilote les étapes du Worker avec son token. Le Worker met en pause la production active et conserve la progression. Après interruption, l’IA peut reprendre la même demande ou vous pouvez reprendre le déplacement dans **Projet**. Une fois le transfert terminé, la clé devient accessible aux IA autorisées. Si le Worker avait suspendu un projet actif, il le remet en état `ready`.
 
 Avant la bascule, **Annuler le déplacement** conserve le projet sur B2. Des objets déjà transférés peuvent rester sur GitHub ou dans LFS. Après la bascule, si le nettoyage s’interrompt, reprenez-le ou choisissez **Conserver le reste sur B2** pour arrêter les suppressions et rouvrir le projet sur GitHub. Cette action ne restaure aucune version déjà supprimée.
 
@@ -364,6 +380,9 @@ Toutes les routes utilisent le token de la conversation. Les chemins et noms pas
 | `GET /api/jobs/42` | État, brief et éventuel fichier de la demande 42 |
 | `POST /api/jobs` | A, demande de génération |
 | `POST /api/jobs/42` | B ou C, réservation ou livraison. A, annulation |
+| `GET /api/github` | État SSH, demande autorisée et progression du déplacement, sans secret |
+| `POST /api/github/move` | IA désignée uniquement, corps `{"event":42}` avec le numéro de la demande. Répéter séquentiellement tant que le statut vaut 202 |
+| `POST /api/github/ssh` | IA autorisée sur le projet GitHub, sans corps. Renvoie `repo`, `remote`, `branch` et `privateKey`. Ne jamais afficher ni journaliser cette réponse |
 | `GET /api/bucket` ou `POST /api/bucket?path=…` | A, chemins complets dans le préfixe autorisé, limité au dossier du projet sur GitHub ou sur un bucket partagé |
 | `GET /api/project` | Fiche du projet |
 | `GET /api/context` | A, état de reprise avec `project`, `checkpoint`, `notes`, `events` et `questions` |

@@ -204,11 +204,16 @@ function feedbackGit(text, error = false) {
   $("githubFeedback").textContent = text;
 }
 function busyGit(busy) {
-  gitRepo.disabled = gitToken.disabled = $("githubCheck").disabled = $("githubSave").disabled = busy;
+  $("githubKey").disabled = $("removeKey").disabled = gitRepo.disabled = gitToken.disabled = $("githubCheck").disabled = $("githubSave").disabled = busy;
 }
 function tokenHint() {
   const name = gitRepo.value.trim().toLowerCase();
   const saved = gitSettings?.repositories.some((repo) => repo.toLowerCase() === name);
+  const ssh = gitSettings?.sshRevisions?.[name];
+  $("removeKeyRow").hidden = !ssh;
+  $("githubKeyHint").textContent = ssh
+    ? "Clé enregistrée. Laissez vide pour la conserver ou collez une nouvelle clé."
+    : "Facultative pour le Worker. Nécessaire pour écrire aux IA depuis un projet GitHub.";
   gitToken.required = !saved;
   gitToken.placeholder = saved ? "Jeton déjà configuré" : "Coller le jeton privé";
   $("githubTokenHint").textContent = saved
@@ -216,13 +221,18 @@ function tokenHint() {
     : "Utilisez un jeton limité à ce dépôt avec Contents en lecture et écriture.";
   feedbackGit("");
 }
-gitRepo.oninput = tokenHint;
+gitRepo.oninput = () => {
+  $("githubKey").value = "";
+  $("removeKey").checked = false;
+  tokenHint();
+};
 gitToken.oninput = () => feedbackGit("");
 function resetGit() {
   ++gitView;
   gitSettings = null;
   busyGit(false);
-  gitRepo.value = gitToken.value = "";
+  gitRepo.value = gitToken.value = $("githubKey").value = "";
+  $("removeKey").checked = $("sshConfig").open = false;
   $("githubRepos").replaceChildren();
   feedbackGit("");
 }
@@ -234,10 +244,10 @@ for (const button of document.querySelectorAll("[data-github]")) {
     resetGit();
     // Ouvrir pendant le geste tactile. Les synchronisations du fil ne doivent
     // jamais remplacer une valeur en cours de saisie.
-    const repo = project.githubDefault || null;
+    const repo = button.id === "githubProject" ? project.githubRepo : project.githubDefault || null;
     gitSettings = gitDefaults ?? { repo, repositories: repo ? [repo] : [] };
     $("githubRepos").replaceChildren(...gitSettings.repositories.map((name) => new Option(name, name)));
-    gitRepo.value = gitSettings.repo || "";
+    gitRepo.value = repo || gitSettings.repo || "";
     tokenHint();
     gitDialog.showModal();
     gitRepo.focus();
@@ -259,18 +269,21 @@ async function configureGit(action) {
       action,
       repo: gitRepo.value.trim(),
       token: gitToken.value.trim(),
+      deployKey: $("githubKey").value.trim(),
+      removeDeploy: $("removeKey").checked,
+      deployRevision: gitSettings.sshRevisions?.[gitRepo.value.trim().toLowerCase()] ?? null,
       revision: gitSettings.revision,
     });
     if (view !== gitView || !gitDialog.open) return;
     if (action === "test") {
-      feedbackGit("Dépôt privé et branche principale accessibles. Aucun fichier créé.");
+      feedbackGit("Dépôt accessible par le Worker. Le test ne vérifie pas les droits SSH sur GitHub.");
       return;
     }
     gitToken.value = "";
     gitDialog.close();
     gitDefaults = result;
     project.githubDefault = result.repo;
-    if (project.storage !== "github" && !project.move) project.githubRepo = result.repo;
+    if (project.storage !== "github" && !project.move && !project.githubRequest) project.githubRepo = result.repo;
     showGitDefault();
     if ($("editor").open) {
       b2Hint();
@@ -605,6 +618,98 @@ async function toggleProducer(id, agent, stopped) {
     button.disabled = false;
   }
 }
+let sshPending = null;
+const sshDialog = $("sshDialog");
+sshDialog.onclose = () => {
+  const pending = sshPending;
+  sshPending = null;
+  $("sshForm").reset();
+  $("sshPrivate").value = "";
+  $("sshSubmit").disabled = false;
+  pending?.resolve(sshDialog.returnValue === "ok" && pending.epoch === epoch);
+};
+function githubAccess(action, agent = "A") {
+  const p = project;
+  if (action === "message" && (p.storage !== "github" || p.deployAuthorized)) return true;
+  const move = action === "request";
+  if (move && p.storage !== "b2") throw Error("Le déplacement vers GitHub concerne un projet sur B2.");
+  if (!p.githubRepo) throw Error("Configurez le dépôt GitHub dans Accès API.");
+  if (p.move || p.githubRequest) throw Error("Un déplacement est déjà demandé ou en cours.");
+  if (sshPending) return false;
+  $("sshForm").reset();
+  $("sshError").textContent = "";
+  $("sshTitle").textContent = move ? "Confier le transfert à une IA" : "Accès SSH des IA";
+  $("sshTarget").textContent = p.githubRepo + " · " + (p.githubBranch || "projet-" + p.folder);
+  $("sshSource").textContent = "Source · " + p.bucket + "/" + p.folder + "/. Arrêtez les envois directs sur B2. Le Worker suspendra le travail en cours pendant le déplacement.";
+  $("sshAgentRow").hidden = $("sshDeleteRow").hidden = !move;
+  $("sshDelete").required = move;
+  $("sshAgent").replaceChildren(...agents.map(a => {
+    const option = new Option(names[a.id] + (a.created ? "" : " · sans token"), a.id);
+    option.disabled = !a.created;
+    return option;
+  }));
+  $("sshAgent").value = agent;
+  $("sshNew").hidden = !!p.deployRevision;
+  $("sshSaved").hidden = !$("sshNew").hidden;
+  $("sshPrivate").required = !p.deployRevision;
+  $("sshSubmit").textContent = move ? "Envoyer la demande" :
+    action === "message" ? "Autoriser et envoyer" : "Autoriser l’accès";
+  sshDialog.returnValue = "";
+  sshDialog.showModal();
+  return new Promise(resolve => {
+    sshPending = { resolve, epoch, data: { action: move ? "request" : "grant",
+      repo: p.githubRepo, folder: p.folder, revision: p.deployRevision } };
+  });
+}
+$("sshForm").onsubmit = async e => {
+  e.preventDefault();
+  const view = sshPending;
+  if (!view || $("sshSubmit").disabled) return;
+  $("sshSubmit").disabled = true;
+  $("sshError").textContent = "";
+  try {
+    const result = await request("github/agents", "POST", {
+      ...view.data, agent: $("sshAgent").value, deployKey: $("sshPrivate").value.trim(),
+      confirm: $("sshAllow").checked, deleteVerifiedSource: $("sshDelete").checked,
+    });
+    if (view !== sshPending || view.epoch !== epoch || !sshDialog.open) return;
+    project = result;
+    sshDialog.close("ok");
+    if ($("projectSheet").open) showInfo();
+    if (view.data.action === "request") notify({ message: "Demande envoyée à " + names[result.githubRequest.agent] + "." });
+    sync();
+  } catch (error) {
+    if (view === sshPending) $("sshError").textContent = error.message;
+  } finally {
+    if (view === sshPending) $("sshSubmit").disabled = false;
+  }
+};
+async function manageSSH(move) {
+  const p = project;
+  try {
+    if (move ? !p.githubRequest : !p.deployAuthorized) return await githubAccess(move ? "request" : "grant");
+    if (!confirm(move ? "Retirer la demande de déplacement ?" :
+      "Couper la distribution de cette clé à ce projet ? Pour invalider les copies déjà reçues, retirez aussi la clé publique sur GitHub.")) return;
+    project = await request("github/agents", "POST", {
+      action: "withdraw", repo: p.githubRepo, folder: p.folder, revision: p.deployRevision,
+    });
+    showInfo();
+    await sync();
+  } catch (error) {
+    $("projectError").textContent = error.message;
+  }
+}
+$("moveAgent").onclick = () => manageSSH(true);
+$("sshManage").onclick = () => manageSSH(false);
+
+function remaining(seconds) {
+  if (!Number.isFinite(seconds)) return "Estimation en cours…";
+  const minutes = Math.ceil(seconds / 60);
+  if (seconds < 60) return "Temps restant estimé à " + seconds + " s";
+  if (minutes < 60) return "Temps restant estimé à " + minutes + " min";
+  return "Temps restant estimé à " + Math.floor(minutes / 60) + " h " + (minutes % 60) + " min";
+}
+
 let moving = false;
 function moveProgress(move) {
   const steps = {
@@ -622,10 +727,20 @@ function moveProgress(move) {
       ? " · " + move.total
       : move.total
         ? " · " + move.done + " / " + move.total
-        : "")
+        : "") + " · " + remaining(move.etaSeconds)
   );
 }
 function showMove(p) {
+  $("sshPanel").hidden = p.storage !== "github" || !!p.move;
+  $("sshStatus").textContent = p.deployAuthorized ? "Clé du dépôt accessible aux IA de ce projet." :
+    "Avant le premier message, autorisez une clé dédiée à ce dépôt.";
+  $("sshManage").textContent = p.deployAuthorized ? "Retirer l’accès SSH" : "Autoriser l’accès SSH";
+  $("moveAgent").hidden = !!p.move || moving;
+  $("moveAgent").disabled = !p.githubRepo;
+  $("moveAgent").textContent = p.githubRequest ? "Retirer la demande" : "Demander à une IA";
+  $("moveAgentStatus").textContent = p.githubRequest
+    ? (p.move ? "Transfert confié à " : "Demande en attente · ") + names[p.githubRequest.agent]
+    : "Vous pouvez aussi saisir /github dans le fil. L’IA doit être active pour exécuter la demande.";
   $("movePanel").hidden = p.storage !== "b2" && !p.move;
   $("moveLocation").textContent = p.githubRepo
     ? p.githubRepo + " · projet-" + p.folder
@@ -635,7 +750,7 @@ function showMove(p) {
     : p.state === "running"
       ? "Mettez le projet en pause pour le déplacer."
       : "Arrêtez les envois directs vers B2 et gardez cette page ouverte. En cas de coupure, reprenez ici.";
-  $("moveGit").disabled = moving || !p.githubRepo || p.state === "running";
+  $("moveGit").disabled = moving || !p.githubRepo || p.state === "running" || (!!p.githubRequest && !p.move);
   $("moveGit").textContent = moving
     ? "Déplacement en cours…"
     : p.move
@@ -886,6 +1001,7 @@ const composer = initComposer({
   icon,
   request,
   show,
+  githubAccess,
   uploaded(folder, success) {
     explorer.uploaded(folder, success);
   },
@@ -939,6 +1055,8 @@ function disconnected() {
   project = null;
   gitDefaults = null;
   resetGit();
+  $("sshPrivate").value = $("sshSource").textContent = $("sshTarget").textContent = "";
+  $("sshError").textContent = $("moveAgentStatus").textContent = "";
   formRepo = null;
   $("githubSummary").textContent = $("gitLocation").textContent = $("moveLocation").textContent = "";
   projectKey = "";
@@ -2061,6 +2179,7 @@ function questionRow(q) {
       const version = epoch;
       submit.disabled = true;
       try {
+        if (!(await githubAccess("message")) || version !== epoch) return;
         const data = { text: field.value.trim() };
         if (q.options.length) data.selected = Number(new FormData(form).get("selected"));
         let body = data;

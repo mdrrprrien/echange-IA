@@ -1,3 +1,4 @@
+import { migrateDeploy, currentGrant, keyRevision } from "./deploy.js";
 import { defaultRepository, repository } from "./github-access.js";
 import { branchName, connectGit, github } from "./github.js";
 import { moveStatus, moveProject } from "./move.js";
@@ -80,6 +81,7 @@ export function migrate(storage) {
   const sql = storage.sql;
   storage.transactionSync(() => {
     Jobs.migrate(sql);
+    migrateDeploy(sql);
     for (const table of ["events", "questions", "agents"]) {
       if (
         !sql
@@ -282,12 +284,12 @@ export class Projects {
   movingProject(id) {
     return this.moving.has(id) || !!moveStatus(this.sql, id);
   }
-  async move(id, data, check) {
+  async move(id, data, check, delegation = null) {
     if (this.moving.has(id) || this.writers.has(id))
       reject(409, "Un envoi ou un déplacement est en cours.");
     this.moving.add(id);
     try {
-      return await moveProject(this, id, data, check);
+      return await moveProject(this, id, data, check, delegation);
     } finally {
       this.moving.delete(id);
     }
@@ -297,9 +299,14 @@ export class Projects {
     const work = admin ? this.work(id) : null;
     const target = admin ? defaultRepository(this.env, this.sql) : null;
     const move = admin ? moveStatus(this.sql, id) : null;
+    const grant = currentGrant(this.sql, id);
+    const repo = github(bucket) ? bucket.slice(7) : move?.repo ?? (grant?.executor ? grant.repo : target);
+    const ssh = !!repo && grant?.repo.toLowerCase() === repo.toLowerCase();
     const jobs = new Jobs(this.sql, id);
     return {
       ...p,
+      ...(ssh && github(bucket) && !this.movingProject(id) ? { ssh: true } : {}),
+      ...(grant?.executor ? { githubRequest: { agent: grant.executor, event: grant.requestId } } : {}),
       watchStopped: jobs.stopped("B"),
       twinEnabled: jobs.twinEnabled(),
       twinStopped: !!p.twinStopped,
@@ -317,7 +324,9 @@ export class Projects {
         ? {
             bucket,
             githubDefault: target,
-            githubRepo: github(bucket) ? bucket.slice(7) : move?.repo ?? target,
+            githubRepo: repo,
+            deployRevision: keyRevision(this.sql, repo),
+            deployAuthorized: ssh,
             githubBranch: github(bucket) ? branchName(p.folder) : null,
             move,
             endpoint:

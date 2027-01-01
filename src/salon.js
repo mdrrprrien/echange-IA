@@ -1,3 +1,6 @@
+import { currentGrant, grantKey, prepareKey, readKey, replaceKey, requireKey } from "./deploy.js";
+import { moveStatus } from "./move.js";
+import { branchName } from "./github.js";
 import { previewLocal, validate as validMedia } from "./media.js";
 import { mediaFamily, previewType } from "./ui/formats.js";
 import { configureGithub, githubSettings } from "./github-access.js";
@@ -6,7 +9,7 @@ import { agentGuide } from "./guide.js";
 import { DurableObject } from "cloudflare:workers";
 
 import { fileSearch, relativePath } from "./storage.js";
-import { excerpt, reactions, recipients } from "./ui/mentions.js";
+import { excerpt, handles, reactions, recipients } from "./ui/mentions.js";
 import { Projects, migrate, addressedTo } from "./projects.js";
 import { historyPage } from "./history.js";
 import { Questions } from "./questions.js";
@@ -298,16 +301,23 @@ export class Salon extends DurableObject {
     }
     if (path === "/admin/notes" && method === "GET")
       return this.projects.note(id, url.searchParams.get("name"));
+    if (path === "/admin/github/agents" && method === "POST") {
+      const data = await parse(request, 32768);
+      requireSession();
+      return this.configureAgents(id, data, requireSession);
+    }
     if (path === "/admin/github") {
       if (method === "GET") return json(githubSettings(this.env, this.sql));
       if (method !== "POST") fail(405, "Méthode refusée");
-      const data = await parse(request);
+      const data = await parse(request, 32768);
       requireSession();
       return json(await configureGithub(this.env, this.sql, data, requireSession));
     }
     if (path === "/admin/storage/move" && method === "POST") {
       const data = await parse(request);
       requireSession();
+      if (data.action === "start" && currentGrant(this.sql, id)?.executor)
+        fail(409, "Retirez la demande confiée aux IA avant un nouveau déplacement manuel.");
       return this.projects.move(id, data, requireSession);
     }
     if (path === "/admin/storage/test" && method === "POST") {
@@ -343,6 +353,7 @@ export class Salon extends DurableObject {
         await setWatch(twin ? "C" : "B", stop);
         return json({ items: [], [twin ? "twinStopped" : "watchStopped"]: stop }, 201);
       }
+      requireKey(this.sql, this.projects.get(id));
       const items = this.publish(id, "admin", parts);
       if (!items[0].mentions.length || items[0].mentions.includes("A"))
         await this.projects.wake(id, "admin");
@@ -369,6 +380,7 @@ export class Salon extends DurableObject {
       if (multipart) data.text = parts[0].text ?? "";
       await this.projects.checkLinks(id, "admin", data.text, requireSession);
       requireSession();
+      requireKey(this.sql, this.projects.get(id));
       const result = questions.answer(+reply[1], data, !!parts[0].name, (message) => {
         Object.assign(parts[0], message);
         return this.publish(id, "admin", parts);
@@ -678,6 +690,48 @@ export class Salon extends DurableObject {
     fail(404, "Ressource introuvable");
   }
 
+  async configureAgents(id, data, check) {
+    const p = this.projects.info(id, true);
+    const fresh = () => {
+      check();
+      const now = this.projects.info(id, true);
+      if (!data.repo || data.repo !== now.githubRepo || data.folder !== now.folder ||
+          now.bucket !== p.bucket || now.deployRevision !== data.revision || this.projects.movingProject(id))
+        fail(409, "Le projet, le transfert ou la clé a changé. Actualisez le projet.");
+    };
+    fresh();
+    if (data.action === "withdraw") {
+      this.sql.exec("DELETE FROM github_grants WHERE project=?", id);
+      return json(this.projects.info(id, true));
+    }
+    const move = data.action === "request";
+    if (data.confirm !== true || (move ? p.storage !== "b2" : data.action !== "grant" || p.storage !== "github"))
+      fail(400, "Confirmez l’accès SSH au dépôt de ce projet.");
+    const key = await prepareKey(this.env, data.repo, data.deployKey);
+    fresh();
+    if (currentGrant(this.sql, id)?.executor) fail(409, "Une demande est déjà en attente.");
+    const revision = key?.revision ?? p.deployRevision;
+    if (!revision) fail(409, "Ajoutez la clé privée de déploiement des IA pour ce dépôt.");
+    const save = event => {
+      replaceKey(this.sql, data.repo, key);
+      grantKey(this.sql, p, revision, move ? data.agent : null, event);
+    };
+    if (move) {
+      const role = data.agent;
+      if (!agents.includes(role) || data.deleteVerifiedSource !== true ||
+          !this.sql.exec("SELECT 1 FROM agents WHERE project=? AND substr(id,-1)=? AND hash IS NOT NULL", id, role).toArray().length)
+        fail(400, "Choisissez une IA avec token et confirmez la suppression des versions B2 vérifiées.");
+      if (role !== "A" && new Jobs(this.sql, id, role).stopped())
+        fail(409, "Réactivez la veille de cette IA avant de lui confier le déplacement.");
+      const text = handles[role] + " Déplace ce projet de B2 vers GitHub maintenant. " +
+        "Lis GET /api/guide?topic=github et vérifie GET /api/github. " +
+        "Utilise la demande autorisée, puis confirme la livraison dans le fil.";
+      this.publish(id, "admin", [{ text }], save);
+      await this.projects.wake(id, "admin");
+    } else this.ctx.storage.transactionSync(() => save(null));
+    return json(this.projects.info(id, true));
+  }
+
   async api(request, path, url) {
     const token = request.headers.get("Authorization")?.match(/^Bearer (ia_[a-f0-9]{64})$/i)?.[1];
     if (!token) fail(401, "Token Bearer requis");
@@ -773,6 +827,39 @@ export class Salon extends DurableObject {
       if (producer && jobs.stopped()) fail(409, "Veille arrêtée par l’administrateur.");
     };
     if (!get) authorizeWrite();
+    if (path === "/api/github" && get) {
+      const p = info();
+      const move = moveStatus(this.sql, id);
+      return json({ ssh: !!p.ssh, request: p.githubRequest ?? null,
+        progress: p.githubRequest && move ? { phase: move.phase, done: move.done, total: move.total, etaSeconds: move.etaSeconds } : null });
+    }
+    if (path === "/api/github/ssh" && request.method === "POST") {
+      const p = this.projects.get(id);
+      if (!p.bucket?.startsWith("github:") || this.projects.movingProject(id))
+        fail(409, "Attendez la fin du transfert vers GitHub.");
+      requireKey(this.sql, p);
+      return json(await readKey(this.env, this.sql, id, p.bucket.slice(7), branchName(p.folder), authorizeWrite));
+    }
+    if (path === "/api/github/move" && request.method === "POST") {
+      const { event } = await parse(request);
+      const grant = currentGrant(this.sql, id);
+      const check = () => {
+        authorizeWrite();
+        const now = currentGrant(this.sql, id);
+        if (!grant?.executor || grant.executor !== agent || grant.requestId !== event ||
+            now?.requestId !== event || now.revision !== grant.revision)
+          fail(403, "Déplacement non autorisé pour cet agent ou cette demande.");
+      };
+      check();
+      const state = moveStatus(this.sql, id, true), p = this.projects.get(id);
+      if (state ? state.requestId !== event || state.repo !== grant.repo : p.bucket !== grant.source)
+        fail(409, "Le transfert ou le stockage a changé.");
+      const result = await this.projects.move(id, {
+        action: state ? "next" : "start", folder: p.folder, repo: grant.repo,
+      }, check, grant);
+      if (result.status === 200) await this.projects.schedule();
+      return result;
+    }
     if (path === "/api/reactions" && request.method === "POST") {
       const data = await parse(request);
       authorizeWrite();
@@ -992,6 +1079,8 @@ export class Salon extends DurableObject {
   publish(project, agent, parts, save) {
     const time = Date.now();
     const encoder = new TextEncoder();
+    if (parts.some(p => /-----BEGIN (?:OPENSSH |RSA |EC |ENCRYPTED )?PRIVATE KEY-----/.test(p.text)))
+      fail(400, "Clé privée détectée. Utilisez le formulaire SSH dédié et retirez la clé du message.");
     const head = parts[0];
     let reply = null,
       author;

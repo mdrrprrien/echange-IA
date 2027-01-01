@@ -512,10 +512,50 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
           autocapitalize="none" spellcheck="false" aria-describedby="githubTokenHint"/>
         <small id="githubTokenHint"></small>
         <p class="gitPrivacy">Le Worker chiffre le jeton avant de l’enregistrer. Les agents n’y ont pas accès.</p>
+        <details id="sshConfig">
+          <summary>Clé de déploiement SSH des IA · facultatif</summary>
+          <p>Enregistrez la clé publique dans GitHub → Settings → Deploy keys avec « Allow write access ». Collez ici la partie privée sans phrase secrète. Le jeton du Worker reste séparé.</p>
+          <label for="githubKey">Clé privée du dépôt</label>
+          <textarea id="githubKey" class="sshInput" rows="3" maxlength="16384" spellcheck="false"
+            autocapitalize="none" autocomplete="off" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+          <small id="githubKeyHint"></small>
+          <label id="removeKeyRow" class="sshCheck" hidden><input type="checkbox" id="removeKey"/>Retirer la clé de ce dépôt pour tous les projets</label>
+          <small>Changer ou retirer la clé coupe sa distribution aux projets. Pour invalider les copies déjà reçues, retirez aussi la clé publique sur GitHub.</small>
+        </details>
         <div id="githubFeedback" role="status" aria-live="polite"></div>
         <div class="sheetButtons">
           <button type="button" id="githubCheck" class="secondary">Tester la connexion</button>
           <button id="githubSave" class="primary">Enregistrer</button>
+        </div>
+      </form>
+    </dialog>
+    <dialog id="sshDialog" class="sheet" aria-labelledby="sshTitle">
+      <form id="sshForm" autocomplete="off">
+        <div class="promptHeading">
+          <h2 id="sshTitle">Accès SSH des IA</h2>
+          <button type="button" data-close="sshDialog" aria-label="Fermer"><svg><use href="#cancel" /></svg></button>
+        </div>
+        <p id="sshTarget"></p>
+        <div id="sshAgentRow">
+          <label for="sshAgent">IA chargée du déplacement</label>
+          <select id="sshAgent"></select>
+          <p id="sshSource"></p>
+        </div>
+        <div id="sshNew">
+          <label for="sshPrivate">Clé privée SSH dédiée à ce dépôt</label>
+          <textarea id="sshPrivate" class="sshInput" rows="4" maxlength="16384" autocapitalize="none"
+            spellcheck="false" autocomplete="off" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
+          <small>Ajoutez la partie publique sur GitHub dans Settings → Deploy keys avec « Allow write access ». Collez ici la partie privée complète sans phrase secrète. Elle sera chiffrée et restera hors du fil.</small>
+        </div>
+        <p id="sshSaved">La clé SSH enregistrée pour ce dépôt sera utilisée.</p>
+        <label class="sshCheck"><input id="sshAllow" type="checkbox" required/>
+          J’autorise les IA de cette conversation à obtenir la clé privée. Elle permet d’écrire sur tout le dépôt, y compris les branches des autres projets.</label>
+        <label id="sshDeleteRow" class="sshCheck"><input id="sshDelete" type="checkbox"/>
+          Je confirme la suppression définitive des versions de ce dossier B2 après copie et vérification sur GitHub.</label>
+        <div class="danger" id="sshError" role="alert"></div>
+        <div class="sheetButtons">
+          <button type="button" data-close="sshDialog">Annuler</button>
+          <button id="sshSubmit" class="primary">Autoriser l’accès</button>
         </div>
       </form>
     </dialog>
@@ -814,6 +854,11 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
       <p id="rootPath"></p>
       <button id="browse" class="secondary">Consulter ou ajouter des documents</button>
       <button type="button" class="secondary" id="githubProject" data-github>Configurer GitHub</button>
+      <section id="sshPanel" class="gitPanel" hidden>
+        <strong>Accès SSH des IA</strong>
+        <small id="sshStatus"></small>
+        <button type="button" class="secondary" id="sshManage"></button>
+      </section>
       <section id="movePanel" class="gitPanel" hidden>
         <strong>Déplacer vers GitHub</strong>
         <small id="moveLocation"></small>
@@ -821,8 +866,10 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
         <small id="moveHelp"></small>
         <div class="moveActions">
           <button id="moveGit" class="primary">Déplacer vers GitHub</button>
+          <button id="moveAgent" class="secondary">Demander à une IA</button>
           <button id="moveCancel" class="secondary" hidden>Annuler le déplacement</button>
         </div>
+        <small id="moveAgentStatus"></small>
         <small id="moveStatus" role="status"></small>
       </section>
       <div id="projectError" class="danger" role="alert"></div>

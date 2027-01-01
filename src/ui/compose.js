@@ -97,7 +97,7 @@ export function attachMentions(draft, menu, node, getProject) {
   };
 }
 
-export function initComposer({ $, node, icon, request, show, sent, uploaded, names }) {
+export function initComposer({ $, node, icon, request, show, sent, uploaded, names, githubAccess }) {
   let queue = [], sending = false, uploading = false, linked = false;
   let generation = 0;
   const draft = $("draft"), status = $("sendStatus");
@@ -246,6 +246,17 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
     sending = true;
     renderQueue();
     try {
+      const cmd = !quote && !queue.length && draft.value.trim().toLowerCase();
+      const move = cmd && /^\/github(?:\s+@(cerveau|muse|twin))?$/.exec(cmd);
+      if (move) {
+        if (await githubAccess("request", { cerveau:"A", muse:"B", twin:"C" }[move[1]] || "A")) {
+          draft.value = status.textContent = "";
+          sent();
+        }
+        return;
+      }
+      if (!/^\/(muse|twin) (stop|start)$/.test(cmd) && !(await githubAccess("message"))) return;
+      if (version !== generation) return;
       const body = new FormData();
       body.set("text", draft.value);
       if (quote) body.set("replyTo", quote.id);
