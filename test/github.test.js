@@ -214,11 +214,18 @@ function services(name = repo) {
       const route = path.slice(("/repos/" + name).length),
         key = route.split("/").at(-1);
       const data = method === "GET" ? null : await request.json();
+      if (route === flags.missingRoute) return reply({}, 404);
       if (!route) return reply({ private: !flags.public, default_branch: "main", full_name: name });
       if (route === "/commits") return reply([{commit:{committer:{date:"2026-07-14T12:00:00Z"}}}]);
       if (route === "/git/ref/heads/main")
         return reply({ ref: "refs/heads/main", object: { type: "commit", sha: hash("main") } });
-      if (route.startsWith("/git/ref/heads/")) await flags.beforeHead?.();
+      if (route.startsWith("/git/ref/heads/")) {
+        await flags.beforeHead?.();
+        if (refs.has(key) && flags.staleReads > 0) {
+          flags.staleReads--;
+          return reply({}, 404);
+        }
+      }
       if (route.startsWith("/git/ref/heads/"))
         return refs.has(key)
           ? reply({ ref: "refs/heads/" + key, object: { type: "commit", sha: refs.get(key) } })
@@ -228,6 +235,8 @@ function services(name = repo) {
         if (!name.startsWith("projet-") || (method === "POST" ? refs.has(name) : data.force !== false))
           return reply({}, 422);
         refs.set(name, data.sha);
+        if (method === "POST" && !flags.omitReceipt)
+          return reply({ ref: data.ref, object: { type: "commit", sha: data.sha } }, 201);
         return reply({});
       }
       if (route === "/git/blobs") {
@@ -241,6 +250,7 @@ function services(name = repo) {
         return new Response(flags.corrupt === key ? "erreur" : blobs.get(key));
       }
       if (route === "/git/trees") {
+        if (!data.tree.length) return reply({}, 404);
         const list = new Map(trees.get(data.base_tree)?.map((f) => [f.path, f]));
         for (const f of data.tree)
           if (f.sha === null) list.delete(f.path);
@@ -681,6 +691,57 @@ async function isolated(t) {
   });
   return setup(t);
 }
+
+test("Branche absente · premier commit indépendant et lecture différée après création", async t => {
+  const { admin, create, flags, refs, commits, trees } = await isolated(t);
+  for (const storage of ["github", "both"]) {
+    const folder = "vide-" + storage;
+    const branch = "projet-" + folder;
+    const config = storage === "github" ? { storage } : { storage, bucket: "bucket-demo", alias: "GIT" };
+    await status(admin("storage/test", { ...config, folder }), 200);
+    assert.ok(!refs.has(branch));
+    flags.staleReads = 1;
+    flags.omitReceipt = storage === "both";
+    const { id } = await (await status(create(folder, config), 201)).json();
+    assert.equal(flags.staleReads, flags.omitReceipt ? 0 : 1);
+    const commit = commits.get(refs.get(branch));
+    assert.deepEqual(commit.parents, []);
+    assert.deepEqual(trees.get(commit.tree.sha).map(f => f.path), [".gitattributes"]);
+    const list = await status(admin("storage/index?project=" + id + "&source=github"), 200);
+    assert.deepEqual((await list.json()).items, []);
+    assert.equal(flags.staleReads, 0);
+    await status(admin("storage/test?project=" + id, { folder, existing: true, storage: "github" }), 200);
+  }
+  assert.deepEqual([...refs.keys()], ["projet-vide-github", "projet-vide-both"]);
+});
+
+test("Erreurs GitHub · distinguer dépôt, initialisation, écriture et branche déjà occupée", async t => {
+  const { create, admin, flags, refs } = await isolated(t);
+  flags.missingRoute = "";
+  assert.match((await (await status(create("nouveau"), 404)).json()).error, /Dépôt.*test\/projects.*jeton/);
+  flags.missingRoute = "/git/ref/heads/main";
+  const config = await status(admin("github", { action: "test", repo }), 404);
+  assert.match((await config.json()).error, /par défaut.*README/);
+  flags.missingRoute = "/git/refs";
+  const denied = await status(create("nouveau"), 404);
+  assert.match((await denied.json()).error, /créer la branche.*projet-nouveau.*Contents/);
+  assert.equal(refs.size, 0);
+  flags.missingRoute = undefined;
+  refs.set("projet-nouveau", hash("autre"));
+  await status(create("nouveau"), 409);
+  assert.equal(refs.get("projet-nouveau"), hash("autre"));
+});
+
+test("Branche liée supprimée · la vérification signale le nom sans la recréer", async t => {
+  const { admin, create, refs } = await isolated(t);
+  const { id } = await (await status(create("lie"), 201)).json();
+  refs.delete("projet-lie");
+  const check = await status(admin("storage/test?project=" + id, {
+    existing: true, storage: "github", folder: "lie",
+  }), 404);
+  assert.match((await check.json()).error, /projet-lie.*restaurez/);
+  assert.equal(refs.size, 0);
+});
 
 function temporaryKey() {
   return generateKeyPairSync("ed25519").privateKey.export({ format: "pem", type: "pkcs8" });

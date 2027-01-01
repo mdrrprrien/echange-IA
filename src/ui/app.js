@@ -486,7 +486,13 @@ $("gitTest").onclick = async () => {
       existing: form.dataset.edit === "true",
       folder: fields.folder.value,
     });
-    if (version === b2Revision) $("gitTestStatus").textContent = "Dépôt privé accessible.";
+    if (version === b2Revision) {
+      const linked = form.dataset.edit === "true" && ["github", "both"].includes(project?.storage);
+      const branch = "projet-" + fields.folder.value.trim();
+      $("gitTestStatus").textContent = linked
+        ? "Dépôt privé accessible. Branche « " + branch + " » trouvée."
+        : "Dépôt privé accessible. La branche « " + branch + " » sera créée à l’enregistrement.";
+    }
   } catch (e) {
     if (version === b2Revision) $("gitTestStatus").textContent = e.message;
   } finally {

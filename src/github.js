@@ -100,8 +100,18 @@ export async function connectGit(env, project, check) {
   if (meta.default_branch === branch) stop("La branche du projet doit être distincte de la branche par défaut.");
   const ref = "/heads/" + branch;
   const head = async (optional = false) => {
-    const row = await api("/git/ref" + ref, "GET", null, { optional });
-    if (!row) return null;
+    // Une absence est attendue avant la création. Une lecture obligatoire peut
+    // suivre la publication de très près, le temps que la référence soit visible.
+    const lookup = () => api("/git/ref" + ref, "GET", null, { optional: true });
+    let row = await lookup();
+    if (!row && optional) return null;
+    for (const delay of [150, 450, 1000]) {
+      if (row) break;
+      await new Promise(resolve => setTimeout(resolve, delay));
+      row = await lookup();
+    }
+    if (!row)
+      stop(`Branche « ${branch} » introuvable ou inaccessible dans « ${repo} » (404). Vérifiez le jeton du Worker. Si la branche a été supprimée, restaurez-la sur GitHub.`, 404);
     if (row.ref !== "refs" + ref || row.object?.type !== "commit") stop("Branche de projet invalide.");
     return sha(row.object.sha);
   };
@@ -168,7 +178,9 @@ export async function connectGit(env, project, check) {
       mode: "100644",
     }));
     const tracked = all.filter((f) => f.oid).sort(comparePaths);
-    if (tracked.length) {
+    // Une branche sans fichiers utilisateur démarre avec notre seul index LFS.
+    // Ne jamais dépendre de la création d’un arbre vide ou copier la branche par défaut.
+    if (tracked.length || !all.length) {
       const data = encode.encode(attributes(tracked));
       if (data.length > 4 * 1024 * 1024) stop("Index LFS trop grand.");
       tree.push({
@@ -178,22 +190,7 @@ export async function connectGit(env, project, check) {
         mode: "100644",
       });
     } else if (hadAttrs) tree.push({ path: ".gitattributes", type: "blob", mode: "100644", sha: null });
-    let result = await api(
-      "/git/trees",
-      "POST",
-      { tree, base_tree: base || undefined },
-      { allowEmpty: !tree.length },
-    );
-    if (!result && !tree.length) {
-      // Certaines versions refusent une liste vide. Retirer un fichier d'un arbre non publié.
-      const seed = await api("/git/trees", "POST", {
-        tree: [{ path: "init", content: "", mode: "100644", type: "blob" }],
-      });
-      result = await api("/git/trees", "POST", {
-        base_tree: sha(seed.sha),
-        tree: [{ path: "init", sha: null, mode: "100644", type: "blob" }],
-      });
-    }
+    const result = await api("/git/trees", "POST", { tree, base_tree: base || undefined });
     const created = await api("/git/commits", "POST", {
       message: "Enregistrement du projet " + project.folder,
       tree: sha(result.sha),
@@ -209,7 +206,10 @@ export async function connectGit(env, project, check) {
       const current = await head(true);
       if (current === id) return;
       if (current) stop("Cette branche existe déjà. Choisissez un autre dossier.");
-      await api("/git/refs", "POST", { ref: "refs" + ref, sha: sha(id) });
+      const created = await api("/git/refs", "POST", { ref: "refs" + ref, sha: sha(id) });
+      // La réponse de création confirme déjà la branche et le commit. Éviter
+      // une relecture immédiate qui pourrait encore répondre 404.
+      if (created.ref === "refs" + ref && created.object?.type === "commit" && created.object.sha === id) return;
     }
     if ((await head()) !== id) stop("La branche GitHub n’a pas pu être confirmée.");
   }

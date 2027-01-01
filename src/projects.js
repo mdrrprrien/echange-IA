@@ -545,6 +545,11 @@ export class Projects {
     if (!test && existing?.state === "running") reject(409,"Mettez le projet en pause avant de le modifier.");
     if (mixed && !test && data.storage && data.storage !== "both")
       reject(409, "Conservez les deux stockages pour ne pas abandonner les fichiers existants.");
+    const testBranch = async repo => {
+      const git = await connectGit(this.env, {bucket: "github:" + repo, folder, sql: this.sql}, check);
+      if (mixed || github(existing?.bucket)) await git.head();
+      else if (await git.head(true)) reject(409, "La branche « " + branchName(folder) + " » existe déjà. Choisissez un autre dossier.");
+    };
     if (data.storage === "both" || (mixed && !test)) {
       if (currentGrant(this.sql,id ?? -1)?.executor) reject(409,"Retirez la demande de déplacement avant de changer de mode.");
       const repo = mixed?.repo ?? (github(existing?.bucket) ? existing.bucket.slice(7) : repository(this.env, this.sql));
@@ -556,10 +561,7 @@ export class Projects {
         reject(400,"Chaque règle doit commencer par github: ou b2: et indiquer les chemins concernés.");
       const b2 = await this.prepareBucket(data, id, check, {test,sourceId,folder});
       if (!b2.bucket) reject(400,"Configurez le bucket pour utiliser les deux stockages.");
-      if (test) {
-        const git = await connectGit(this.env,{bucket:"github:"+repo,folder,sql:this.sql},check);
-        if (!mixed && !github(existing?.bucket) && await git.head(true)) reject(409,"Branche déjà utilisée.");
-      }
+      if (test) await testBranch(repo);
       return {...b2, mixed:{repo,rule,custom,origin:mixed?.origin ?? (existing?.bucket ? github(existing.bucket) ? "github" : "b2" : null)}};
     }
     if (data.storage === "github" || github(existing?.bucket)) {
@@ -585,10 +587,7 @@ export class Projects {
       };
       if (data.githubRepo !== undefined && data.githubRepo !== config.bucket.slice(7))
         reject(409, "La destination GitHub a changé. Vérifiez le dépôt puis réessayez.");
-      if (test) {
-        const git = await connectGit(this.env, { ...config, sql: this.sql }, check);
-        if (!mixed && !github(existing?.bucket) && (await git.head(true))) reject(409, "Branche déjà utilisée.");
-      }
+      if (test) await testBranch(config.bucket.slice(7));
       return config;
     }
     return this.prepareBucket(data,id,check,{test,sourceId,folder});

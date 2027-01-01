@@ -77,6 +77,7 @@ async function open(repo, token, check) {
         method,
         headers,
         body: data == null ? undefined : data instanceof ReadableStream ? data : JSON.stringify(data),
+        cache: "no-store",
         redirect: "manual",
         signal: AbortSignal.timeout(120000),
       });
@@ -87,13 +88,25 @@ async function open(repo, token, check) {
     if (!response.ok) {
       await response.body?.cancel();
       if (options.optional && response.status === 404) return null;
-      if (options.allowEmpty && response.status === 422) return null;
-      stop(
-        "GitHub a refusé la requête (" +
-          response.status +
-          "). Vérifiez le dépôt, les droits Contents, la branche et les quotas.",
-        response.status === 404 ? 404 : 409,
-      );
+      const status = response.status;
+      if (!route && status === 404)
+        stop(`Dépôt « ${repo} » introuvable ou inaccessible (404). Vérifiez le nom propriétaire/dépôt et l’accès du jeton du Worker à ce dépôt privé.`, 404);
+      if (status === 401)
+        stop("GitHub refuse le jeton du Worker (401). Vérifiez sa validité dans Accès API → Configurer GitHub.");
+      if (route.startsWith("/git/ref/heads/") && status === 409)
+        stop(`GitHub ne peut pas lire les branches de « ${repo} » (409). Si le dépôt est vide, créez un premier commit avec un README.`);
+      if (route === "/git/refs" && status === 422)
+        stop(`Création de la branche « ${data.ref.slice(11)} » refusée (422). Vérifiez si elle existe déjà et les règles de branche du dépôt.`);
+      if (method !== "GET" && (status === 404 || status === 403)) {
+        const operation = route === "/git/refs" ? "créer la branche « " + data.ref.slice(11) + " »"
+          : route === "/git/trees" ? "enregistrer l’arborescence"
+          : route === "/git/commits" ? "créer le commit"
+          : route === "/git/blobs" ? "envoyer le fichier" : "mettre à jour la branche";
+        stop(`Impossible de ${operation} dans « ${repo} » (${status}). Vérifiez le droit Contents → Read and write du jeton du Worker et les règles du dépôt.`, status === 404 ? 404 : 409);
+      }
+      if (status === 404)
+        stop(`Objet Git introuvable dans « ${repo} » (404). Vérifiez l’accès en lecture du jeton du Worker et actualisez les fichiers.`, 404);
+      stop(`GitHub a refusé la requête (${status}). Vérifiez les droits Contents et les quotas.`);
     }
     return options.raw ? response : response.json();
   }
@@ -159,7 +172,10 @@ export async function configureGithub(env, sql, data, check) {
   // Vérification sans aucune création de fichier, de commit ou de branche.
   const ref = await api(
     "/git/ref/heads/" + meta.default_branch.split("/").map(encodeURIComponent).join("/"),
+    "GET", null, { optional: true },
   );
+  if (!ref)
+    stop(`Branche par défaut « ${meta.default_branch} » inaccessible dans « ${repo} » (404). Si le dépôt est vide, ajoutez un README. Sinon, vérifiez le droit Contents du jeton du Worker.`, 404);
   if (ref.ref !== "refs/heads/" + meta.default_branch || ref.object?.type !== "commit")
     stop("Initialisez le dépôt avec un premier commit, par exemple un README.");
   if (action === "test") return { ok: true };
