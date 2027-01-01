@@ -25,7 +25,7 @@ export function estimateMove(state) {
 }
 function progress(state) {
   const { phase, done, total } = state;
-  return { phase, done, total, etaSeconds: estimateMove(state) };
+  return { phase, done, total, etaSeconds: estimateMove(state), paused: !!state.paused, moveId: state.moveId ?? null };
 }
 export function moveStatus(sql, id, internal = false) {
   const [row] = sql.exec("SELECT state FROM git_moves WHERE project=?", id);
@@ -33,6 +33,19 @@ export function moveStatus(sql, id, internal = false) {
   const state = JSON.parse(row.state);
   return internal ? state : { ...progress(state), repo: state.repo };
 }
+// La pause doit pouvoir passer pendant un appel réseau qui détient le verrou de déplacement.
+export function pauseMove(projects, id, data) {
+  const { sql, moving } = projects;
+  const state = moveStatus(sql, id, true);
+  if (!state || (state.moveId ?? null) !== data.moveId)
+    stop("Le déplacement a changé. Actualisez le projet.");
+  if (data.action === "resume" && moving.has(id))
+    stop("L’étape en cours se termine. Attendez la confirmation de la pause.");
+  state.paused = data.action === "pause";
+  sql.exec("UPDATE git_moves SET state=? WHERE project=?", JSON.stringify(state), id);
+  return Response.json({ ...progress(state), repo: state.repo, busy: moving.has(id) });
+}
+
 function clear(sql, id) {
   const state = moveStatus(sql, id, true);
   if (state?.resume) sql.exec("UPDATE projects SET state='ready' WHERE id=? AND state='paused'", id);
@@ -55,9 +68,15 @@ export async function moveProject(projects, id, data, check, delegation = null) 
   const { sql, env, storage } = projects;
   const p = projects.get(id);
   let state = moveStatus(sql, id, true);
+  if (data.moveId !== undefined && data.moveId !== (state?.moveId ?? null))
+    stop("Ce déplacement a changé.");
+  if (state?.paused && data.action === "next")
+    return Response.json({ ...progress(state), error: "Déplacement en pause. Seul l’administrateur peut le reprendre." }, { status: 409 });
   const started = Date.now(), phase = state?.phase ?? "start";
   const save = () => {
     check();
+    // Une pause peut être arrivée pendant le traitement de cette version.
+    state.paused = !!moveStatus(sql, id, true)?.paused;
     const timing = ((state.timings ??= {})[phase] ??= { ms: 0, count: 0 });
     timing.ms += Math.max(1, Date.now() - started);
     timing.count++;
@@ -105,6 +124,7 @@ export async function moveProject(projects, id, data, check, delegation = null) 
     )
       stop("Terminez d’abord la copie du projet en cours.");
     state = {
+      moveId: crypto.randomUUID(),
       phase: "list",
       source: p.bucket,
       alias: p.alias,
@@ -272,6 +292,8 @@ export async function moveProject(projects, id, data, check, delegation = null) 
     return save();
   }
   if (state.phase === "publish") {
+    const beforePublish = moveStatus(sql, id, true);
+    if (beforePublish.paused) return Response.json(progress(beforePublish), { status: 202 });
     await git.publish(state.commit);
     if ((await git.head()) !== state.commit) stop("La branche de destination a changé.");
     check();
@@ -306,6 +328,8 @@ export async function moveProject(projects, id, data, check, delegation = null) 
     check();
     if (page.files[0]?.fileId === f.fileId) {
       if (page.files[0].fileName !== fileName) changed();
+      const beforeDelete = moveStatus(sql, id, true);
+      if (beforeDelete.paused) return Response.json(progress(beforeDelete), { status: 202 });
       await b2.deleteVersion(fileName, f.fileId);
     }
     state.done++;

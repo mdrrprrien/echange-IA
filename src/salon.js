@@ -1,5 +1,6 @@
+import { checkDeployKey } from "./ssh-check.js";
 import { currentGrant, grantKey, prepareKey, readKey, replaceKey, requireKey } from "./deploy.js";
-import { moveStatus } from "./move.js";
+import { moveStatus, pauseMove } from "./move.js";
 import { branchName } from "./github.js";
 import { previewLocal, validate as validMedia } from "./media.js";
 import { mediaFamily, previewType } from "./ui/formats.js";
@@ -301,6 +302,23 @@ export class Salon extends DurableObject {
     }
     if (path === "/admin/notes" && method === "GET")
       return this.projects.note(id, url.searchParams.get("name"));
+    if (path === "/admin/github/ssh-test" && method === "POST") {
+      const data = await parse(request);
+      requireSession();
+      const result = await checkDeployKey(this.env, this.sql, data, requireSession);
+      const project = this.projects.info(id, true);
+      const sameRepo = project.githubRepo?.toLowerCase() === data.repo.toLowerCase();
+      const authorized = sameRepo && !!project.ssh;
+      const enabled = this.sql.exec(
+        "SELECT substr(id,-1) AS role FROM agents WHERE project=? AND hash IS NOT NULL", id,
+      ).toArray().map(row => row.role);
+      const jobs = new Jobs(this.sql, id);
+      const access = agents.filter(role => role !== "C" || jobs.twinEnabled()).map(role => ({
+        role, status: !enabled.includes(role) ? "token" :
+          role !== "A" && jobs.stopped(role) ? "stopped" : authorized ? "ready" : "locked",
+      }));
+      return json({ ...result, access, sameRepo, authorized });
+    }
     if (path === "/admin/github/agents" && method === "POST") {
       const data = await parse(request, 32768);
       requireSession();
@@ -316,6 +334,8 @@ export class Salon extends DurableObject {
     if (path === "/admin/storage/move" && method === "POST") {
       const data = await parse(request);
       requireSession();
+      if (data.action === "pause" || data.action === "resume")
+        return pauseMove(this.projects, id, data);
       if (data.action === "start" && currentGrant(this.sql, id)?.executor)
         fail(409, "Retirez la demande confiée aux IA avant un nouveau déplacement manuel.");
       return this.projects.move(id, data, requireSession);
@@ -831,7 +851,7 @@ export class Salon extends DurableObject {
       const p = info();
       const move = moveStatus(this.sql, id);
       return json({ ssh: !!p.ssh, request: p.githubRequest ?? null,
-        progress: p.githubRequest && move ? { phase: move.phase, done: move.done, total: move.total, etaSeconds: move.etaSeconds } : null });
+        progress: p.githubRequest && move ? { phase: move.phase, done: move.done, total: move.total, paused: move.paused, etaSeconds: move.etaSeconds } : null });
     }
     if (path === "/api/github/ssh" && request.method === "POST") {
       const p = this.projects.get(id);

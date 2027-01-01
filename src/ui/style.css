@@ -3129,7 +3129,6 @@ a.inlineFile svg:last-child {
 .sshInput { -webkit-text-security: disc; font: 14px/1.4 var(--mono); }
 #sshTarget, #sshSource, #sshStatus { overflow-wrap: anywhere; }
 #sshTarget { background: #edf4ef; border-radius: 9px; padding: 10px 12px; }
-#sshSaved { color: var(--green); }
 #sshError:not(:empty) { padding-top: 12px; }
 .keyCard {
   margin: 12px 0;
@@ -3155,3 +3154,16 @@ a.inlineFile svg:last-child {
 .keyCard .keyInfo { font-size: 14px; overflow-wrap: anywhere; }
 .keyCard .keyInfo:not(.danger) { color: var(--green); }
 .keyCard .generatePair { font-size: 14px; }
+.sshReport:empty { display: none; }
+.sshReport {
+  display: grid;
+  gap: 6px;
+  padding: 10px 12px;
+  background: white;
+  border-radius: 9px;
+  font: 14px/1.45 var(--sans);
+  white-space: pre-line;
+  overflow-wrap: anywhere;
+}
+.sshReport .sshOK { color: var(--green); }
+#movePause { color: #884012; border-color: #dfab83; background: #fff7ec; }

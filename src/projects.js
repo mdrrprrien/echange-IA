@@ -328,7 +328,7 @@ export class Projects {
             deployRevision: keyRevision(this.sql, repo),
             deployAuthorized: ssh,
             githubBranch: github(bucket) ? branchName(p.folder) : null,
-            move,
+            move: move && { ...move, busy: this.moving.has(id) },
             endpoint:
               this.sql.exec("SELECT endpoint FROM b2_connections WHERE project=?", id).toArray()[0]
                 ?.endpoint ?? null,

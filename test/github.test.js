@@ -118,6 +118,7 @@ function services(name = repo) {
     }
     if (path.endsWith("/b2_list_file_versions")) {
       const { prefix, startFileId, maxFileCount } = await request.json();
+      if (flags.beforeList) await flags.beforeList();
       const list = versions.filter((v) => v.fileName.startsWith(prefix));
       const i = startFileId ? list.findIndex((v) => v.fileId === startFileId) : 0;
       const end = i + Math.min(maxFileCount, 2),
@@ -706,6 +707,13 @@ test("Délégation GitHub · un ordre explicite, un agent, étapes vérifiées, 
   let progress = await (await status(post(a,event),202)).json();
   assert.equal(progress.etaSeconds,null);
   assert.equal(progress.phase,"list");
+  const control = action => admin("storage/move?project=" + id, { action, moveId: progress.moveId });
+  await status(control("pause"), 200);
+  const paused = (await (await call("/api/github", { token:a })).json()).progress;
+  assert.equal(paused.paused, true);
+  await status(post(a,event), 409);
+  await status(call("/api/github/move", { method:"POST", token:a, data:{event, action:"resume"} }), 409);
+  await status(control("resume"), 200);
   await status(call("/api/github/ssh",{token:a,method:"POST"}),409);
   let measured = false;
   for(let i=0; i<20 && progress.phase!=="done"; i++) {
@@ -749,6 +757,9 @@ test("Génération SSH · accès admin, copie persistante, rotation explicite et
   const saved = await response.json();
   assert.doesNotMatch(JSON.stringify(saved), /PRIVATE KEY|privateKey|github-fake|sealed/);
   const revision = saved.sshRevisions[repo], publicKey = saved.sshPublicKeys[repo];
+  await status(call("/admin/github/ssh-test", { method:"POST", token, data:{ repo, revision } }), 401);
+  await status(admin("github/ssh-test", { repo, revision:"old" }), 409);
+  await status(admin("github/ssh-test", { repo:"a/b;echo", revision }), 400);
   assert.match(publicKey, /^ssh-ed25519 [A-Za-z0-9+/=]+ echange-ia$/);
   assert.deepEqual(await (await admin("github")).json(), saved);
   await status(ssh(), 409);
@@ -806,4 +817,51 @@ test("Génération SSH à la configuration · vérification du nouveau dépôt a
   assert.equal(second.sshPublicKeys[target], result.sshPublicKeys[target]);
   assert.notEqual(second.sshPublicKeys[repo], second.sshPublicKeys[target]);
   assert.deepEqual(fake.unexpected, []);
+});
+
+test("Pause persistante · inventaire en vol et arrêt avant la suppression d’une version B2", async t => {
+  const { admin, create, version, flags, deletes } = await isolated(t);
+  version("ancien/film.txt", "Projet");
+  const { id } = await (await status(create("ancien", {bucket:"bucket-demo",alias:"GIT"}),201)).json();
+  const url = "storage/move?project=" + id;
+  const start = () => admin(url, { action:"start", folder:"ancien", repo });
+  const { moveId } = await (await status(start(),202)).json();
+  const move = action => admin(url, { action, moveId });
+  const info = async () => (await (await admin("events?project=" + id)).json()).project.move;
+  const pauseDuringList = async () => {
+    const entered = Promise.withResolvers(), release = Promise.withResolvers();
+    flags.beforeList = async () => { entered.resolve(); await release.promise; };
+    const step = move("next");
+    await entered.promise;
+    try {
+      const pause = await (await status(move("pause"),200)).json();
+      assert.equal(pause.busy, true);
+      assert.equal(pause.paused, true);
+      await status(move("resume"),409);
+    } finally {
+      flags.beforeList = null;
+      release.resolve();
+    }
+    const result = await (await status(step,202)).json();
+    assert.equal(result.paused, true);
+    assert.equal((await info()).paused, true);
+    await status(move("next"),409);
+    await status(admin(url,{ action:"resume", moveId:"old" }),409);
+    assert.deepEqual(deletes, []);
+    return result;
+  };
+  const upload = await pauseDuringList();
+  assert.equal(upload.phase, "upload");
+  assert.equal(upload.total, 1);
+  assert.equal((await (await status(move("resume"),200)).json()).paused, false);
+  let progress;
+  for (let i=0; i<15 && progress?.phase!=="clean"; i++)
+    progress = await (await status(move("next"),202)).json();
+  assert.equal(progress.phase, "clean");
+  assert.equal((await pauseDuringList()).done, 0);
+  await status(move("resume"),200);
+  await status(move("next"),202);
+  await status(move("next"),200);
+  assert.deepEqual(deletes, ["1"]);
+  assert.equal(await info(), null);
 });

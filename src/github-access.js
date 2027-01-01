@@ -6,7 +6,7 @@ export function stop(message, status = 409) {
   throw Response.json({ error: message }, { status });
 }
 
-function validName(name) {
+export function validName(name) {
   return (
     typeof name === "string" &&
     name.length <= 160 &&

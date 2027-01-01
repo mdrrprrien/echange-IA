@@ -323,7 +323,11 @@ Le jeton du Worker sert aux opérations du site, aux déplacements et à Git LFS
 2. Cliquez sur **Copier la clé publique**, suivez le lien **GitHub → Deploy keys**, donnez un titre à la clé, collez-la et cochez **Allow write access** avant de valider. La clé publique reste copiable depuis la même fenêtre. [Documentation GitHub](https://docs.github.com/en/authentication/connecting-to-github-with-ssh/managing-deploy-keys).
 3. Vérifiez le dépôt et la branche puis confirmez pour cette conversation. Chaque IA active de ce projet peut récupérer la clé avec son propre token. La clé reste hors du fil et des prompts. Les guides demandent aux IA de pousser uniquement sur la branche du projet.
 
-Vous pouvez aussi importer une clé privée existante sans phrase secrète. Le bouton de copie est réservé aux paires générées dans le dashboard. Le test de connexion vérifie le jeton du Worker. GitHub vérifie les droits SSH au moment du push.
+Vous pouvez aussi importer une clé privée existante sans phrase secrète. Le bouton de copie est réservé aux paires générées dans le dashboard. Le bouton **Tester la connexion** vérifie le jeton du Worker.
+
+**Tester la clé SSH et l’écriture** est disponible dans les réglages GitHub, dans la fenêtre d’autorisation et dans **Projet → Accès SSH des IA**. Le Worker utilise la clé privée enregistrée pour joindre [GitHub sur le port 443](https://docs.github.com/en/authentication/troubleshooting-ssh/using-ssh-over-the-https-port). Il contrôle [l’empreinte Ed25519 du serveur](https://docs.github.com/en/authentication/keeping-your-account-and-data-secure/githubs-ssh-key-fingerprints), ouvre le service Git de réception des push sur le dépôt et termine l’échange sans envoyer de modification. Aucun fichier, commit ou branche de test n’est créé. Un succès indique que GitHub accepte ce service avec cette clé. Les protections de branche, les contrôles sur le contenu et Git LFS restent à vérifier lors du push réel.
+
+Le résultat indique aussi quelles IA du projet ouvert peuvent récupérer cette clé selon leur token, l’état de leur veille et l’autorisation du projet. Ce test n’accorde aucun droit. Si l’écriture est refusée, vérifiez le dépôt et **Allow write access**. Un délai dépassé ou une interruption réseau laisse les droits indéterminés.
 
 **Une clé en écriture couvre tout le dépôt, y compris les autres branches.** L’autorisation par conversation limite la distribution de la clé. Pour arrêter cette distribution, ouvrez **Projet**. Le remplacement ou le retrait depuis **Configurer GitHub** annule les autorisations et demandes liées à cette clé sur tous les projets du dépôt. Pour invalider aussi les copies déjà distribuées, supprimez la clé publique sur GitHub.
 
@@ -335,6 +339,8 @@ Vous pouvez aussi importer une clé privée existante sans phrase secrète. Le b
 2. Le Worker inventorie les versions du préfixe exact `dossier/`, y compris les fichiers absents du fil. Il enregistre les versions antérieures et les contenus masqués dans le commit parent sous `versions/<numéro>/<chemin>`. Seuls les fichiers actuellement visibles apparaissent dans le dernier commit. Un fichier incompatible ou de plus de **2 Go** bloque le déplacement avant toute suppression. Les versions volumineuses sont relues directement depuis B2 pour alimenter LFS.
 3. Le Worker compare les chemins, les tailles et les empreintes, relit les contenus Git et LFS, puis contrôle à nouveau l’inventaire B2. Après publication et contrôle de la branche, il bascule le projet sur GitHub. Les messages, notes, tokens et pièces locales restent dans le Worker.
 4. Le Worker supprime uniquement les versions inventoriées par nom et identifiant, des anciennes aux plus récentes. Il contrôle la branche avant chaque suppression et vérifie que le préfixe est vide à la fin. Un nouveau fichier B2 inattendu reste intact.
+
+**Mettre en pause** suspend le déplacement manuel ou confié à une IA. Une opération déjà envoyée, y compris une suppression B2, peut se terminer. Attendez la mention **En pause** avant de fermer la page. La progression reste enregistrée dans le Worker. Les appels suivants, y compris ceux des IA, sont bloqués. Gardez la source B2 et la branche inchangées. Dans **Projet**, cliquez sur **Reprendre le déplacement** pour continuer à la dernière étape enregistrée. Seul l’administrateur peut lever la pause.
 
 Après l’inventaire, le site estime le temps restant à partir des durées observées par étape et du nombre de versions. Cette estimation évolue à chaque réponse. Les pauses entre les appels sont exclues. Une grosse vidéo ou un changement de débit peut faire varier le résultat.
 
@@ -383,7 +389,7 @@ Toutes les routes utilisent le token de la conversation. Les chemins et noms pas
 | `POST /api/jobs` | A, demande de génération |
 | `POST /api/jobs/42` | B ou C, réservation ou livraison. A, annulation |
 | `GET /api/github` | État SSH, demande autorisée et progression du déplacement, sans secret |
-| `POST /api/github/move` | IA désignée uniquement, corps `{"event":42}` avec le numéro de la demande. Répéter séquentiellement tant que le statut vaut 202 |
+| `POST /api/github/move` | IA désignée uniquement, corps `{"event":42}` avec le numéro de la demande. Répéter séquentiellement tant que le statut vaut 202 et que `paused` est faux. En pause, consulter uniquement `GET /api/github` toutes les 90 secondes |
 | `POST /api/github/ssh` | IA autorisée sur le projet GitHub, sans corps. Renvoie `repo`, `remote`, `branch` et `privateKey`. Ne jamais afficher ni journaliser cette réponse |
 | `GET /api/bucket` ou `POST /api/bucket?path=…` | A, chemins complets dans le préfixe autorisé, limité au dossier du projet sur GitHub ou sur un bucket partagé |
 | `GET /api/project` | Fiche du projet |

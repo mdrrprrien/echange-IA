@@ -501,6 +501,8 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
           <small>Dans <a target="_blank" rel="noopener noreferrer">GitHub → Deploy keys</a>, collez cette clé et cochez <b>Allow write access</b>.</small>
         </div>
         <div class="keyInfo" role="status"></div>
+        <button type="button" class="testSSH secondary" hidden>Tester la clé SSH et l’écriture</button>
+        <div class="sshReport" role="status"></div>
         <button type="button" class="generatePair secondary">Générer une paire SSH</button>
         <small class="autoSave"></small>
       </div>
@@ -561,7 +563,6 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
             spellcheck="false" autocomplete="off" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
           <small>Ajoutez la partie publique sur GitHub dans Settings → Deploy keys avec « Allow write access ». Collez ici la partie privée complète sans phrase secrète. Elle sera chiffrée et restera hors du fil.</small>
         </div>
-        <p id="sshSaved">La clé SSH enregistrée pour ce dépôt sera utilisée.</p>
         <label class="sshCheck"><input id="sshAllow" type="checkbox" required/>
           J’autorise les IA de cette conversation à obtenir la clé privée. Elle permet d’écrire sur tout le dépôt, y compris les branches des autres projets.</label>
         <label id="sshDeleteRow" class="sshCheck"><input id="sshDelete" type="checkbox"/>
@@ -871,6 +872,8 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
       <section id="sshPanel" class="gitPanel" hidden>
         <strong>Accès SSH des IA</strong>
         <small id="sshStatus"></small>
+        <button type="button" class="secondary" id="sshTest" hidden>Tester la clé SSH et l’écriture</button>
+        <div class="sshReport" id="projectReport" role="status"></div>
         <button type="button" class="secondary" id="sshManage"></button>
       </section>
       <section id="movePanel" class="gitPanel" hidden>
@@ -880,6 +883,7 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
         <small id="moveHelp"></small>
         <div class="moveActions">
           <button id="moveGit" class="primary">Déplacer vers GitHub</button>
+          <button id="movePause" type="button" class="secondary" hidden>Mettre en pause</button>
           <button id="moveAgent" class="secondary">Demander à une IA</button>
           <button id="moveCancel" class="secondary" hidden>Annuler le déplacement</button>
         </div>
