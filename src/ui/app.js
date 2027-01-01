@@ -100,6 +100,8 @@ for (const button of document.querySelectorAll("[data-close]"))
 function updateProjects(result) {
   const list = result.projects;
   project = result.project;
+  if (result.github && (!gitDefaults || result.github.revision >= gitDefaults.revision))
+    gitDefaults = result.github;
   showGitDefault();
   composer.update(project, tab);
   explorer.update(project, tab);
@@ -187,7 +189,8 @@ const storageChoice = $("storageChoice");
 const gitDialog = $("githubDialog");
 const gitRepo = $("githubRepository");
 const gitToken = $("githubToken");
-let gitSettings = null,
+let gitDefaults = null,
+  gitSettings = null,
   gitView = 0,
   formRepo = null;
 
@@ -218,30 +221,26 @@ gitToken.oninput = () => feedbackGit("");
 function resetGit() {
   ++gitView;
   gitSettings = null;
+  busyGit(false);
   gitRepo.value = gitToken.value = "";
   $("githubRepos").replaceChildren();
   feedbackGit("");
 }
-gitDialog.onclose = resetGit;
+gitDialog.onclose = () => {
+  if (!gitDialog.open) resetGit();
+};
 for (const button of document.querySelectorAll("[data-github]")) {
-  button.onclick = async () => {
+  button.onclick = () => {
     resetGit();
-    const view = gitView;
-    busyGit(true);
-    feedbackGit("Chargement…");
+    // Ouvrir pendant le geste tactile. Les synchronisations du fil ne doivent
+    // jamais remplacer une valeur en cours de saisie.
+    const repo = project.githubDefault || null;
+    gitSettings = gitDefaults ?? { repo, repositories: repo ? [repo] : [] };
+    $("githubRepos").replaceChildren(...gitSettings.repositories.map((name) => new Option(name, name)));
+    gitRepo.value = gitSettings.repo || "";
+    tokenHint();
     gitDialog.showModal();
-    try {
-      const result = await request("github");
-      if (view !== gitView || !gitDialog.open) return;
-      gitSettings = result;
-      $("githubRepos").replaceChildren(...result.repositories.map((repo) => new Option(repo, repo)));
-      gitRepo.value = result.repo || "";
-      tokenHint();
-      busyGit(false);
-      gitRepo.focus();
-    } catch (error) {
-      if (view === gitView) feedbackGit(error.message, true);
-    }
+    gitRepo.focus();
   };
 }
 async function configureGit(action) {
@@ -250,6 +249,12 @@ async function configureGit(action) {
   busyGit(true);
   feedbackGit("Vérification du dépôt privé…");
   try {
+    // Compatibilité avec un tableau de bord chargé avant la mise à jour du Worker.
+    if (action === "save" && gitSettings.revision == null) {
+      const current = await request("github");
+      if (view !== gitView || !gitDialog.open) return;
+      gitSettings = current;
+    }
     const result = await request("github", "POST", {
       action,
       repo: gitRepo.value.trim(),
@@ -263,6 +268,7 @@ async function configureGit(action) {
     }
     gitToken.value = "";
     gitDialog.close();
+    gitDefaults = result;
     project.githubDefault = result.repo;
     if (project.storage !== "github" && !project.move) project.githubRepo = result.repo;
     showGitDefault();
@@ -931,6 +937,7 @@ function disconnected() {
   $("reuseSource").textContent = $("reuseDestination").textContent = "";
   $("briefError").textContent = "";
   project = null;
+  gitDefaults = null;
   resetGit();
   formRepo = null;
   $("githubSummary").textContent = $("gitLocation").textContent = $("moveLocation").textContent = "";

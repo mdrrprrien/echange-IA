@@ -457,6 +457,7 @@ export class Salon extends DurableObject {
         serverTime: Date.now(),
         reads: this.projects.reads(id),
         generationTotals: new Jobs(this.sql, id).totals(),
+        github: githubSettings(this.env, this.sql),
         project: { ...this.projects.info(id, true), flowCredits: this.flowCredits(id) },
         projects: this.projects.list(),
         inbox: questions.summary(),

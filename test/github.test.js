@@ -487,6 +487,8 @@ test("Réglages GitHub administrateur, rotation, persistance et conservation des
   const get = async () => (await status(configure(), 200)).json();
   const initial = await get();
   assert.deepEqual(initial, { repo: null, repositories: [], revision: 0 });
+  const dashboard = await (await status(call("/admin/events", { cookie }), 200)).json();
+  assert.deepEqual(dashboard.github, initial);
   const secret = "private-web-value",
     rotated = "private-new-value";
   first.flags.token = secret;
@@ -586,6 +588,7 @@ test("Réglages GitHub administrateur, rotation, persistance et conservation des
   const events = await (await status(call("/admin/events?project=" + id, { cookie }), 200)).json();
   assert.equal(events.project.githubRepo, repo);
   assert.equal(events.project.githubDefault, secondRepo);
+  assert.deepEqual(events.github, await get());
   assert.doesNotMatch(JSON.stringify(events), /private-new-value|private-web-value|alternate-token/);
   await status(adminFile(), 200);
   await status(
