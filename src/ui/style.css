@@ -3131,3 +3131,27 @@ a.inlineFile svg:last-child {
 #sshTarget { background: #edf4ef; border-radius: 9px; padding: 10px 12px; }
 #sshSaved { color: var(--green); }
 #sshError:not(:empty) { padding-top: 12px; }
+.keyCard {
+  margin: 12px 0;
+  padding: 14px;
+  background: #edf4ef;
+  border-radius: 12px;
+  display: grid;
+  gap: 9px;
+  grid-template-columns: minmax(0, 1fr);
+}
+.keyCard .publicPart { display: grid; gap: 9px; }
+.keyCard a { padding: 0; display: inline; color: var(--green); font-weight: 650; text-decoration: underline; }
+.sheet .keyCard .publicValue {
+  margin: 0;
+  padding: 10px;
+  resize: none;
+  min-height: 7em;
+  font: 13px/1.45 var(--mono);
+  overflow-wrap: anywhere;
+  word-break: break-all;
+}
+.keyCard .keyInfo:empty { display: none; }
+.keyCard .keyInfo { font-size: 14px; overflow-wrap: anywhere; }
+.keyCard .keyInfo:not(.danger) { color: var(--green); }
+.keyCard .generatePair { font-size: 14px; }

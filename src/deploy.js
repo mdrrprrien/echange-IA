@@ -7,13 +7,15 @@ function stop(error, status = 409) {
 export function migrateDeploy(sql) {
   sql.exec(`
     CREATE TABLE IF NOT EXISTS github_deploy_keys(
-      repo TEXT PRIMARY KEY COLLATE NOCASE, revision TEXT NOT NULL, sealed BLOB NOT NULL
+      repo TEXT PRIMARY KEY COLLATE NOCASE, revision TEXT NOT NULL, sealed BLOB NOT NULL, publicKey TEXT
     );
     CREATE TABLE IF NOT EXISTS github_grants(
       project INTEGER PRIMARY KEY, repo TEXT COLLATE NOCASE NOT NULL, revision TEXT NOT NULL,
       source TEXT, executor TEXT, requestId INTEGER
     );
   `);
+  if (!sql.exec("PRAGMA table_info(github_deploy_keys)").toArray().some(row => row.name === "publicKey"))
+    sql.exec("ALTER TABLE github_deploy_keys ADD COLUMN publicKey TEXT");
 }
 
 export function keyRevision(sql, repo) {
@@ -46,8 +48,8 @@ export async function prepareKey(env, repo, text) {
 
 export function replaceKey(sql, repo, key) {
   if (!key) return;
-  sql.exec("INSERT OR REPLACE INTO github_deploy_keys(repo,revision,sealed) VALUES(?,?,?)",
-    repo, key.revision, key.sealed);
+  sql.exec("INSERT OR REPLACE INTO github_deploy_keys(repo,revision,sealed,publicKey) VALUES(?,?,?,?)",
+    repo, key.revision, key.sealed, key.publicKey ?? null);
   // Aucun projet ne reçoit automatiquement une nouvelle clé.
   sql.exec("DELETE FROM github_grants WHERE repo=?", repo);
 }

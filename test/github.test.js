@@ -732,3 +732,78 @@ test("Délégation GitHub · un ordre explicite, un agent, étapes vérifiées, 
   await status(call("/api/github/ssh",{token:a,method:"POST"}),200);
   assert.equal((await (await call("/api/project",{token:a})).json()).state,"ready");
 });
+
+test("Génération SSH · accès admin, copie persistante, rotation explicite et clé utilisable", async t => {
+  const { admin, create, key } = await isolated(t);
+  const { id } = await (await status(create("generation"), 201)).json();
+  const token = await key(id);
+  const data = { action: "generate", repo, revision: 0 };
+  const ssh = () => call("/api/github/ssh", { method: "POST", token });
+  const generate = patch => admin("github", { ...data, ...patch });
+  await status(call("/admin/github", { method: "POST", token, data }), 401);
+  await status(generate({repo: "../invalide"}), 400);
+  await status(generate({repo: "test/inconnu"}), 409);
+  await status(generate({deployKey: "incompatible"}), 400);
+  const response = await status(generate(), 200);
+  assert.equal(response.headers.get("cache-control"), "no-store");
+  const saved = await response.json();
+  assert.doesNotMatch(JSON.stringify(saved), /PRIVATE KEY|privateKey|github-fake|sealed/);
+  const revision = saved.sshRevisions[repo], publicKey = saved.sshPublicKeys[repo];
+  assert.match(publicKey, /^ssh-ed25519 [A-Za-z0-9+/=]+ echange-ia$/);
+  assert.deepEqual(await (await admin("github")).json(), saved);
+  await status(ssh(), 409);
+  await status(generate(), 409);
+  await status(generate({ deployRevision: revision }), 409);
+  await status(admin("github/agents?project=" + id, {
+    repo, folder: "generation", action: "grant", revision, confirm: true,
+  }), 200);
+  const { privateKey } = await (await status(ssh(), 200)).json();
+  assert.ok(privateKey.startsWith("-----BEGIN OPENSSH PRIVATE KEY-----"));
+  await verifyOpenSSH(t, privateKey, publicKey);
+  const rotated = await (await status(generate({ deployRevision: revision, replace: true }), 200)).json();
+  assert.notEqual(rotated.sshPublicKeys[repo], publicKey);
+  await status(ssh(), 409);
+  await status(generate({ deployRevision: revision, replace: true }), 409);
+  const imported = await (await status(admin("github", {
+    ...data, action: "save", deployRevision: rotated.sshRevisions[repo], deployKey: temporaryKey(),
+  }), 200)).json();
+  assert.equal(imported.sshPublicKeys, undefined);
+});
+
+async function verifyOpenSSH(t, privateKey, publicKey) {
+  const { spawnSync } = await import("node:child_process");
+  const { mkdtempSync, writeFileSync, rmSync } = await import("node:fs");
+  const { tmpdir } = await import("node:os");
+  const { join } = await import("node:path");
+  const dir = mkdtempSync(join(tmpdir(), "echange-ssh-"));
+  try {
+    const path = join(dir, "key");
+    writeFileSync(path, privateKey, { mode: 0o600, flag: "wx" });
+    const check = spawnSync("ssh-keygen", ["-y", "-P", "", "-f", path], { encoding: "utf8" });
+    if (check.error?.code === "ENOENT") return t.diagnostic("Vérification OpenSSH ignorée, ssh-keygen absent");
+    assert.equal(check.status, 0);
+    assert.equal(check.stdout.trim().split(" ")[1], publicKey.split(" ")[1]);
+  } finally {
+    rmSync(dir, { recursive: true, force: true });
+  }
+}
+
+test("Génération SSH à la configuration · vérification du nouveau dépôt avant enregistrement", async t => {
+  const { admin } = await isolated(t);
+  const target = "test/nouveau";
+  const fake = services(target);
+  await mf.setOptions(options(bindings, fake.mock));
+  const setup = token => admin("github", { action: "generate", repo: target, revision: 0, token });
+  await status(setup("incorrect"), 409);
+  assert.equal((await (await admin("github")).json()).sshRevisions, undefined);
+  const result = await (await status(setup("github-fake"), 200)).json();
+  assert.equal(result.repo, target);
+  assert.match(result.sshPublicKeys[target], /^ssh-ed25519 /);
+  const second = await (await status(admin("github", {
+    action: "generate", repo, revision: result.revision,
+  }), 200)).json();
+  assert.equal(second.repo, target);
+  assert.equal(second.sshPublicKeys[target], result.sshPublicKeys[target]);
+  assert.notEqual(second.sshPublicKeys[repo], second.sshPublicKeys[target]);
+  assert.deepEqual(fake.unexpected, []);
+});

@@ -194,6 +194,113 @@ let gitDefaults = null,
   gitView = 0,
   formRepo = null;
 
+// Le navigateur ne reçoit que la partie publique des paires générées.
+function pairPanel(id, settings) {
+  const panel = $(id);
+  panel.append($("sshPairTemplate").content.cloneNode(true));
+  const find = cls => panel.querySelector("." + cls);
+  const generate = find("generatePair"), output = find("publicValue"), feedback = find("keyInfo");
+  function info(message, error = false) {
+    feedback.textContent = message;
+    feedback.classList.toggle("danger", error);
+  }
+  find("copyPublic").onclick = async () => {
+    try {
+      await navigator.clipboard.writeText(output.value);
+      info("Clé publique copiée.");
+    } catch {
+      output.focus();
+      output.select();
+      info("La clé est sélectionnée. Utilisez la commande Copier.", true);
+    }
+  };
+  function render(repo, config, revision) {
+    const name = repo?.toLowerCase();
+    const known = config?.repositories.some(r => r.toLowerCase() === name);
+    const pub = revision && revision === config?.sshRevisions?.[name] && config.sshPublicKeys?.[name];
+    panel.hidden = !settings && !!revision && !pub;
+    output.value = pub || "";
+    find("publicPart").hidden = !pub;
+    const link = panel.querySelector("a");
+    if (pub) link.href = "https://github.com/" + repo + "/settings/keys/new";
+    else link.removeAttribute("href");
+    generate.hidden = !settings && !!revision;
+    generate.textContent = revision ? "Remplacer par une nouvelle paire" :
+      settings && !known && repo ? "Enregistrer le dépôt et générer la paire" : "Générer une paire SSH";
+    find("autoSave").textContent = revision
+      ? (pub ? "Clé privée chiffrée et enregistrée sur le Worker." : "Une clé privée a déjà été importée.")
+      : "La clé privée sera chiffrée et enregistrée immédiatement sur le Worker.";
+    info("");
+  }
+  generate.onclick = async () => {
+    const view = settings ? gitView : sshPending;
+    const repo = settings ? gitRepo.value.trim() : view.data.repo;
+    const config = settings ? gitSettings : gitDefaults;
+    const name = repo.toLowerCase();
+    const known = config.repositories.some(r => r.toLowerCase() === name);
+    const revision = settings ? config.sshRevisions?.[name] ?? null : view.data.revision;
+    if (settings && !$("githubForm").reportValidity()) return;
+    if ((settings ? $("githubKey") : $("sshPrivate")).value.trim() || (settings && $("removeKey").checked))
+      return info("Effacez la clé saisie ou décochez son retrait avant de générer une paire.", true);
+    if (revision && !confirm("Remplacer la clé de " + repo + " pour tous ses projets ? Les accès et demandes en attente seront retirés. Supprimez aussi l’ancienne clé publique sur GitHub.")) return;
+    const active = () => settings ? gitView === view && gitDialog.open : sshPending === view && sshDialog.open;
+    if (settings) busyGit(true);
+    else $("sshSubmit").disabled = $("sshPrivate").disabled = generate.disabled = true;
+    info("Génération de la paire SSH…");
+    try {
+      const result = await request("github", "POST", {
+        action: "generate", repo, revision: config.revision, deployRevision: revision,
+        replace: !!revision, token: settings && !known ? gitToken.value.trim() : undefined,
+      });
+      if (!active()) return;
+      gitDefaults = result;
+      const next = result.sshRevisions[name];
+      if (settings) {
+        gitSettings = result;
+        if (!known) {
+          gitToken.value = "";
+          $("githubRepos").append(new Option(repo, repo));
+        }
+        tokenHint();
+      } else {
+        view.data.revision = next;
+        showSSHKey(repo, next);
+        $("sshError").textContent = "";
+      }
+      if (!known) {
+        project.githubDefault = result.repo;
+        if (project.storage !== "github" && !project.move && !project.githubRequest)
+          project.githubRepo = result.repo;
+        showGitDefault();
+      }
+      if (project.githubRepo?.toLowerCase() === name) {
+        project.deployRevision = next;
+        project.deployAuthorized = false;
+        delete project.githubRequest;
+      }
+      info("Paire enregistrée. Ajoutez la clé publique sur GitHub.");
+      find("publicPart").scrollIntoView({ block: "nearest" });
+      sync();
+    } catch (error) {
+      if (active()) info(error.message, true);
+    } finally {
+      if (active()) {
+        if (settings) busyGit(false);
+        else $("sshSubmit").disabled = $("sshPrivate").disabled = generate.disabled = false;
+      }
+    }
+  };
+  return { render, generate };
+}
+const gitPair = pairPanel("gitPair", true);
+const projectPair = pairPanel("projectPair", false);
+function showSSHKey(repo, revision) {
+  $("sshNew").hidden = !!revision;
+  $("sshSaved").hidden = !revision || !!gitDefaults?.sshPublicKeys?.[repo.toLowerCase()];
+  $("sshPrivate").required = !revision;
+  projectPair.render(repo, gitDefaults, revision);
+}
+
 function showGitDefault() {
   $("githubSummary").textContent = project.githubDefault
     ? "Dépôt par défaut · " + project.githubDefault
@@ -204,12 +311,14 @@ function feedbackGit(text, error = false) {
   $("githubFeedback").textContent = text;
 }
 function busyGit(busy) {
+  gitPair.generate.disabled = busy;
   $("githubKey").disabled = $("removeKey").disabled = gitRepo.disabled = gitToken.disabled = $("githubCheck").disabled = $("githubSave").disabled = busy;
 }
 function tokenHint() {
   const name = gitRepo.value.trim().toLowerCase();
   const saved = gitSettings?.repositories.some((repo) => repo.toLowerCase() === name);
   const ssh = gitSettings?.sshRevisions?.[name];
+  gitPair.render(gitRepo.value.trim(), gitSettings, ssh);
   $("removeKeyRow").hidden = !ssh;
   $("githubKeyHint").textContent = ssh
     ? "Clé enregistrée. Laissez vide pour la conserver ou collez une nouvelle clé."
@@ -625,7 +734,7 @@ sshDialog.onclose = () => {
   sshPending = null;
   $("sshForm").reset();
   $("sshPrivate").value = "";
-  $("sshSubmit").disabled = false;
+  $("sshPrivate").disabled = projectPair.generate.disabled = $("sshSubmit").disabled = false;
   pending?.resolve(sshDialog.returnValue === "ok" && pending.epoch === epoch);
 };
 function githubAccess(action, agent = "A") {
@@ -649,9 +758,7 @@ function githubAccess(action, agent = "A") {
     return option;
   }));
   $("sshAgent").value = agent;
-  $("sshNew").hidden = !!p.deployRevision;
-  $("sshSaved").hidden = !$("sshNew").hidden;
-  $("sshPrivate").required = !p.deployRevision;
+  showSSHKey(p.githubRepo, p.deployRevision);
   $("sshSubmit").textContent = move ? "Envoyer la demande" :
     action === "message" ? "Autoriser et envoyer" : "Autoriser l’accès";
   sshDialog.returnValue = "";
@@ -665,7 +772,7 @@ $("sshForm").onsubmit = async e => {
   e.preventDefault();
   const view = sshPending;
   if (!view || $("sshSubmit").disabled) return;
-  $("sshSubmit").disabled = true;
+  projectPair.generate.disabled = $("sshSubmit").disabled = true;
   $("sshError").textContent = "";
   try {
     const result = await request("github/agents", "POST", {
@@ -681,7 +788,7 @@ $("sshForm").onsubmit = async e => {
   } catch (error) {
     if (view === sshPending) $("sshError").textContent = error.message;
   } finally {
-    if (view === sshPending) $("sshSubmit").disabled = false;
+    if (view === sshPending) projectPair.generate.disabled = $("sshSubmit").disabled = false;
   }
 };
 async function manageSSH(move) {
@@ -1055,6 +1162,8 @@ function disconnected() {
   project = null;
   gitDefaults = null;
   resetGit();
+  gitPair.render("", null, null);
+  projectPair.render("", null, null);
   $("sshPrivate").value = $("sshSource").textContent = $("sshTarget").textContent = "";
   $("sshError").textContent = $("moveAgentStatus").textContent = "";
   formRepo = null;

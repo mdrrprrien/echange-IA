@@ -1,3 +1,4 @@
+import { generateSSH } from "./ssh.js";
 import { keyRevision, prepareKey, replaceKey } from "./deploy.js";
 import { seal, unseal } from "./tokens.js";
 
@@ -40,9 +41,12 @@ export function githubSettings(env, sql) {
   const original = fallback(env);
   if (original && !repositories.some((name) => name.toLowerCase() === original.toLowerCase()))
     repositories.push(original);
-  const keys = sql.exec("SELECT repo,revision FROM github_deploy_keys ORDER BY repo").toArray();
+  const keys = sql.exec("SELECT repo,revision,publicKey FROM github_deploy_keys ORDER BY repo").toArray();
   const sshRevisions = Object.fromEntries(keys.map(k => [k.repo.toLowerCase(), k.revision]));
+  const issued = keys.filter(k => k.publicKey);
+  const sshPublicKeys = Object.fromEntries(issued.map(k => [k.repo.toLowerCase(), k.publicKey]));
   return {
+    ...(issued.length ? { sshPublicKeys } : {}),
     repo: repositories[0] ?? null, repositories,
     ...(keys.length ? { sshRevisions } : {}),
     revision: rows[0]?.revision ?? 0,
@@ -113,21 +117,42 @@ export async function githubAccess(env, sql, repo, check) {
 export async function configureGithub(env, sql, data, check) {
   const { action, revision } = data;
   const repo = typeof data.repo === "string" ? data.repo.trim() : "";
-  if (!["test", "save"].includes(action) || !validName(repo))
+  const generate = action === "generate";
+  if (!["test", "save", "generate"].includes(action) || !validName(repo))
     stop("Indiquez le dépôt au format propriétaire/dépôt.", 400);
   if (data.token !== undefined && typeof data.token !== "string") stop("Jeton GitHub invalide.", 400);
   const replacement = data.token?.trim();
   if (replacement && !/^[!-~]{1,1024}$/.test(replacement)) stop("Jeton GitHub invalide.", 400);
+  const known = githubSettings(env, sql).repositories.some(name => name.toLowerCase() === repo.toLowerCase());
+  if (generate && (data.deployKey || data.removeDeploy || (known && replacement)))
+    stop("Séparez la génération de la modification des accès existants.", 400);
+  if (data.deployKey && data.removeDeploy) stop("Choisissez entre retrait et remplacement.", 400);
   const fresh = () => {
     check();
-    const changesKey = data.deployKey || data.removeDeploy === true;
-    if (action === "save" && (revision !== githubSettings(env, sql).revision ||
+    const changesKey = generate || data.deployKey || data.removeDeploy === true;
+    if (action !== "test" && (revision !== githubSettings(env, sql).revision ||
         (changesKey && (data.deployRevision ?? null) !== keyRevision(sql, repo))))
       stop("La configuration GitHub a changé. Fermez puis rouvrez les réglages.");
+    if (generate && data.deployRevision) {
+      if (data.replace !== true) stop("Confirmez le remplacement de la clé SSH du dépôt.");
+      if (sql.exec(`SELECT 1 FROM github_grants g JOIN git_moves m ON m.project=g.project
+                    WHERE g.repo=? AND g.executor IS NOT NULL LIMIT 1`, repo).toArray().length)
+        stop("Terminez d’abord le déplacement confié à une IA.");
+    }
   };
   fresh();
-  if (data.deployKey && data.removeDeploy) stop("Choisissez entre retrait et remplacement.", 400);
-  const key = await prepareKey(env, repo, data.deployKey);
+  let key;
+  if (generate) {
+    const pair = await generateSSH();
+    key = await prepareKey(env, repo, pair.privateKey);
+    key.publicKey = pair.publicKey;
+    // Un dépôt déjà enregistré conserve son jeton et sa position dans la liste.
+    if (known) {
+      fresh();
+      replaceKey(sql, repo, key);
+      return githubSettings(env, sql);
+    }
+  } else key = await prepareKey(env, repo, data.deployKey);
   const token = replacement || (await savedToken(env, sql, repo));
   const { api, meta } = await open(repo, token, fresh);
   if (meta.permissions?.push === false) stop("L’accès en écriture au dépôt GitHub est requis.");

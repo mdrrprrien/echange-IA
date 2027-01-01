@@ -492,6 +492,19 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
     <dialog id="generationDialog" aria-label="Générations">
       <button data-close="generationDialog" aria-label="Fermer"><svg><use href="#cancel" /></svg></button>
     </dialog>
+    <template id="sshPairTemplate">
+      <div class="keyCard">
+        <div class="publicPart" hidden>
+          <strong>Clé publique · Ed25519</strong>
+          <textarea class="publicValue" rows="3" readonly spellcheck="false" aria-label="Clé publique SSH"></textarea>
+          <button type="button" class="copyPublic primary">Copier la clé publique</button>
+          <small>Dans <a target="_blank" rel="noopener noreferrer">GitHub → Deploy keys</a>, collez cette clé et cochez <b>Allow write access</b>.</small>
+        </div>
+        <div class="keyInfo" role="status"></div>
+        <button type="button" class="generatePair secondary">Générer une paire SSH</button>
+        <small class="autoSave"></small>
+      </div>
+    </template>
     <dialog id="githubDialog" class="sheet" aria-labelledby="githubTitle">
       <form id="githubForm" autocomplete="off">
         <div class="promptHeading">
@@ -514,8 +527,8 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
         <p class="gitPrivacy">Le Worker chiffre le jeton avant de l’enregistrer. Les agents n’y ont pas accès.</p>
         <details id="sshConfig">
           <summary>Clé de déploiement SSH des IA · facultatif</summary>
-          <p>Enregistrez la clé publique dans GitHub → Settings → Deploy keys avec « Allow write access ». Collez ici la partie privée sans phrase secrète. Le jeton du Worker reste séparé.</p>
-          <label for="githubKey">Clé privée du dépôt</label>
+          <div id="gitPair"></div>
+          <label for="githubKey">Ou importer une clé privée sans phrase secrète</label>
           <textarea id="githubKey" class="sshInput" rows="3" maxlength="16384" spellcheck="false"
             autocapitalize="none" autocomplete="off" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
           <small id="githubKeyHint"></small>
@@ -541,8 +554,9 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
           <select id="sshAgent"></select>
           <p id="sshSource"></p>
         </div>
+        <div id="projectPair"></div>
         <div id="sshNew">
-          <label for="sshPrivate">Clé privée SSH dédiée à ce dépôt</label>
+          <label for="sshPrivate">Ou importer la clé privée du dépôt</label>
           <textarea id="sshPrivate" class="sshInput" rows="4" maxlength="16384" autocapitalize="none"
             spellcheck="false" autocomplete="off" placeholder="-----BEGIN OPENSSH PRIVATE KEY-----"></textarea>
           <small>Ajoutez la partie publique sur GitHub dans Settings → Deploy keys avec « Allow write access ». Collez ici la partie privée complète sans phrase secrète. Elle sera chiffrée et restera hors du fil.</small>
