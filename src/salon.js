@@ -1,3 +1,4 @@
+import { hybrid } from "./locations.js";
 import { checkDeployKey } from "./ssh-check.js";
 import { currentGrant, grantKey, prepareKey, readKey, replaceKey, requireKey } from "./deploy.js";
 import { moveStatus, pauseMove } from "./move.js";
@@ -165,7 +166,7 @@ async function adminMessage(request, hasBucket, answer = null) {
   for (const ref of references) {
     const path = relativePath(ref?.path);
     if (!Number.isSafeInteger(ref.size) || ref.size < 0) fail(400, "Taille B2 invalide.");
-    parts.push({ name: path.split("/").at(-1), size: ref.size, path });
+    parts.push({ name: path.split("/").at(-1), size: ref.size, path, source: ref.source });
   }
   if (!parts.length) parts.push({});
   parts[0].text = text.trim() || null;
@@ -264,7 +265,7 @@ export class Salon extends DurableObject {
     if (path === "/admin/guide" && method === "GET") {
       const role = url.searchParams.get("role");
       if (!agents.includes(role)) fail(400, "Agent inconnu.");
-      return json({ guide: agentGuide(role, this.projects.get(id)) });
+      return json({ guide: agentGuide(role, this.projects.info(id)) });
     }
     if (path === "/admin/history" && method === "GET")
       return historyPage(this.sql, id, cursor(url.searchParams, "before"));
@@ -332,9 +333,43 @@ export class Salon extends DurableObject {
       requireSession();
       return json(await configureGithub(this.env, this.sql, data, requireSession));
     }
+    if (path === "/admin/storage/index" && method === "GET")
+      return this.projects.locations.list(id,url,requireSession);
+    if (path === "/admin/storage/meta" && method === "GET")
+      return this.projects.locations.details(id,url,requireSession);
+    if (path === "/admin/storage/scope" && method === "POST") {
+      const data = await parse(request);
+      requireSession();
+      const p = this.projects.info(id,true);
+      if (data.allow === true) {
+        if (p.storage !== "b2" || data.folder !== p.folder || data.confirm !== true ||
+            this.projects.sharedBucket(id,p.bucket)) fail(403,"Accès étendu non autorisé.");
+        this.sql.exec("INSERT OR IGNORE INTO bucket_access VALUES(?)",id);
+      } else this.sql.exec("DELETE FROM bucket_access WHERE project=?",id);
+      return json(this.projects.info(id,true));
+    }
+    if (path === "/admin/storage/sort" && method === "POST") {
+      const data = await parse(request, 16384);
+      requireSession();
+      const mixed = hybrid(this.sql,id);
+      if (!mixed) fail(409,"Activez les deux stockages dans Paramètres.");
+      if (data.action === "cancel") {
+        this.sql.exec("UPDATE hybrid SET request=NULL WHERE project=?",id);
+        return json(this.projects.info(id,true));
+      }
+      if (mixed.request || data.confirm !== true || typeof data.instructions !== "string" ||
+          !data.instructions.trim() || data.instructions.length > 2000) fail(400,"Précisez le tri demandé à Cerveau.");
+      if (!this.sql.exec("SELECT 1 FROM agents WHERE project=? AND substr(id,-1)='A' AND hash IS NOT NULL",id).toArray().length)
+        fail(409,"Créez le token de Cerveau pour demander un tri.");
+      const text = handles.A + " Trie les fichiers de ce projet. Lis GET /api/guide?topic=storage. Utilise uniquement cette demande de tri.\n" + data.instructions.trim();
+      this.publish(id,"admin",[{text}],event=>this.sql.exec("UPDATE hybrid SET request=? WHERE project=?",event,id));
+      await this.projects.wake(id,"admin");
+      return json(this.projects.info(id,true));
+    }
     if (path === "/admin/storage/move" && method === "POST") {
       const data = await parse(request);
       requireSession();
+      if (hybrid(this.sql,id)) fail(409,"Utilisez le tri pour un projet mixte.");
       if (data.action === "pause" || data.action === "resume") {
         const result = pauseMove(this.projects, id, data);
         await this.projects.schedule();
@@ -469,7 +504,7 @@ export class Salon extends DurableObject {
       const who = url.searchParams.get("who");
       const rows = this.sql
         .exec(
-          `SELECT id,agent,time AS edited,name,size,path,mentions,text FROM events
+          `SELECT id,agent,time AS edited,name,size,path,mentions,text,(SELECT source FROM file_sources WHERE event=events.id) AS source FROM events
          WHERE project=? AND name IS NOT NULL AND id<? ORDER BY id DESC LIMIT 101`,
           id,
           before,
@@ -707,6 +742,9 @@ export class Salon extends DurableObject {
         const url = new URL(request.url);
         url.search = "";
         url.searchParams.set("path", row.path);
+        const [ref] = this.sql.exec("SELECT source FROM file_sources WHERE event=?", +match[1]);
+        const mixed = hybrid(this.sql,project);
+        if (mixed && (ref || mixed.origin)) url.searchParams.set("source",ref?.source ?? mixed.origin);
         return this.projects.files(project, request, url, check, false, type);
       }
       if (preview) return previewLocal(row.data, type, request.headers.get("Range"));
@@ -727,7 +765,7 @@ export class Salon extends DurableObject {
       check();
       const now = this.projects.info(id, true);
       if (!data.repo || data.repo !== now.githubRepo || data.folder !== now.folder ||
-          now.bucket !== p.bucket || now.deployRevision !== data.revision || this.projects.movingProject(id))
+          now.storage !== p.storage || now.bucket !== p.bucket || now.deployRevision !== data.revision || this.projects.movingProject(id))
         fail(409, "Le projet, le transfert ou la clé a changé. Actualisez le projet.");
     };
     fresh();
@@ -736,7 +774,7 @@ export class Salon extends DurableObject {
       return json(this.projects.info(id, true));
     }
     const move = data.action === "request";
-    if (data.confirm !== true || (move ? p.storage !== "b2" : data.action !== "grant" || p.storage !== "github"))
+    if (data.confirm !== true || (move ? p.storage !== "b2" : data.action !== "grant" || !["github","both"].includes(p.storage)))
       fail(400, "Confirmez l’accès SSH au dépôt de ce projet.");
     const key = await prepareKey(this.env, data.repo, data.deployKey);
     fresh();
@@ -805,6 +843,7 @@ export class Salon extends DurableObject {
         p.mediaMaxBytes = (p.storage ? 90 : 1) * MiB;
         delete p.folder;
         delete p.storage;
+        delete p.routing;
       }
       return p;
     };
@@ -821,7 +860,7 @@ export class Salon extends DurableObject {
     if (path === "/api/guide") {
       if (!get) fail(405, "Méthode refusée");
       if (url.searchParams.has("role")) role(url.searchParams.get("role"));
-      const guide = agentGuide(agent, this.projects.get(id), url.searchParams.get("topic"));
+      const guide = agentGuide(agent, info(), url.searchParams.get("topic"));
       if (!guide) fail(404, "Rubrique introuvable pour cet agent. Consultez GET /api/guide?topic=start.");
       return json({ agent, project: id, guide });
     }
@@ -866,10 +905,12 @@ export class Salon extends DurableObject {
     }
     if (path === "/api/github/ssh" && request.method === "POST") {
       const p = this.projects.get(id);
-      if (!p.bucket?.startsWith("github:") || this.projects.movingProject(id))
+      const mixed = hybrid(this.sql,id);
+      if ((!mixed && !p.bucket?.startsWith("github:")) || this.projects.movingProject(id))
         fail(409, "Attendez la fin du transfert vers GitHub.");
-      requireKey(this.sql, p);
-      return json(await readKey(this.env, this.sql, id, p.bucket.slice(7), branchName(p.folder), authorizeWrite));
+      const repo = mixed?.repo ?? p.bucket.slice(7);
+      requireKey(this.sql, {...p,bucket:"github:"+repo});
+      return json(await readKey(this.env, this.sql, id, repo, branchName(p.folder), authorizeWrite));
     }
     if (path === "/api/github/move" && request.method === "POST") {
       const { event } = await parse(request);
@@ -967,9 +1008,32 @@ export class Salon extends DurableObject {
       if (agent === "B") p.brain = this.projects.brainContact(p);
       return json(p);
     }
+    if (path === "/api/storage/sort" && request.method === "POST") {
+      role("A");
+      return this.projects.locations.sort(id, await parse(request), authorizeWrite);
+    }
+    if (path === "/api/storage/meta" && get) {
+      role("A");
+      return this.projects.locations.details(id,url,authenticate);
+    }
     if (path === "/api/storage" || path === "/api/bucket") {
       role("A");
       if (!get && request.method !== "POST") fail(405, "Méthode refusée");
+      if (get && !url.searchParams.has("path")) {
+        if (path === "/api/storage") return this.projects.locations.list(id,url,authenticate);
+        const p = this.projects.get(id);
+        if (!this.projects.wide(id) || this.projects.sharedBucket(id,p.bucket)) {
+          const prefix = p.folder+"/";
+          const cursor = url.searchParams.get("cursor");
+          if (cursor && !cursor.startsWith(prefix)) fail(403,"Curseur hors du projet.");
+          if (cursor) url.searchParams.set("cursor",cursor.slice(prefix.length));
+          if (hybrid(this.sql,id) && !url.searchParams.has("source")) url.searchParams.set("source","b2");
+          const page = await (await this.projects.locations.list(id,url,authenticate)).json();
+          for (const file of page.items) file.path = prefix+file.path;
+          if (page.next) page.next = prefix+page.next;
+          return json(page);
+        }
+      }
       const response = await this.projects.files(id, request, url, authenticate, path === "/api/bucket");
       if (!get) {
         authorizeWrite();
@@ -1088,9 +1152,10 @@ export class Salon extends DurableObject {
           headers: new Headers({ "content-length": String(size) }),
         };
         authorizeWrite();
-        await this.projects.files(id, upload, target, authenticate);
+        const stored = await this.projects.files(id, upload, target, authenticate);
+        const {source} = await stored.json();
         authorizeWrite();
-        const [event] = this.publish(id, agent, [{ name, size, path: remotePath, replyTo }]);
+        const [event] = this.publish(id, agent, [{ name, size, path: remotePath, replyTo, source }]);
         if (event.mentions.includes("A")) await this.projects.wake(id, "mention");
         delete event.path;
         return json(event, 201);
@@ -1147,7 +1212,7 @@ export class Salon extends DurableObject {
       const mentions = roles.length ? JSON.stringify(roles) : null;
       let first;
       const events = parts.map(
-        ({ text = null, name = null, size = null, bytes, path = null }, index) => {
+        ({ text = null, name = null, size = null, bytes, path = null, source }, index) => {
           const quote = index === 0 ? reply : null;
           const documents = index === 0 ? attachments : null;
           const { id } = this.sql
@@ -1167,6 +1232,10 @@ export class Salon extends DurableObject {
               head.question ?? null,
             )
             .one();
+          if (path && source != null) {
+            const selected = this.projects.locations.source(this.projects.get(project),source,path);
+            this.sql.exec("INSERT INTO file_sources VALUES(?,?)",id,selected);
+          }
           if (bytes) this.sql.exec("INSERT INTO files VALUES (?,?)", id, bytes);
           if (!first && parts.length > 1) {
             first = id;

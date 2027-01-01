@@ -1,4 +1,4 @@
-import { bucketInventory, fileKeys, folderView, setChecked, toggleFiles } from "./file-tree.js";
+import { sourceIcons, versionPicker, bucketInventory, fileKeys, folderView, setChecked, toggleFiles } from "./file-tree.js";
 
 // Le formulaire ne reçoit que des extraits et les métadonnées des pièces.
 // Le Worker vérifie de nouveau le projet, la borne et chaque pièce à la création.
@@ -8,6 +8,7 @@ export function initImport({ $, node, icon, date, names, request }) {
     list = $("copyFiles");
   const search = $("copySearch"),
     status = $("copyStatus");
+  const choices = new Map();
   const selected = new Set(),
     groups = new Map();
   const number = $("copyNumber");
@@ -73,7 +74,7 @@ export function initImport({ $, node, icon, date, names, request }) {
         open.type = "button";
         open.title = "Ouvrir " + file.path;
         open.append(
-          icon("folder"),
+          sourceIcons(icon,file.sources), icon("folder"),
           node("strong", file.name),
           node("small", keys.length),
           icon("arrow"),
@@ -83,7 +84,7 @@ export function initImport({ $, node, icon, date, names, request }) {
       } else {
         const label = node("label", null);
         const info = node("span", file.name);
-        const source = typeof file.key === "string" ? (project.storage==="github"?"GitHub":"B2") : "Local";
+        const source = typeof file.key === "string" ? (file.versions?.length>1 ? "Deux versions" : file.source==="github" || project.storage==="github"?"GitHub":"B2") : "Local";
         const detail = [
           file.message && "#" + file.message,
           source,
@@ -92,8 +93,17 @@ export function initImport({ $, node, icon, date, names, request }) {
         ];
         info.append(node("small", detail.filter(Boolean).join(" · ")));
         if (search.value.trim() && file.path) info.append(node("small", file.path));
-        label.append(box, info);
+        label.append(box, sourceIcons(icon,file.sources), info);
         row.append(label);
+        if (file.versions?.length > 1) {
+          const picker = versionPicker(file,request,date,v=>{
+            if (v) choices.set(file.path,v.source);
+            else choices.delete(file.path);
+          });
+          picker.value = choices.get(file.path) || "";
+          row.classList.add("chooseCopy");
+          row.append(picker);
+        }
       }
       fragment.append(row);
     }
@@ -150,6 +160,7 @@ export function initImport({ $, node, icon, date, names, request }) {
     loaded = false;
     messages = available = [];
     selected.clear();
+    choices.clear();
     cutoff.replaceChildren();
     list.replaceChildren();
     status.textContent = $("copyPreview").textContent = search.value = "";
@@ -157,7 +168,8 @@ export function initImport({ $, node, icon, date, names, request }) {
     $("copySettings").hidden = !enabled.checked;
   }
 
-  async function load(selection) {
+  $("refreshCopy").onclick = () => load(new Set(selected),true);
+  async function load(selection,refresh = false) {
     clear();
     if (!enabled.checked) return;
     const version = revision;
@@ -180,6 +192,7 @@ export function initImport({ $, node, icon, date, names, request }) {
         before = page.next;
       } while (before);
       messages = Array.from(groups.values());
+      $("refreshCopy").hidden = !project.bucket;
       if (project.bucket) {
         try {
           status.textContent = "Lecture du dossier…";
@@ -188,7 +201,7 @@ export function initImport({ $, node, icon, date, names, request }) {
             () => revision === version,
             (count) => {
               status.textContent = "Lecture du dossier… " + count;
-            },
+            }, project.storage, refresh,
           );
           if (revision !== version) return;
           catalog = inventory;
@@ -291,8 +304,15 @@ export function initImport({ $, node, icon, date, names, request }) {
       }
       const through = cutoff.value ? Number(cutoff.value) : null;
       if (!through && !files.length) throw Error("Cochez au moins un fichier à copier.");
+      const sources = Object.create(null);
+      for (const file of catalog) {
+        if (!selected.has(file.key)) continue;
+        const source = file.source ?? choices.get(file.key);
+        if (!source) throw Error("Choisissez la version de « "+file.path+" » dans les fichiers à copier.");
+        sources[file.key] = source;
+      }
       data.history = {
-        through,
+        sources, through,
         files: files.filter((key) => typeof key === "number" || (through && linked.has(key))),
         bucketFiles: files.filter((key) => typeof key === "string" && (!through || !linked.has(key))),
       };

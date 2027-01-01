@@ -163,7 +163,7 @@ export async function connectGit(env, project, check) {
   async function build(entries, parent = null, base = null, all = entries, hadAttrs = false) {
     const tree = entries.map((e) => ({
       path: gitPath(e.path),
-      sha: sha(e.sha),
+      sha: e.remove ? null : sha(e.sha),
       type: "blob",
       mode: "100644",
     }));
@@ -234,7 +234,12 @@ export async function connectGit(env, project, check) {
     await publish(commit, current.commit);
   }
   const read = (file, range) => (file.oid ? lfs.download(file, range) : raw(file.sha, range));
-  return { head, read, upload, verify, snapshot, build, publish, write };
+  async function modified(path) {
+    const query = new URLSearchParams({sha:branch,path,per_page:"1"});
+    const rows = await api("/commits?" + query);
+    return Date.parse(rows[0]?.commit?.committer?.date) || null;
+  }
+  return { head, read, upload, verify, snapshot, build, publish, write, modified };
 }
 
 export async function gitRemote(

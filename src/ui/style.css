@@ -3170,3 +3170,30 @@ a.inlineFile svg:last-child {
   overflow-wrap: anywhere;
 }
 .sshReport .sshOK { color: var(--green); }
+
+/* Fichiers du projet, toutes provenances confondues */
+.providerMarks { display:inline-flex; align-items:center; gap:3px; flex:none; }
+.providerMarks:empty { display:none; }
+.provider { display:inline-grid; place-items:center; width:24px; height:24px; border-radius:8px; }
+.provider.github { color:#20242b; background:#eceef1; }
+.provider.b2 { color:#d71931; background:#ffeaeb; }
+.providerMarks .provider svg { width:17px!important; height:17px!important; color:inherit!important; stroke:none; background:none!important; padding:0!important; margin:0!important; }
+.duplicateFile { align-items:flex-start; padding-block:14px; }
+.variants { flex:1; min-width:0; display:grid; gap:7px; }
+.variants strong { font-size:15px; }
+.variants select, #copyFiles .versionPicker, #routingPanel select, #uploadTarget { max-width:100%; min-width:0; width:100%; }
+.versionPicker { font-size:13px; padding:9px 10px; border:1px solid var(--faint); border-radius:9px; }
+.variantActions { display:flex; gap:6px; flex-wrap:wrap; }
+.variantActions a { display:inline-flex; align-items:center; text-decoration:none; border-radius:9px; }
+.chooseCopy { flex-wrap:wrap; }
+#copyFiles .chooseCopy .versionPicker { margin:0 6px 10px; }
+#routingPanel textarea, #sortPanel textarea { min-height:95px; width:100%; }
+#sortExplanation { white-space:pre-line; }
+#sortPanel, #routingPanel { grid-template-columns:minmax(0,1fr); }
+#uploadTargetLabel { display:grid; gap:6px; margin-block:12px; }
+@media(max-width:520px) {
+  .providerMarks { flex-direction:column; gap:1px; }
+  .provider { width:19px; height:19px; border-radius:5px; }
+  .providerMarks .provider svg { width:14px!important; height:14px!important; }
+  .variants .versionPicker { font-size:12px; padding:8px 4px; }
+}

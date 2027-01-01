@@ -227,7 +227,7 @@ async function openB2(env, { bucket, alias, folder, endpoint, keyId, application
     if (!fileId || !h.has("Content-Length") || !Number.isSafeInteger(contentLength) || contentLength < 0 ||
         decodeURIComponent((h.get("X-Bz-File-Name") ?? "").replaceAll("+", " ")) !== name)
       error("Métadonnées de la version B2 non confirmées.", 502);
-    return { fileId, contentLength, contentSha1: h.get("X-Bz-Content-Sha1") };
+    return { fileId, contentLength, edited: Number(h.get("X-Bz-Upload-Timestamp")) || Date.parse(h.get("Last-Modified")) || null, contentSha1: h.get("X-Bz-Content-Sha1") };
   };
   return { prefix, call, readName, readS3, access, readVersion, deleteVersion, stat };
 }
@@ -373,7 +373,7 @@ export async function remote(env, project, request, url, check, wholeBucket = fa
   return uploadFile(call, check, prefix, path, request.body, size, sha);
 }
 
-async function uploadFile(call, check, prefix, path, body, size, sha) {
+export async function uploadFile(call, check, prefix, path, body, size, sha, receipt = false) {
   const name = encode(prefix + path);
   const upload = await call("get_upload_url");
   check();
@@ -394,6 +394,7 @@ async function uploadFile(call, check, prefix, path, body, size, sha) {
   const file = await result.json();
   if (file.fileName !== prefix + path || file.contentSha1 !== (sha || computed))
     error("Vérification B2 impossible.", 502);
+  if (receipt) return file;
   return Response.json({ path, size }, { status: 201 });
 }
 

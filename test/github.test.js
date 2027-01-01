@@ -67,7 +67,7 @@ function services(name = repo) {
   const versions = [],
     deletes = [],
     unexpected = [];
-  const flags = {}, classC = [];
+  const flags = { hosts: [] }, classC = [];
   function version(fileName, body) {
     const fileId = String(versions.length + 1),
       data = Buffer.from(body ?? "");
@@ -85,6 +85,7 @@ function services(name = repo) {
     const url = new URL(request.url),
       path = url.pathname,
       method = request.method;
+    flags.hosts.push(url.hostname);
     if (/\/b2_(authorize_account|list_.*|copy_.*)$/.test(path)) classC.push(path.split("/").pop());
     const reply = (data, status = 200) =>
       new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
@@ -111,17 +112,37 @@ function services(name = repo) {
       });
     if (path.endsWith("/b2_list_buckets"))
       return reply({ buckets: [{ bucketId: "only", bucketType: "allPrivate" }] });
+    if (path.endsWith("/b2_get_upload_url"))
+      return reply({uploadUrl:"https://pod-1.backblaze.com/upload", authorizationToken:"up"});
+    if (path === "/upload") {
+      const fileName = decodeURIComponent(request.headers.get("X-Bz-File-Name"));
+      const raw = Buffer.from(await request.arrayBuffer());
+      const trailer = request.headers.get("X-Bz-Content-Sha1") === "hex_digits_at_end";
+      version(fileName,trailer ? raw.subarray(0,-40) : raw);
+      const {data,...info} = versions.at(-1);
+      return reply(info);
+    }
+    if (path.endsWith("/b2_hide_file")) {
+      const { fileName } = await request.json();
+      const f = versions.find(v=>v.fileName===fileName);
+      f.action = "hide";
+      return reply({fileName,action:"hide"});
+    }
+    if (method === "GET" && path.startsWith("/file/bucket-demo/")) {
+      const f=versions.find(v=>v.action!=="hide" && v.fileName===decodeURIComponent(path.slice("/file/bucket-demo/".length)));
+      return f ? new Response(f.data) : reply({},404);
+    }
     if (method === "HEAD" && path.startsWith("/file/bucket-demo/")) {
-      const file = versions.find(f => f.fileName === decodeURIComponent(path.slice("/file/bucket-demo/".length)));
+      const file = versions.find(f => f.action!=="hide" && f.fileName === decodeURIComponent(path.slice("/file/bucket-demo/".length)));
       return file ? new Response(null, { headers: {
         "X-Bz-File-Name": encodeURIComponent(file.fileName), "X-Bz-File-Id": file.fileId,
-        "X-Bz-Content-Sha1": file.contentSha1, "Content-Length": String(file.contentLength),
+        "X-Bz-Upload-Timestamp":String(file.uploadTimestamp),"X-Bz-Content-Sha1": file.contentSha1, "Content-Length": String(file.contentLength),
       } }) : new Response(null, { status: 404 });
     }
     if (path.endsWith("/b2_list_file_names")) {
       const { prefix } = await request.json();
       return reply({
-        files: versions.filter((v) => v.fileName.startsWith(prefix)).map(({ data, ...v }) => v),
+        files: versions.filter((v) => v.action!=="hide" && v.fileName.startsWith(prefix)).map(({ data, ...v }) => v),
       });
     }
     if (path.endsWith("/b2_list_file_versions")) {
@@ -194,6 +215,7 @@ function services(name = repo) {
         key = route.split("/").at(-1);
       const data = method === "GET" ? null : await request.json();
       if (!route) return reply({ private: !flags.public, default_branch: "main", full_name: name });
+      if (route === "/commits") return reply([{commit:{committer:{date:"2026-07-14T12:00:00Z"}}}]);
       if (route === "/git/ref/heads/main")
         return reply({ ref: "refs/heads/main", object: { type: "commit", sha: hash("main") } });
       if (route.startsWith("/git/ref/heads/")) await flags.beforeHead?.();
@@ -1090,4 +1112,120 @@ test("Réponse B2 perdue · aucune suppression de la nouvelle version au même c
   assert.deepEqual(deletes, ["1"]);
   assert.equal(versions[0].fileId, "autre");
   await status(move("keep"), 200);
+});
+
+test("Stockage exclusif et index persistant · aucune requête au fournisseur désactivé", async t => {
+  const {create,admin,key,flags,version,classC,mock} = await isolated(t);
+  const a = (await (await status(create("gitseul"),201)).json()).id;
+  const token = await key(a);
+  await status(call("/api/start?role=A&project="+a,{method:"POST",token}),200);
+  await status(call("/api/storage?path=readme.md",{method:"POST",body:"Git",token}),201);
+  await status(call("/api/storage?path=x&source=b2",{token}),403);
+  const index = (id,source,extra="")=>admin("storage/index?project="+id+"&source="+source+extra);
+  await status(index(a,"github"),200);
+  await status(index(a,"b2"),403);
+  assert.ok(flags.hosts.every(h=>h==="api.github.com"));
+  flags.hosts.length=0;
+  version("b2seul/doc.txt","B2");
+  const b = (await (await status(create("b2seul",{storage:"b2",bucket:"bucket-demo",alias:"GIT"}),201)).json()).id;
+  const brain=await key(b);
+  await status(call("/api/storage?path=x&source=github",{token:brain}),403);
+  await status(index(b,"github"),403);
+  const paths=async (extra="")=>(await (await status(index(b,"b2",extra),200)).json()).items.map(f=>f.path);
+  assert.deepEqual(await paths(),["doc.txt"]);
+  const n=classC.length;
+  version("b2seul/nouveau.txt","Externe");
+  await mf.setOptions(options(bindings,mock));
+  assert.deepEqual(await paths(),["doc.txt"]);
+  assert.equal(classC.length,n);
+  assert.deepEqual(await paths("&refresh=1"),["doc.txt","nouveau.txt"]);
+  assert.equal(await (await status(call("/api/storage?path=doc.txt",{token:brain}),200)).text(),"B2");
+  assert.ok(flags.hosts.every(h=>h.includes("backblaze")));
+});
+
+test("Projet mixte · règles, doublon daté, pièces jointes, tri explicite et cloisonnement",async t=>{
+  const {create,admin,key,version,refs,versions}=await isolated(t);
+  const base={bucket:"bucket-demo",alias:"GIT",storage:"both",githubRepo:repo};
+  const {id}=await (await status(create("mix",base),201)).json();
+  assert.ok(refs.has("projet-mix"));
+  const token=await key(id), muse=await key(id,"B");
+  const get=path=>call("/api/storage?"+path,{token});
+  const put=(path,body)=>call("/api/storage?path="+path,{token,method:"POST",body});
+  const info=async()=>(await (await admin("events?project="+id)).json()).project;
+  assert.equal((await info()).storage,"both");
+  assert.equal((await (await status(put("docs/a.md","Documentation"),201)).json()).source,"github");
+  assert.equal((await (await status(put("livrables/video.mp4","Vidéo"),201)).json()).source,"b2");
+  version("mix/docs/a.md","Autre");
+  version("mix/ancien.md","À classer");
+  version("mix-bis/secret.md","Non");
+  for (const source of ["b2","github"]) {
+    const list=await (await status(get("source="+source),200)).json();
+    assert.ok(list.items.some(f=>f.path==="docs/a.md"));
+    assert.ok(!JSON.stringify(list).includes("secret.md"));
+    const meta=await (await status(admin("storage/meta?project="+id+"&path=docs/a.md&source="+source),200)).json();
+    assert.ok(meta.edited>0);
+    const expected=source==="github"?"Documentation":"Autre";
+    assert.equal(await (await status(get("path=docs/a.md&source="+source),200)).text(),expected);
+    const {items:[item]}=await (await status(admin("messages?project="+id,{storage:[{path:"docs/a.md",source,size:meta.size}]}),201)).json();
+    assert.equal(await (await status(call("/api/files/"+item.id,{token}),200)).text(),expected);
+  }
+  await status(get("path=docs/a.md"),409);
+  await status(get("path=../mix-bis/secret.md"),400);
+  await status(call("/api/bucket?path=mix-bis/secret.md",{token}),403);
+  const sort=(event,path,from="b2",auth=token)=>call("/api/storage/sort",{token:auth,method:"POST",data:{event,path,from,to:from==="b2"?"github":"b2"}});
+  await status(sort(42,"ancien.md"),403);
+  const request = await (await status(admin("storage/sort?project="+id,{confirm:true,instructions:"Trier les fichiers"}),200)).json();
+  const event=request.routing.request;
+  assert.ok(event);
+  await status(sort(event,"ancien.md","b2",muse),403);
+  await status(sort(event,"docs/a.md"),409);
+  await status(sort(event,"ancien.md"),200);
+  assert.equal(versions.find(v=>v.fileName==="mix/ancien.md").action,"hide");
+  assert.equal(await (await status(get("path=ancien.md"),200)).text(),"À classer");
+  await status(put("rendu.txt","Résultat"),201);
+  await status(sort(event,"rendu.txt","github"),200);
+  assert.equal(await (await status(get("path=rendu.txt"),200)).text(),"Résultat");
+  await status(get("path=rendu.txt&source=github"),404);
+  await status(admin("storage/sort?project="+id,{action:"cancel"}),200);
+  await status(sort(event,"rendu.txt"),403);
+  assert.equal(versions.find(v=>v.fileName.includes("secret.md")).action,"upload");
+});
+
+test("Ajouter GitHub à un projet B2 ou B2 à GitHub conserve la source et applique la règle personnalisée",async t=>{
+  const {create,admin,key,version,refs}=await isolated(t);
+  const b2={bucket:"bucket-demo",alias:"GIT"};
+  for (const folder of ["debutb2","debutgit"]) {
+    const {id}=await (await status(create(folder,folder==="debutb2"?b2:{storage:"github"}),201)).json();
+    const before=refs.get("projet-"+folder);
+    if(!before)version(folder+"/manuel.md","Existant");
+    await status(admin("project?project="+id,{title:"Test",mode:"auto",objective:"Essai",folder,
+      ...b2, storage:"both",githubRepo:repo,rule:"custom",custom:"b2: docs/, *.md\ngithub: *"}),200);
+    if(before)assert.equal(refs.get("projet-"+folder),before);
+    const token=await key(id);
+    const put=path=>call("/api/storage?path="+path,{token,method:"POST",body:"Test"});
+    assert.equal((await (await status(put("docs/test.txt"),201)).json()).source,"b2");
+    assert.equal((await (await status(put("pic.jpg"),201)).json()).source,"github");
+    if(!before)assert.equal(await (await status(call("/api/storage?path=manuel.md",{token}),200)).text(),"Existant");
+  }
+});
+
+test("Copie sélective depuis un projet mixte · choix de la bonne version par chemin",async t=>{
+  const {create,admin,key,version,flags}=await isolated(t);
+  version("duo/guide.txt","B2");
+  const {id}=await (await status(create("duo",{storage:"both",githubRepo:repo,bucket:"bucket-demo",alias:"GIT"}),201)).json();
+  const token=await key(id);
+  await status(call("/api/storage?path=guide.txt&source=github",{token,method:"POST",body:"Git"}),201);
+  for(const source of ["github","b2"]) await status(call("/api/storage?source="+source,{token}),200);
+  const guide=await (await status(call("/api/guide?topic=storage",{token}),200)).json();
+  assert.match(guide.guide,/POST \/api\/storage\/sort/);
+  assert.match(guide.guide,/projet-duo/);
+  for(const source of ["github","b2"]) {
+    const draft={title:"Copie",objective:"Vérifier",folder:"copie-"+source,mode:"auto",storage:"github",
+      history:{through:null,files:[],bucketFiles:["guide.txt"],sources:{"guide.txt":source}}};
+    const {ticket}=await (await status(admin("projects?project="+id,draft),202)).json();
+    const copy=await (await status(admin("projects/import?project="+id,{ticket}),201)).json();
+    const read=await status(admin("storage?project="+copy.id+"&path=guide.txt"),200);
+    assert.equal(await read.text(),source==="github"?"Git":"B2");
+  }
+  assert.ok(flags.hosts.length);
 });

@@ -1,7 +1,7 @@
 import { previewType } from "./formats.js";
 
 import {
-  bucketInventory,
+  bucketInventory, sourceIcons, sourceName, versionPicker,
   fileKeys,
   folderView,
   inventory,
@@ -50,7 +50,7 @@ export function initExplorer({
   const sort = $("fileSort"),
     selected = new Set(),
     controls = new Map();
-  let recentInventory = null;
+  let forceRefresh = false;
   let entries = [],
     allKeys = [];
 
@@ -87,6 +87,14 @@ export function initExplorer({
     crumbs.scrollLeft = crumbs.scrollWidth;
   }
 
+  async function joinFile(file) {
+    const {path,source} = file;
+    const version = revision;
+    try {
+      const size = file.size ?? (await request("storage/meta?"+new URLSearchParams({path,source}))).size;
+      if (revision === version) attach({path,source,size});
+    } catch (e) { error.textContent = e.message; }
+  }
   function row(file) {
     const parent = file.path?.split("/").slice(0, -1).join("/");
     const name = file.name || file.path.split("/").at(-1);
@@ -101,6 +109,32 @@ export function initExplorer({
       updateSelection();
     };
     line.append(box);
+    if (file.sources?.length || file.source) line.append(sourceIcons(icon,file.sources ?? [file.source]));
+    if (bucket && file.versions?.length > 1) {
+      line.classList.add("duplicateFile");
+      const content = node("div",null,"variants");
+      content.append(node("strong",name));
+      const actions = node("div",null,"variantActions");
+      const chooser = versionPicker(file,request,date,version => {
+        actions.replaceChildren();
+        if (!version) return;
+        const href = scoped("storage?"+new URLSearchParams({path:file.path,source:version.source}));
+        const download = node("a","Télécharger · "+sourceName(version.source),"secondary");
+        download.href = href;
+        download.download = name;
+        const join = node("button","Joindre","secondary");
+        join.onclick = () => joinFile(version);
+        actions.append(download,join);
+        if (previewType(name)) {
+          const preview = node("button","Aperçu","secondary");
+          preview.onclick = () => previewFile({...version,href,name,label:name});
+          actions.append(preview);
+        }
+      });
+      content.append(chooser,actions);
+      line.append(content);
+      return line;
+    }
     if (file.folder) {
       const open = node("button", null, "openFolder");
       open.append(icon("folder"), node("strong", name), icon("arrow"));
@@ -109,12 +143,13 @@ export function initExplorer({
       return line;
     }
     const link = node("a", null, "getFile");
-    link.href = scoped(bucket ? "storage?path=" + encodeURIComponent(file.path) : "files/" + file.id);
+    link.href = scoped(bucket ? "storage?"+new URLSearchParams({path:file.path,source:file.source}) : "files/" + file.id);
     link.download = name;
     link.title = "Télécharger " + (file.path || name);
     link.setAttribute("aria-label", link.title);
     const description = node("span", null);
-    const meta = [size(file.size)];
+    const meta = file.size == null ? [] : [size(file.size)];
+    if (file.source) meta.unshift(sourceName(file.source));
     if (!bucket) meta.unshift(names[file.agent] + " · #" + file.id);
     if (file.edited != null) meta.push(date(file.edited));
     description.append(node("strong", name), node("small", meta.join(" · ")));
@@ -132,6 +167,7 @@ export function initExplorer({
           label: name,
           name,
           path: bucket ? file.path : null,
+          source: file.source,
           id: file.id,
           href: link.href,
         });
@@ -140,7 +176,7 @@ export function initExplorer({
     if (bucket || file.path) {
       const join = node("button", "Joindre", "secondary");
       join.setAttribute("aria-label", "Joindre " + name);
-      join.onclick = () => attach({ path: file.path, size: file.size });
+      join.onclick = () => joinFile(file);
       line.append(join);
     }
     if (!bucket && file.text) line.append(markedText("p", file.text, "fileNote"));
@@ -201,10 +237,10 @@ export function initExplorer({
       status.textContent = "Chargement… " + count;
     };
     try {
+      const refresh = forceRefresh;
+      forceRefresh = false;
       const result = bucket
-        ? recentInventory && Date.now() < recentInventory.until
-          ? recentInventory.files
-          : await bucketInventory(request, active, progress)
+        ? await bucketInventory(request, active, progress, project.storage,refresh)
         : await inventory(
             request,
             "file-list",
@@ -216,8 +252,6 @@ export function initExplorer({
             progress,
           );
       if (!active()) return;
-      if (bucket && project.storage === "b2" && recentInventory?.files !== result)
-        recentInventory = { files: result, until: Date.now() + 30000 };
       entries = bucket ? result : result.map((f) => ({ ...f, key: f.path ?? f.id }));
       loaded = true;
       if (bucket) {
@@ -247,7 +281,7 @@ export function initExplorer({
     more.hidden = true;
     status.textContent = "Chargement…";
     error.textContent = "";
-    $("bucketDocs").textContent=project.storage==="github"?"GitHub":"Bucket B2";
+    $("bucketDocs").textContent=project.storage==="both"?"GitHub + B2":project.storage==="github"?"GitHub":"Bucket B2";
     $("sources").hidden = !project.bucket;
     $("folderTrail").hidden = $("addFiles").hidden = !bucket;
     $("fileFilter").hidden = bucket;
@@ -276,13 +310,12 @@ export function initExplorer({
   }
 
   function update(room, tab) {
-    const changed = room?.bucket !== project?.bucket || room?.id !== project?.id;
+    const changed = room?.storage !== project?.storage || room?.bucket !== project?.bucket || room?.id !== project?.id;
     project = room;
     const open = tab === "folder";
     const entering = open && panel.hidden;
     panel.hidden = !open;
     if (changed) {
-      recentInventory = null;
       directory = "";
       selected.clear();
       $("fileWho").value = "";
@@ -295,6 +328,7 @@ export function initExplorer({
   $("sharedDocs").onclick = () => select(false);
   $("browse").onclick = $("chooseB2").onclick = () => {
     $("projectSheet").close();
+    $("uploadTarget").value = "";
     show("folder");
     select(true);
   };
@@ -306,7 +340,7 @@ export function initExplorer({
     $("documents").showModal();
   };
   $("reloadFiles").onclick = () => {
-    recentInventory = null;
+    forceRefresh = true;
     load();
   };
   search.oninput = () => {
@@ -338,12 +372,10 @@ export function initExplorer({
   return {
     update,
     changed() {
-      recentInventory = null;
       if (!panel.hidden && !bucket && !search.value && !$("fileWho").value && entries.length <= 100)
         load();
     },
     uploaded(folder, success) {
-      recentInventory = null;
       if (success) $("documents").close();
       if (bucket && !panel.hidden) {
         directory = folder;
@@ -352,7 +384,6 @@ export function initExplorer({
       }
     },
     reset() {
-      recentInventory = null;
       cancel();
       panel.hidden = true;
       project = null;

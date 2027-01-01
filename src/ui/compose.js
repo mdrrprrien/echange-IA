@@ -114,7 +114,8 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
     $("composer").hidden = tab !== "chat";
     $("chooseB2").hidden = !linked;
     $("attach").title = "Joindre jusqu’à 5 fichiers · " + (linked ? "90 Mio chacun" : "1 Mio chacun");
-    $("storageFolder").textContent = linked ? (project.storage==="github"?"GitHub":project.bucket) + " / " + project.folder + "/" : "";
+    $("uploadTargetLabel").hidden = project?.storage !== "both";
+    $("storageFolder").textContent = project?.storage === "both" ? "GitHub + B2 · "+project.folder+"/" : linked ? (project.storage==="github"?"GitHub":project.bucket) + " / " + project.folder + "/" : "";
   }
 
   let quote = null, lookup = 0;
@@ -198,13 +199,13 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
     if (!linked && file.size > MiB) throw Error("Configurez B2 ou GitHub pour dépasser 1 Mio par fichier.");
   }
 
-  async function upload(file, path, version) {
+  async function upload(file, path, version, source) {
     validate(file);
     // Empreinte de contenu exigée par l’API native B2.
     const hash = await crypto.subtle.digest("SHA-1", await file.arrayBuffer());
     if (version !== generation) return;
     const sha = Array.from(new Uint8Array(hash), b => b.toString(16).padStart(2, "0")).join("");
-    return request("storage?path=" + encodeURIComponent(path), "POST", file, {
+    return request("storage?path=" + encodeURIComponent(path) + (source ? "&source=" + source : ""), "POST", file, {
       "Content-Type": "application/octet-stream", "X-Content-Sha1": sha,
     });
   }
@@ -294,16 +295,17 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
         if (version !== generation) throw Error("Session fermée.");
         // Une nouvelle tentative après un échec réutilise le dépôt réussi.
         part.path = saved.path;
+        part.source = saved.source;
         delete part.file;
       }
-      if (part.path) storage.push({ path: part.path, size: part.size });
+      if (part.path) storage.push({ path: part.path, size: part.size, source:part.source });
       else body.append("file", part.file);
     }
     body.set("storage", JSON.stringify(storage));
   }
 
   function attachRemote(file) {
-    if (sending || queue.length >= 5 || queue.some(p => p.path === file.path)) {
+    if (sending || queue.length >= 5 || queue.some(p => p.path === file.path && p.source === file.source)) {
       $("storageError").textContent = sending ? "Un envoi est en cours." :
         queue.length >= 5 ? "Cinq pièces jointes maximum par message." : "Document déjà joint.";
       return;
@@ -322,6 +324,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
     e.target.value = "";
     if (!files.length || uploading) return;
     const version = generation;
+    const target = $("uploadTargetLabel").hidden ? null : $("uploadTarget").value;
     const folder = $("subfolder").value.trim().replace(/\/+$/, "");
     const progress = $("uploadStatus");
     uploading = $("uploadDocs").disabled = $("subfolder").disabled = true;
@@ -329,7 +332,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
     try {
       for (const file of files) {
         progress.textContent = "Dépôt " + (done + 1) + "/" + files.length + " · " + file.name + "…";
-        await upload(file, (folder ? folder + "/" : "") + file.name, version);
+        await upload(file, (folder ? folder + "/" : "") + file.name, version, target);
         if (version !== generation) return;
         done++;
       }

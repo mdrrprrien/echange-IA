@@ -272,6 +272,13 @@ export async function moveProject(projects, id, data, check, delegation = null) 
         "INSERT OR REPLACE INTO git_dates(project,path,edited) SELECT project,path,edited FROM git_versions WHERE project=? AND current=1 AND sha IS NOT NULL",
         id,
       );
+      sql.exec("UPDATE file_sources SET source='github' WHERE event IN (SELECT id FROM events WHERE project=? AND path IS NOT NULL)",id);
+      sql.exec("DELETE FROM locations WHERE project=?",id);
+      sql.exec("DELETE FROM inventory_scan WHERE project=?",id);
+      sql.exec("DELETE FROM inventory_state WHERE project=?",id);
+      sql.exec("DELETE FROM bucket_access WHERE project=?",id);
+      sql.exec("INSERT INTO locations SELECT project,'github',path FROM git_versions WHERE project=? AND current=1 AND sha IS NOT NULL",id);
+      sql.exec("INSERT INTO inventory_state(project,source,ready) VALUES(?,'github',1)",id);
       state.phase = "clean";
       state.done = 0;
       return save();

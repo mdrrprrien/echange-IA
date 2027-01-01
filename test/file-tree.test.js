@@ -127,3 +127,19 @@ test("Inventaire B2 paginé, sans marqueurs de dossier", async () => {
   );
   assert.equal(gone, null);
 });
+
+test("Sources unifiées · un seul dossier, un seul chemin et deux versions à choisir", async () => {
+  const calls = [];
+  const files = await bucketInventory(async url => {
+    const params = new URL(url,"https://worker.test/").searchParams;
+    calls.push(params.get("source"));
+    assert.equal(params.get("refresh"),"1");
+    return {items:[{path:"docs/brief.md",edited:calls.length}],next:null};
+  },()=>true,null,"both",true);
+  assert.deepEqual(calls,["github","b2"]);
+  assert.equal(files.length,1);
+  assert.equal(files[0].versions.length,2);
+  assert.equal(files[0].source,undefined);
+  assert.deepEqual(folderView(files,"","","az")[0].sources,["github","b2"]);
+  assert.deepEqual(folderView(files,"docs","","az")[0].versions.map(v=>v.edited),[1,2]);
+});

@@ -1832,6 +1832,10 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
   const b = (await (await call("/admin/tokens/B?project=" + id, { cookie, method: "POST" })).json()).token;
   const start = (key, role) => call("/api/start?project=" + id + "&role=" + role, { method: "POST", token: key });
   await status(start(b, "A"), 403);
+  assert.equal((await (await status(start(token, "A"), 200)).json()).bucket.native, null);
+  await status(call("/api/bucket?path=extra/test.txt", { token }), 403);
+  await status(call("/admin/storage/scope?project="+id, {cookie,method:"POST",
+    data:{allow:true,confirm:true,folder:"archives"}}),200);
   const aStart = await status(start(token, "A"), 200);
   assert.equal(aStart.headers.get("cache-control"), "no-store");
   const brain = await aStart.json();
@@ -1944,7 +1948,9 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
     assert.equal(access.shared, true);
     const root = async query => call("/api/bucket" + query, { token: key });
     const listing = await (await status(root(""), 200)).json();
-    assert.deepEqual(listing.items.map(item => item.path), [own]);
+    assert.ok(listing.items.some(item => item.path === own));
+    assert.ok(listing.items.every(item => item.path.startsWith(prefix)));
+    assert.equal(listing.items.length, project===id ? 4 : 1);
     await status(root("?path=" + foreign), 403);
     await status(root("?cursor=" + foreign), 403);
     const send = path => call("/api/bucket?path=" + path, { token: key, method: "POST", body: "abc" });
@@ -1952,7 +1958,10 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
     await status(send(own), 201);
     assert.equal(saved.name, own);
     const relative = await (await status(call("/api/storage", { token: key }), 200)).json();
-    assert.deepEqual(relative.items.map(item => item.path), [own.slice(prefix.length)]);
+    assert.ok(relative.items.some(item => item.path === own.slice(prefix.length)));
+    assert.ok(relative.items.every(item => item.path === own.slice(prefix.length) ||
+      (project === id && /^(muse|twin)\//.test(item.path))));
+    if (project === id) assert.equal(relative.items.filter(item=>item.path.startsWith("muse/")).length,2);
   }
   browsing = true;
   // Parcours et recherche dans un même bucket, avec marqueurs de dossier et pagination.
@@ -2115,6 +2124,8 @@ test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des cl�
   assert.doesNotMatch(ctx, /studio-prive|backblazeb2|test-id|test-secret|credentials|applicationKey|keyId/);
   const start = () => call("/api/start?role=A&project=" + id, { token, method: "POST" });
   namePrefix = "studio/";
+  assert.equal((await (await status(start(),200)).json()).bucket.native,null);
+  await status(post("storage/scope?project="+id, {allow:true,confirm:true,folder:"studio"}),200);
   const access = (await (await status(start(), 200)).json()).bucket;
   assert.equal(access.native.authorizationToken, "temporary");
   assert.equal(access.keyPrefix, "studio/");
@@ -2212,15 +2223,17 @@ test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des cl�
   const otherStart = await status(call("/api/start?role=A", { token: other, method: "POST" }), 200);
   assert.equal((await otherStart.json()).bucket.keyPrefix, "studio-b/");
   assert.equal(lastKey, "test-id:test-secret");
+  const beforeShared = authCount;
   assert.equal((await (await status(start(), 200)).json()).bucket.native, null);
-  assert.equal(lastKey, "test-new:test-replacement");
+  assert.equal(authCount,beforeShared);
   await status(call("/api/bucket?path=studio-b%2Fson.wav", { token }), 403);
   await status(call("/api/bucket?path=studio%2Fson.wav", { token: other }), 403);
   assert.equal(await (await status(read(), 200)).text(), "image");
   await status(edit({}), 200);
   assert.equal(lastKey, "test-id:test-secret");
+  const previousAuth = authCount;
   assert.equal((await openCopy()).keyPrefix, "studio-c/");
-  assert.equal(lastKey, "test-new:test-replacement");
+  assert.equal(authCount,previousAuth);
 });
 
 test("Seul le dashboard authentifié peut relire le token courant du bon rôle et projet", async () => {

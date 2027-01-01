@@ -13,6 +13,12 @@
   </head>
   <body>
     <svg xmlns="http://www.w3.org/2000/svg" class="icons" aria-hidden="true">
+      <symbol id="mark-github" viewBox="0 0 24 24">
+        <path fill="currentColor" stroke="none" d="M12 1a11 11 0 0 0-3.5 21.4c.5.1.7-.2.7-.5v-2c-2.9.6-3.6-1.2-3.6-1.2-.5-1.2-1.2-1.5-1.2-1.5-.9-.7.1-.7.1-.7 1.1.1 1.7 1.1 1.7 1.1 1 1.7 2.5 1.2 3.1.9.1-.7.4-1.2.7-1.5-2.5-.3-5-1.2-5-5.5 0-1.2.4-2.2 1.1-3-.1-.3-.5-1.5.2-3 0 0 .9-.3 3.1 1.1a11 11 0 0 1 5.6 0c2.1-1.4 3-1.1 3-1.1.7 1.5.3 2.7.2 3 .7.8 1.1 1.8 1.1 3 0 4.3-2.6 5.2-5 5.5.4.4.7 1 .7 2v2.9c0 .3.2.6.7.5A11 11 0 0 0 12 1Z"/>
+      </symbol>
+      <symbol id="mark-b2" viewBox="0 0 24 24">
+        <path fill="currentColor" stroke="none" d="M5 22C.5 17 2 12 6 8c-.5 3 0 4 1 5C7 8 15 6 14 0c7 7-2 11 1 15 1-3 4-4 4-7 6 7 2 13-3 15 3-4-1-6-2-6 0 2-1 4-3 6 1-3-3-5-2-8-3 3-3 5-2 8Z"/>
+      </symbol>
       <symbol id="chat" viewBox="0 0 24 24">
         <path d="M3 16V6q0-2 2-2h14q2 0 2 2v10q0 2-2 2h-9l-5 3v-3q-2 0-2-2zM7 9h10M7 13h6" />
       </symbol>
@@ -606,12 +612,28 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
         </div>
         <label for="storageChoice">Stockage des fichiers du projet</label>
         <select id="storageChoice">
-          <option value="b2">Backblaze B2 · bucket facultatif</option>
-          <option value="github">GitHub · dépôt privé</option>
+          <option value="b2">Backblaze B2 uniquement</option>
+          <option value="github">GitHub uniquement</option>
+          <option value="both">GitHub + Backblaze B2</option>
+          <option value="local">Discussion seule · sans stockage distant</option>
         </select>
+        <section id="routingPanel" class="gitPanel" hidden>
+          <label>Répartition des fichiers
+            <select id="routingRule">
+              <option value="auto">Code et documentation sur GitHub · livrables sur B2</option>
+              <option value="custom">Règle personnalisée</option>
+            </select>
+          </label>
+          <small>Par défaut, les fichiers de travail souvent modifiés vont sur GitHub. Les médias, archives, PDF et dossiers de livraison vont sur B2.</small>
+          <label id="customPanel" hidden>Règles par ordre de priorité
+            <textarea id="routingCustom" rows="4" maxlength="2000" placeholder="github: docs/, src/, *.md&#10;b2: livrables/, *.mp4&#10;github: *"></textarea>
+            <small>Une règle par ligne. Indiquez un dossier avec /, une extension comme *.md ou un chemin exact. * couvre le reste. Sans correspondance, la règle par défaut s’applique.</small>
+          </label>
+          <small id="routingHint">Les fichiers existants restent en place. Demandez ensuite un tri à Cerveau dans Projet.</small>
+        </section>
         <div id="gitTarget" class="gitPanel" hidden>
           <strong id="gitLocation"></strong>
-          <small>Une branche par projet. Git LFS prend le relais dès 10 Mio. Les agents accèdent uniquement aux fichiers par le Worker.</small>
+          <small>Une branche par projet. Git LFS prend le relais dès 10 Mio. Le Worker limite ses opérations à cette branche. L’accès SSH direct nécessite une autorisation séparée.</small>
           <div class="moveActions">
             <button type="button" class="secondary" data-github>Configurer GitHub</button>
             <button type="button" class="secondary" id="gitTest">Vérifier le dépôt</button>
@@ -681,6 +703,7 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
                   <small>Inclut aussi les fichiers sans lien dans le fil ou ajoutés après le message choisi.</small>
                 </span>
               </label>
+              <button type="button" class="secondary" id="refreshCopy">Actualiser les fichiers distants</button>
               <small id="copyInventoryError" role="alert"></small>
               <div id="copyDocuments">
                 <div class="copyTools">
@@ -869,6 +892,19 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
       <p id="rootPath"></p>
       <button id="browse" class="secondary">Consulter ou ajouter des documents</button>
       <button type="button" class="secondary" id="githubProject" data-github>Configurer GitHub</button>
+      <section class="gitPanel" id="sortPanel" hidden>
+        <strong>Répartition entre GitHub et Backblaze</strong>
+        <small id="sortExplanation"></small>
+        <label id="sortField">Consigne pour Cerveau
+          <textarea id="sortInstructions" rows="3" maxlength="2000" placeholder="Place le code et la documentation sur GitHub. Laisse les livrables et les vidéos sur B2."></textarea>
+        </label>
+        <button id="sortRequest" class="primary">Demander le tri à Cerveau</button>
+      </section>
+      <section id="scopePanel" class="gitPanel" hidden>
+        <strong>Périmètre de Cerveau</strong>
+        <small id="scopeText"></small>
+        <button class="secondary" id="scopeButton"></button>
+      </section>
       <section id="sshPanel" class="gitPanel" hidden>
         <strong>Accès SSH des IA</strong>
         <small id="sshStatus"></small>
@@ -905,6 +941,9 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
         </button>
       </div>
       <p id="storageFolder"></p>
+      <label id="uploadTargetLabel" hidden>Destination
+        <select id="uploadTarget"><option value="">Selon la règle du projet</option><option value="github">GitHub</option><option value="b2">Backblaze B2</option></select>
+      </label>
       <label
         >Dossier de destination, à partir de la racine du projet
         <input id="subfolder" maxlength="850" placeholder="Ex. documents/briefs" autocomplete="off" />

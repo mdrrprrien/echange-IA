@@ -231,7 +231,7 @@ function sshTester(button, report) {
         ? "Simulation de push acceptée sur " + current.repo + ". Les règles de branche restent applicables."
         : reasons[result.reason]));
       if (result.sameRepo) {
-        const scope = project.storage !== "github" || project.move;
+        const scope = !["github","both"].includes(project.storage) || project.move;
         report.append(node("span", scope ? "Accès des IA disponible après le déplacement et l’autorisation du projet." :
           result.access.map(a => names[a.role] + " · " + labels[a.status]).join("\n")));
       } else report.append(node("span", "Ce dépôt ne correspond pas au projet ouvert."));
@@ -328,7 +328,7 @@ function pairPanel(id, settings) {
       }
       if (!known) {
         project.githubDefault = result.repo;
-        if (project.storage !== "github" && !project.move && !project.githubRequest)
+        if (!["github","both"].includes(project.storage) && !project.move && !project.githubRequest)
           project.githubRepo = result.repo;
         showGitDefault();
       }
@@ -450,7 +450,7 @@ async function configureGit(action) {
     gitDialog.close();
     gitDefaults = result;
     project.githubDefault = result.repo;
-    if (project.storage !== "github" && !project.move && !project.githubRequest) project.githubRepo = result.repo;
+    if (!["github","both"].includes(project.storage) && !project.move && !project.githubRequest) project.githubRepo = result.repo;
     showGitDefault();
     if ($("editor").open) {
       b2Hint();
@@ -473,7 +473,7 @@ $("githubForm").onsubmit = (event) => {
   configureGit("save");
 };
 const useGit = () => storageChoice.value === "github";
-storageChoice.onchange = updateStorageChoice;
+storageChoice.onchange = $("routingRule").onchange = updateStorageChoice;
 $("gitTest").onclick = async () => {
   const button = $("gitTest");
   button.disabled = true;
@@ -495,20 +495,27 @@ $("gitTest").onclick = async () => {
 };
 const historyImport = initImport({ $, node, icon, date, names, request });
 function updateStorageChoice() {
-  const git = useGit();
-  $("gitTarget").hidden = !git;
-  $("b2").hidden = git;
-  $("reuseOption").hidden = git || form.dataset.edit === "true" || project?.storage !== "b2";
-  if (git) reuseBucket.checked = false;
+  const both = storageChoice.value === "both";
+  const skipB2 = useGit() || storageChoice.value === "local";
+  $("gitTarget").hidden = !useGit() && !both;
+  $("routingPanel").hidden = !both;
+  $("customPanel").hidden = !both || $("routingRule").value !== "custom";
+  $("routingCustom").required = !$("customPanel").hidden;
+  $("routingHint").hidden = form.dataset.edit !== "true";
+  $("b2").hidden = skipB2;
+  if (!skipB2) $("b2").open = true;
+  $("reuseOption").hidden = skipB2 || form.dataset.edit === "true" || !["b2","both"].includes(project?.storage);
+  if ($("reuseOption").hidden) reuseBucket.checked = false;
   const reuse = reuseBucket.checked;
   $("manualB2").hidden = reuse;
-  for (const input of $("manualB2").querySelectorAll("input")) input.disabled = reuse || git;
+  for (const input of $("manualB2").querySelectorAll("input")) input.disabled = reuse || skipB2;
+  fields.bucket.required = !skipB2 && !reuse;
   $("reuseDestination").hidden = !reuse;
   $("b2Mode").textContent = reuse
     ? "Connexion du projet ouvert"
     : fields.bucket.readOnly
       ? "Configuré"
-      : "Facultatif";
+      : "À configurer";
   $("b2").classList.toggle("reused", reuse);
   b2Hint();
 }
@@ -521,7 +528,7 @@ function b2Hint() {
   ++b2Revision;
   const folder = fields.folder.value.trim();
   $("gitTestStatus").textContent = "";
-  formRepo = form.dataset.edit === "true" && project?.storage === "github"
+  formRepo = form.dataset.edit === "true" && ["github","both"].includes(project?.storage)
     ? project.githubRepo : project?.githubDefault ?? null;
   $("gitLocation").textContent = formRepo
     ? formRepo + " · projet-" + (folder || "…")
@@ -550,7 +557,7 @@ $("editor").oncancel = event => {
 };
 $("testB2").onclick = async () => {
   const revision = ++b2Revision;
-  const data = { existing: form.dataset.edit === "true", folder: fields.folder.value };
+  const data = { existing: form.dataset.edit === "true", testB2:true, folder: fields.folder.value };
   if (reuseBucket.checked) data.reuseBucket = true;
   else {
     for (const k of ["bucket", "endpoint", "keyId", "applicationKey"]) data[k] = fields[k].value;
@@ -585,11 +592,15 @@ function edit(existing, selection) {
   $("saveProject").textContent = existing ? "Enregistrer" : "Créer la conversation";
   for (const k of ["title", "objective", "folder", "mode", "bucket", "endpoint"])
     fields[k].value = existing ? (project[k] ?? "") : "";
-  storageChoice.value = existing && project.storage === "github" ? "github" : "b2";
-  storageChoice.disabled = existing && !!project.bucket;
+  storageChoice.value = existing ? project.storage || "local" : "b2";
+  for (const option of storageChoice.options)
+    option.disabled = existing && !!project.bucket && option.value !== project.storage && option.value !== "both";
+  storageChoice.disabled = existing && project.storage === "both";
+  $("routingRule").value = existing ? project.routing?.rule ?? "auto" : "auto";
+  $("routingCustom").value = existing ? project.routing?.custom ?? "" : "";
   if (useGit()) fields.bucket.value = "";
   fields.folder.readOnly = existing && !!project.objective;
-  fields.bucket.readOnly = existing && !!project.bucket;
+  fields.bucket.readOnly = existing && ["b2","both"].includes(project.storage);
   $("b2").open = !!fields.bucket.value;
   reuseBucket.checked = false;
   $("reuseOption").hidden = existing || !project?.bucket;
@@ -608,7 +619,9 @@ form.onsubmit = async (e) => {
   e.preventDefault();
   const existing = form.dataset.edit === "true";
   const data = Object.fromEntries(new FormData(form));
-  if (useGit()) Object.assign(data, { storage: "github", githubRepo: formRepo });
+  if (storageChoice.value !== "local") data.storage = storageChoice.value;
+  if (useGit() || data.storage === "both") data.githubRepo = formRepo;
+  if (data.storage === "both") Object.assign(data,{rule:$("routingRule").value, custom:$("routingCustom").value});
   if (reuseBucket.checked) data.reuseBucket = true;
   if ([data.bucket, data.endpoint, data.keyId, data.applicationKey].some(Boolean)) $("b2").open = true;
   $("saveProject").disabled = true;
@@ -627,7 +640,10 @@ form.onsubmit = async (e) => {
       result = await request("projects/import", "POST", { ticket: result.ticket });
     }
     forgetB2();
-    go(result.id, true);
+    if (existing && result.id === projectId) {
+      $("editor").close();
+      location.reload();
+    } else go(result.id, true);
   } catch (e) {
     $("briefError").textContent = e.message;
   } finally {
@@ -923,9 +939,22 @@ function showMove(p) {
   control.onclick = () => runMove(canPause ? "pause" : move ? "resume" : "start");
   projectTest(p.githubRepo, p.deployRevision, false,
     JSON.stringify([p.ssh, p.watchStopped, p.twinStopped, agents.map(agent => agent.created)]));
-  $("sshPanel").hidden = p.storage !== "github" || !!p.move;
+  $("sshPanel").hidden = !["github","both"].includes(p.storage) || !!p.move;
+  $("scopePanel").hidden = p.storage !== "b2" || !!p.move;
+  $("scopeText").textContent = p.bucketWide ? "Accès étendu demandé. Les buckets partagés restent cloisonnés." : "Accès limité au dossier " + p.folder + "/ via le Worker.";
+  $("scopeButton").textContent = p.bucketWide ? "Restreindre au dossier" : "Autoriser explicitement le bucket entier";
+  $("sortPanel").hidden = p.storage !== "both";
+  $("sortField").hidden = !!p.routing?.request;
+  $("sortExplanation").textContent = p.routing?.request ? "Tri demandé · Cerveau doit être actif pour le réaliser." :
+    p.routing?.rule === "custom" ? p.routing.custom : "Code et documentation sur GitHub. Médias et livrables sur B2.";
+  $("sortRequest").textContent = p.routing?.request ? "Retirer la demande de tri" : "Demander le tri à Cerveau";
+  if ($("sortInstructions").dataset.project !== String(p.id)) {
+    $("sortInstructions").dataset.project = p.id;
+    $("sortInstructions").value = "Applique la règle du projet. Place les fichiers souvent modifiés et la documentation sur GitHub, les médias et les livrables sur B2.";
+    if (p.routing?.rule === "custom") $("sortInstructions").value = "Applique ma règle personnalisée à tous les fichiers du projet.";
+  }
   $("sshStatus").textContent = p.deployAuthorized ? "Clé du dépôt accessible aux IA de ce projet." :
-    "Avant le premier message, autorisez une clé dédiée à ce dépôt.";
+    p.storage === "both" ? "Le Worker limite les opérations à la branche du projet. L’accès SSH direct est facultatif et couvre tout le dépôt." : "Avant le premier message, autorisez une clé dédiée à ce dépôt.";
   $("sshManage").textContent = p.deployAuthorized ? "Retirer l’accès SSH" : "Autoriser l’accès SSH";
   $("moveAgent").hidden = !!p.move || !!moveAction;
   $("moveAgentStatus").hidden = !p.githubRequest && (!!p.move || !!moveAction);
@@ -1003,6 +1032,34 @@ async function runMove(action) {
   }
 }
 $("moveCancel").onclick = () => runMove(project.move?.phase === "clean" ? "keep" : "cancel");
+async function storageAction(route, data) {
+  const version = epoch;
+  $("projectError").textContent = "";
+  try {
+    const saved = await request("storage/"+route, "POST", data);
+    if (version === epoch) {
+      project = saved;
+      showInfo();
+      await sync();
+    }
+  } catch (e) {
+    if (version === epoch) $("projectError").textContent = e.message;
+  }
+}
+$("scopeButton").onclick = () => {
+  const allow = !project.bucketWide;
+  if (!confirm(allow ? "Autoriser Cerveau à dépasser le dossier et à recevoir les droits de la clé B2 pour ce bucket dédié ? Une session native déjà délivrée reste valide jusqu’à son expiration." :
+    "Restreindre les prochains accès au dossier du projet ? Les sessions natives déjà délivrées restent valides jusqu’à expiration.")) return;
+  storageAction("scope",{allow,folder:project.folder,confirm:true});
+};
+$("sortRequest").onclick = () => {
+  if (project.routing.request) return storageAction("sort",{action:"cancel"});
+  const instructions = $("sortInstructions").value.trim();
+  if (!instructions) return $("sortInstructions").focus();
+  if (confirm("Autoriser Cerveau à déplacer les fichiers dans " + project.folder + "/ et la branche " +
+    project.githubBranch + " uniquement ? Les originaux vérifiés sont masqués sur B2 ou retirés de la branche avec historique. Les doublons sont conservés."))
+    storageAction("sort",{instructions,confirm:true});
+};
 function showInfo() {
   const p = project;
   production(p);
@@ -1044,12 +1101,13 @@ function showInfo() {
   } else $("restartFeedback").textContent = "";
   showMove(p);
   $("rootPath").textContent =
+    p.storage === "both" ? "GitHub · " + p.githubRepo + " · " + p.githubBranch + " et B2 · " + p.bucket + "/" + p.folder + "/" :
     p.storage === "github"
       ? "GitHub · " + p.githubRepo + " · " + p.githubBranch
       : p.bucket
         ? "Backblaze B2 · " + p.bucket + "/" + p.folder + "/"
         : p.folder + "/ · Stockage local. Choisissez B2 ou GitHub dans les paramètres.";
-  $("editProject").hidden = p.state === "running";
+  $("editProject").hidden = p.state === "running" || !!p.routing?.request;
   $("editProject").textContent = p.state === "review" ? "Demander une révision" : "Paramètres";
   const button = $("transition");
   button.hidden = !p.objective;
@@ -1518,7 +1576,7 @@ function clearPreview() {
 }
 previewDialog.onclose = clearPreview;
 
-async function previewFile({ label, path, id, name, href }) {
+async function previewFile({ label, path, id, name, href, source }) {
   pausePlayers(document);
   const status = $("previewStatus");
   const frame = node("div", null, "previewFrame");
@@ -1557,7 +1615,7 @@ async function previewFile({ label, path, id, name, href }) {
     }
     if (kind === "audio") frame.append(icon("audio"));
     frame.append(media);
-    media.src = scoped(path ? "storage?preview=1&path=" + encodeURIComponent(path) : "media/" + id);
+    media.src = scoped(path ? "storage?preview=1&path=" + encodeURIComponent(path) + (source ? "&source="+source : "") : "media/" + id);
   } catch {
     fallback();
   }
@@ -1645,7 +1703,7 @@ function entry(parts) {
     link.append(
       icon("paper"),
       node("span", part.name),
-      node("small", (part.path ? (project.storage==="github"?"GitHub · ":"B2 · ") : "") + Math.ceil(part.size / 1024) + " Kio"),
+      node("small", (part.path ? (project.storage==="both"?"Projet · ":project.storage==="github"?"GitHub · ":"B2 · ") : "") + Math.ceil(part.size / 1024) + " Kio"),
       icon("download"),
     );
     link.setAttribute("aria-label", "Télécharger " + part.name);

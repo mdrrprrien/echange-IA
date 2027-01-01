@@ -45,6 +45,10 @@ export function folderView(files, directory, query, order) {
       rows.push(folder);
     }
     folder.keys.push(file.key);
+    for (const source of file.sources ?? []) {
+      folder.sources ??= [];
+      if (!folder.sources.includes(source)) folder.sources.push(source);
+    }
     if (
       file.edited != null &&
       (folder.edited == null ||
@@ -90,19 +94,78 @@ export async function inventory(request, endpoint, params, active, progress) {
   return null;
 }
 
-export async function bucketInventory(request, active, progress) {
-  const rows = await inventory(
-    request,
-    "storage",
-    new URLSearchParams({ dir: "", recursive: "1" }),
-    active,
-    progress,
-  );
-  if (!rows) return null;
+export function sourceName(source) {
+  return source === "github" ? "GitHub" : "Backblaze B2";
+}
+
+export function sourceIcons(icon, sources = []) {
+  const box = document.createElement("span");
+  box.className = "providerMarks";
+  for (const source of ["github","b2"]) {
+    if (!sources.includes(source)) continue;
+    const mark = document.createElement("span");
+    mark.className = "provider " + source;
+    mark.title = sourceName(source);
+    mark.setAttribute("role","img");
+    mark.setAttribute("aria-label",mark.title);
+    mark.append(icon("mark-"+source));
+    box.append(mark);
+  }
+  return box;
+}
+
+export async function bucketInventory(request, active, progress, mode = "b2", refresh = false) {
   const byPath = new Map();
-  for (const file of rows) {
-    if (!file.path || file.path.endsWith("/")) continue;
-    byPath.set(file.path, { ...file, key: file.path, name: file.path.split("/").at(-1) });
+  for (const source of mode === "both" ? ["github","b2"] : [mode]) {
+    const params = new URLSearchParams({ dir:"", recursive:"1", source });
+    if (refresh) params.set("refresh","1");
+    const rows = await inventory(request,"storage/index",params,active,progress);
+    if (!rows) return null;
+    for (const file of rows) {
+      if (!file.path || file.path.endsWith("/")) continue;
+      const path = file.path;
+      const item = byPath.get(path) ?? { key:path,path,name:path.split("/").at(-1),sources:[],versions:[] };
+      if (item.sources.includes(source)) continue;
+      item.sources.push(source);
+      item.versions.push({...file,source});
+      if (item.sources.length === 1) Object.assign(item,{source,size:file.size,edited:file.edited});
+      else {
+        item.edited = Math.max(item.edited || 0,file.edited || 0) || null;
+        delete item.source;
+        delete item.size;
+      }
+      byPath.set(path,item);
+    }
   }
   return [...byPath.values()];
+}
+
+// Les dates des doublons sont relues à l’ouverture du choix, jamais en boucle.
+export function versionPicker(file, request, date, choose) {
+  const menu = document.createElement("select");
+  menu.className = "versionPicker";
+  menu.setAttribute("aria-label","Version de "+file.name);
+  menu.add(new Option("Choisir la version…",""));
+  let fetched = false;
+  for (const version of file.versions)
+    menu.add(new Option(sourceName(version.source)+" · "+(version.edited ? date(version.edited) : "date à vérifier"),version.source));
+  const refresh = async () => {
+    if (fetched) return;
+    fetched = true;
+    await Promise.all(file.versions.map(async v => {
+      try {
+        const meta = await request("storage/meta?"+new URLSearchParams({source:v.source,path:file.path}));
+        Object.assign(v,meta);
+      } catch { fetched = false; }
+    }));
+    const newest = Math.max(...file.versions.map(v=>v.edited || 0));
+    for (const [i,v] of file.versions.entries()) {
+      const latest = file.versions.every(f=>f.edited) && v.edited === newest && file.versions.some(f=>f.edited < newest);
+      menu.options[i+1].text = sourceName(v.source)+" · "+(v.edited ? date(v.edited) : "date inconnue")+
+        (latest ? " · plus récent" : "");
+    }
+  };
+  menu.onfocus = menu.onpointerenter = refresh;
+  menu.onchange = () => choose(file.versions.find(v=>v.source===menu.value));
+  return menu;
 }
