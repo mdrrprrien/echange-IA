@@ -39,8 +39,8 @@ export function initImport({ $, node, icon, date, names, request }) {
     $("b2").classList.toggle("needed", remote > 0);
     $("copyHelp").textContent = remote
       ? remote +
-        (remote === 1 ? " fichier B2 sélectionné." : " fichiers B2 sélectionnés.") +
-        " Seuls les chemins nécessaires seront recréés dans le bucket choisi."
+        (remote === 1 ? " fichier distant sélectionné." : " fichiers distants sélectionnés.") +
+        " Seuls les chemins nécessaires seront recréés dans le stockage choisi."
       : "Cochez un dossier pour inclure ses sous-dossiers. Vous pouvez ensuite décocher des fichiers.";
   }
 
@@ -83,7 +83,7 @@ export function initImport({ $, node, icon, date, names, request }) {
       } else {
         const label = node("label", null);
         const info = node("span", file.name);
-        const source = typeof file.key === "string" ? "B2" : "Local";
+        const source = typeof file.key === "string" ? (project.storage==="github"?"GitHub":"B2") : "Local";
         const detail = [
           file.message && "#" + file.message,
           source,
@@ -182,19 +182,19 @@ export function initImport({ $, node, icon, date, names, request }) {
       messages = Array.from(groups.values());
       if (project.bucket) {
         try {
-          status.textContent = "Lecture du dossier B2…";
+          status.textContent = "Lecture du dossier…";
           const inventory = await bucketInventory(
             request,
             () => revision === version,
             (count) => {
-              status.textContent = "Lecture du dossier B2… " + count;
+              status.textContent = "Lecture du dossier… " + count;
             },
           );
           if (revision !== version) return;
           catalog = inventory;
         } catch (error) {
           if (revision !== version) return;
-          $("copyInventoryError").textContent = "Inventaire B2 indisponible. " + error.message;
+          $("copyInventoryError").textContent = "Inventaire distant indisponible. " + error.message;
         }
       }
       if (!messages.length && !catalog.length) throw Error("Aucun message ou fichier disponible.");
@@ -283,10 +283,10 @@ export function initImport({ $, node, icon, date, names, request }) {
       if (number.value.trim())
         throw Error("Confirmez le numéro avec « Aller au message » avant de créer le projet.");
       const files = [...selected];
-      if (files.some((key) => typeof key === "string") && !data.reuseBucket && !data.bucket?.trim()) {
+      if (files.some((key) => typeof key === "string") && data.storage!=="github" && !data.reuseBucket && !data.bucket?.trim()) {
         $("b2").open = true;
         throw Error(
-          "Réutilisez le bucket du projet ouvert ou indiquez un autre bucket pour les fichiers B2.",
+          "Choisissez GitHub ou configurez un bucket B2 pour ces fichiers.",
         );
       }
       const through = cutoff.value ? Number(cutoff.value) : null;

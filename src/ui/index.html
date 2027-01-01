@@ -298,8 +298,8 @@
                 <button
                   type="button"
                   id="chooseB2"
-                  aria-label="Joindre un document B2"
-                  title="Joindre un document B2"
+                  aria-label="Joindre un document du projet"
+                  title="Joindre un document du projet"
                   hidden
                 >
                   <svg><use href="#folder" /></svg>
@@ -378,7 +378,7 @@ node ia.js repondre 42 "Voici le document corrigé." 57
 node ia.js reagir 42 like
 node ia.js reagir 42 retirer
 node ia.js dire "Écoute [la prise de voix](file:42)."
-# Cerveau, fichier existant dans le dossier du projet B2
+# Cerveau, fichier existant dans le dossier du projet
 node ia.js final "Voici [le montage final](b2:livrables/film.mp4)."
 node ia.js envoyer rapport.pdf
 node ia.js envoyer annexe.pdf 42
@@ -437,7 +437,7 @@ node ia.js credits generation 110 42
 node ia.js credits generation indisponible 42
 node ia.js relancer 1790000000000
 
-# Dossier B2 de Cerveau
+# Dossier du projet de Cerveau
 node ia.js dossier
 node ia.js deposer clip.mp4 medias/clip.mp4
 node ia.js retirer medias/clip.mp4 copie.mp4</pre>
@@ -515,6 +515,17 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
               title="Lettres sans accent, chiffres, tirets et tirets bas"
           /></label>
         </div>
+        <label for="storageChoice">Stockage des fichiers du projet</label>
+        <select id="storageChoice">
+          <option value="b2">Backblaze B2 · bucket facultatif</option>
+          <option value="github">GitHub · dépôt privé</option>
+        </select>
+        <div id="gitTarget" class="gitPanel" hidden>
+          <strong id="gitLocation"></strong>
+          <small>Une branche par projet. Git LFS prend le relais dès 10 Mio. Les agents accèdent uniquement aux fichiers par le Worker.</small>
+          <button type="button" class="secondary" id="gitTest">Vérifier le dépôt</button>
+          <small id="gitTestStatus" role="status"></small>
+        </div>
         <label id="reuseOption" hidden>
           <input type="checkbox" id="reuseBucket" />
           <span>
@@ -574,7 +585,7 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
               <small id="copyPreview"></small>
               <label id="copyWholeOption" hidden>
                 <input type="checkbox" id="copyWhole" />
-                <span>Afficher tout le dossier B2 du projet
+                <span>Afficher tout le dossier du projet
                   <small>Inclut aussi les fichiers sans lien dans le fil ou ajoutés après le message choisi.</small>
                 </span>
               </label>
@@ -588,7 +599,7 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
                 <div class="copyFilters">
                   <input id="copySearch" type="search" placeholder="Rechercher…" aria-label="Filtrer les fichiers à copier" />
                   <label class="pick sortBox">
-                    <select id="copySort" title="Date d’envoi ou de dépôt de la version actuelle dans B2" aria-label="Trier les fichiers par nom ou date">
+                    <select id="copySort" title="Date d’envoi ou de dépôt de la version actuelle" aria-label="Trier les fichiers par nom ou date">
                       <option value="newest" selected>Date · Récent</option>
                       <option value="oldest">Date · Ancien</option>
                       <option value="az">Nom · A à Z</option>
@@ -764,7 +775,18 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
       <div id="notebook"></div>
       <h3>Dossier du projet</h3>
       <p id="rootPath"></p>
-      <button id="browse" class="secondary">Consulter ou ajouter des documents B2</button>
+      <button id="browse" class="secondary">Consulter ou ajouter des documents</button>
+      <section id="movePanel" class="gitPanel" hidden>
+        <strong>Déplacer vers GitHub</strong>
+        <small id="moveLocation"></small>
+        <small>Le Worker copie les fichiers et leurs anciennes versions, vérifie leur contenu, puis supprime définitivement toutes les versions du dossier B2. Le projet reste accessible depuis GitHub.</small>
+        <small id="moveHelp"></small>
+        <div class="moveActions">
+          <button id="moveGit" class="primary">Déplacer vers GitHub</button>
+          <button id="moveCancel" class="secondary" hidden>Annuler le déplacement</button>
+        </div>
+        <small id="moveStatus" role="status"></small>
+      </section>
       <div id="projectError" class="danger" role="alert"></div>
     </dialog>
     <dialog id="documents" class="sheet" aria-labelledby="documentsTitle">

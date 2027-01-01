@@ -297,6 +297,11 @@ export class Salon extends DurableObject {
     }
     if (path === "/admin/notes" && method === "GET")
       return this.projects.note(id, url.searchParams.get("name"));
+    if (path === "/admin/storage/move" && method === "POST") {
+      const data = await parse(request);
+      requireSession();
+      return this.projects.move(id, data, requireSession);
+    }
     if (path === "/admin/storage/test" && method === "POST") {
       const data = await parse(request);
       requireSession();
@@ -938,7 +943,7 @@ export class Salon extends DurableObject {
       validateName(name);
       const size = Number(request.headers.get("content-length"));
       if (producer && size > MiB) {
-        if (!this.projects.get(id).bucket) fail(413, "Sans B2, envoyez un aperçu de 1 Mio maximum.");
+        if (!this.projects.get(id).bucket) fail(413, "Sans stockage distant, envoyez un aperçu de 1 Mio maximum.");
         if (!request.body || !Number.isSafeInteger(size) || size > 90 * MiB)
           fail(413, "Média limité à 90 Mio.");
         const stream = await mediaStream(request, name);

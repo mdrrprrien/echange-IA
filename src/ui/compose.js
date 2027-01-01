@@ -113,8 +113,8 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
     linked = !!project?.bucket;
     $("composer").hidden = tab !== "chat";
     $("chooseB2").hidden = !linked;
-    $("attach").title = "Joindre jusqu’à 5 fichiers · " + (linked ? "90 Mio chacun avec B2" : "1 Mio chacun");
-    $("storageFolder").textContent = linked ? project.bucket + " / " + project.folder + "/" : "";
+    $("attach").title = "Joindre jusqu’à 5 fichiers · " + (linked ? "90 Mio chacun" : "1 Mio chacun");
+    $("storageFolder").textContent = linked ? (project.storage==="github"?"GitHub":project.bucket) + " / " + project.folder + "/" : "";
   }
 
   let quote = null, lookup = 0;
@@ -159,7 +159,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
       button.disabled = sending;
       button.title = "Retirer " + (part.path || part.name);
       button.setAttribute("aria-label", button.title);
-      const label = (part.path || part.size > MiB ? "B2 · " : "") + part.name;
+      const label = (part.path || part.size > MiB ? "Projet · " : "") + part.name;
       button.append(node("span", label), icon("cancel"));
       button.onclick = () => {
         queue = queue.filter(p => p !== part);
@@ -195,7 +195,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
     validate(file);
     if (file.size <= MiB && file.name.trim().length > 150)
       throw Error("Le nom d’une pièce jointe locale est limité à 150 caractères.");
-    if (!linked && file.size > MiB) throw Error("Liez un bucket B2 pour dépasser 1 Mio par fichier.");
+    if (!linked && file.size > MiB) throw Error("Configurez B2 ou GitHub pour dépasser 1 Mio par fichier.");
   }
 
   async function upload(file, path, version) {
@@ -217,7 +217,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
       if (files.length + queue.length > 5) throw Error("Cinq pièces jointes maximum par message.");
       files.forEach(validateAttachment);
       for (const file of files) queue.push({ file, name: file.name, size: file.size });
-      status.textContent = files.some(f => f.size > MiB) ? "Les fichiers de plus de 1 Mio seront déposés dans B2 à l’envoi." : "";
+      status.textContent = files.some(f => f.size > MiB) ? "Les fichiers de plus de 1 Mio seront déposés dans le dossier du projet à l’envoi." : "";
       renderQueue();
       draft.focus();
     } catch (error) {
@@ -261,7 +261,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
     } catch (error) {
       if (version === generation) {
         status.textContent = error.message + (queue.some(p => p.path) ?
-          " Les documents déjà déposés restent disponibles dans B2." : "");
+          " Les documents déjà déposés restent disponibles dans le dossier du projet." : "");
       }
     } finally {
       if (version === generation) {
@@ -277,7 +277,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
     const storage = [];
     for (const part of parts) {
       if (part.file && part.size > MiB) {
-        progress.textContent = "Dépôt B2 de " + part.name + "…";
+        progress.textContent = "Dépôt de " + part.name + "…";
         const path = "discussion/" + crypto.randomUUID() + "/" + part.name;
         const saved = await upload(part.file, path, version);
         if (version !== generation) throw Error("Session fermée.");

@@ -1,3 +1,5 @@
+import { branchName, connectGit, github, repository } from "./github.js";
+import { moveStatus, moveProject } from "./move.js";
 import { copyHistory, planHistory } from "./history.js";
 import { pollSeconds } from "./watch.js";
 import { Jobs } from "./jobs.js";
@@ -126,6 +128,12 @@ export function migrate(storage) {
  CREATE UNIQUE INDEX IF NOT EXISTS agent_token ON agents(hash);
  ${projectTable}
  INSERT OR IGNORE INTO projects (id,title,objective,mode,folder) VALUES (1,'Salon initial','','step','salon-initial');
+ CREATE TABLE IF NOT EXISTS git_moves(project INTEGER PRIMARY KEY,bucket TEXT NOT NULL,state TEXT NOT NULL);
+ CREATE TABLE IF NOT EXISTS git_versions(project INTEGER,seq INTEGER,path TEXT,fileId TEXT,action TEXT,
+  size INTEGER,hash TEXT,edited INTEGER,current INTEGER,sha TEXT,oid TEXT,PRIMARY KEY(project,seq),UNIQUE(project,fileId));
+ CREATE TABLE IF NOT EXISTS git_dates(project INTEGER,path TEXT,edited INTEGER,PRIMARY KEY(project,path));
+ CREATE TABLE IF NOT EXISTS git_buffer(ticket TEXT,seq INTEGER,created INTEGER,data BLOB,PRIMARY KEY(ticket,seq));
+ DELETE FROM git_buffer;
  CREATE TABLE IF NOT EXISTS b2_connections (
    project INTEGER PRIMARY KEY, endpoint TEXT NOT NULL, credentials BLOB NOT NULL
  );
@@ -188,6 +196,10 @@ export class Projects {
     this.sql = ctx.storage.sql;
     this.env = env;
     this.transfers = new Set();
+    this.moving = new Set();
+    this.writers = new Map();
+    this.creating = new Set();
+    this.gitQueue = new Map();
   }
   // Ces lignes partagent le curseur du fil. Seul le Worker peut en créer.
   notice(id, kind, text) {
@@ -263,6 +275,19 @@ export class Projects {
       )
       .toArray();
   }
+  movingProject(id) {
+    return this.moving.has(id) || !!moveStatus(this.sql, id);
+  }
+  async move(id, data, check) {
+    if (this.moving.has(id) || this.writers.has(id))
+      reject(409, "Un envoi ou un déplacement est en cours.");
+    this.moving.add(id);
+    try {
+      return await moveProject(this, id, data, check);
+    } finally {
+      this.moving.delete(id);
+    }
+  }
   info(id, admin = false) {
     const { alias, bucket, ...p } = this.get(id);
     const work = admin ? this.work(id) : null;
@@ -281,10 +306,15 @@ export class Projects {
             watchLate: !!p.muse && Date.now() - p.muse > contactTimeout,
           }
         : {}),
-      storage: bucket ? "b2" : null,
+      storage: github(bucket) ? "github" : bucket ? "b2" : null,
       ...(admin
         ? {
             bucket,
+            githubRepo: github(bucket)
+              ? bucket.slice(7)
+              : (this.env.GITHUB_TOKEN?.trim() && this.env.GITHUB_REPOSITORY?.trim()) || null,
+            githubBranch: github(bucket) ? branchName(p.folder) : null,
+            move: moveStatus(this.sql, id),
             endpoint:
               this.sql.exec("SELECT endpoint FROM b2_connections WHERE project=?", id).toArray()[0]
                 ?.endpoint ?? null,
@@ -363,9 +393,15 @@ export class Projects {
     if (!paths.size) return;
     if (paths.size > 10) reject(400, "Limitez le message à dix chemins B2 différents.");
     const p = this.get(id);
-    if (!p.bucket) reject(409, "Aucun bucket B2 lié à cette conversation.");
+    if (!p.bucket) reject(409, "Aucun stockage distant lié à cette conversation.");
     const config = await this.connection(p);
     check();
+    if (github(p.bucket)) {
+      const git = await connectGit(this.env, config, check);
+      const { files } = await git.snapshot(await git.head());
+      for (const path of paths) if (!files.has(path)) reject(404, "Fichier absent du projet.");
+      return;
+    }
     const { call, prefix } = await connectB2(this.env, config);
     // Vérifier les noms exacts sans télécharger les objets ni créer de doublons dans le fil.
     check();
@@ -381,6 +417,7 @@ export class Projects {
   }
 
   async connection(project) {
+    if (github(project.bucket)) return { ...project, sql: this.sql };
     const [row] = this.sql.exec(
       "SELECT endpoint,credentials FROM b2_connections WHERE project=?",
       project.id,
@@ -390,7 +427,12 @@ export class Projects {
     return { ...config, ...(await loadCredentials(this.env, config, row.credentials)) };
   }
   checkFolder(id, folder) {
-    if (this.sql.exec("SELECT 1 FROM history_imports WHERE folder=? AND expires>?", folder, Date.now()).toArray().length)
+    if (this.creating.has(folder.toLowerCase())) reject(409, "Ce dossier est déjà en création.");
+    if (
+      this.sql
+        .exec("SELECT 1 FROM history_imports WHERE folder=? AND expires>?", folder, Date.now())
+        .toArray().length
+    )
       reject(409, "Une copie est déjà en cours dans ce dossier.");
     if (
       this.sql.exec("SELECT 1 FROM projects WHERE folder=? AND id<>?", folder, id || 0).toArray().length
@@ -401,6 +443,37 @@ export class Projects {
     const folder = required(data.folder, 80, "Dossier racine");
     if (!/^[a-zA-Z0-9][a-zA-Z0-9_-]*$/.test(folder))
       reject(400, "Dossier invalide. Utilisez des lettres sans accent, des chiffres, - ou _.");
+    if (data.storage !== undefined && !["github", "b2"].includes(data.storage))
+      reject(400, "Stockage inconnu.");
+    const existing = id ? this.get(id) : null;
+    if (id && this.movingProject(id)) reject(409, "Déplacement du projet en cours.");
+    if (data.storage === "github" || github(existing?.bucket)) {
+      if (
+        data.reuseBucket ||
+        data.keyId ||
+        data.applicationKey ||
+        data.endpoint ||
+        data.alias ||
+        data.bucket
+      )
+        reject(400, "Choisissez uniquement GitHub ou Backblaze B2.");
+      if (!test && existing?.state === "running")
+        reject(409, "Mettez le projet en pause avant de le modifier.");
+      if (existing?.bucket && !github(existing.bucket))
+        reject(409, "Utilisez Déplacer vers GitHub dans le projet.");
+      if (existing?.objective && folder !== existing.folder) reject(409, "Le dossier reste fixe.");
+      this.checkFolder(id, folder);
+      const config = {
+        folder,
+        bucket: existing?.bucket || "github:" + repository(this.env),
+        alias: null,
+      };
+      if (test) {
+        const git = await connectGit(this.env, config, check);
+        if (!existing?.bucket && (await git.head(true))) reject(409, "Branche déjà utilisée.");
+      }
+      return config;
+    }
     if (data.reuseBucket !== undefined && typeof data.reuseBucket !== "boolean")
       reject(400, "Option de réutilisation B2 invalide.");
     if (test || data.reuseBucket) this.checkFolder(id, folder);
@@ -410,6 +483,7 @@ export class Projects {
       if (["bucket", "endpoint", "alias", "keyId", "applicationKey"].some((key) => key in data))
         reject(400, "Choisissez la connexion existante ou renseignez une nouvelle connexion.");
       const source = this.get(sourceId);
+      if (github(source.bucket)) reject(409, "Choisissez GitHub comme stockage.");
       if (!source.bucket) reject(409, "Le projet ouvert ne possède pas de bucket B2.");
       // Seul le Worker ouvre les clés du projet source. Le chemin de création
       // habituel les chiffre pour le nouveau dossier et vérifie ses permissions.
@@ -467,7 +541,10 @@ export class Projects {
       const current = this.get(id).objective;
       if (current === value) return json({ objective: current });
       if (previous !== undefined && previous !== current)
-        reject(409, "L’objectif a changé depuis l’ouverture. Copiez votre texte, puis rouvrez l’éditeur pour comparer les versions.");
+        reject(
+          409,
+          "L’objectif a changé depuis l’ouverture. Copiez votre texte, puis rouvrez l’éditeur pour comparer les versions.",
+        );
       // Ne pas passer par save() : cette modification conserve la session et le stockage.
       this.sql.exec("UPDATE projects SET objective=? WHERE id=?", value, id);
       this.notice(id, "objective", "L’utilisateur a modifié l’objectif du projet.");
@@ -487,16 +564,41 @@ export class Projects {
     });
     check();
     const draft = { title, objective, mode, folder, bucket, alias, endpoint: endpoint ?? null, plan };
+    if (sourceId && plan && this.movingProject(sourceId))
+      reject(409, "Déplacement du projet source en cours.");
+    if (github(bucket) && (!id || !this.get(id).bucket)) {
+      const key = folder.toLowerCase();
+      this.checkFolder(id, folder);
+      this.creating.add(key);
+      try {
+        const git = await connectGit(this.env, draft, check);
+        if (await git.head(true)) reject(409, "Cette branche existe déjà. Choisissez un autre dossier.");
+        if (!plan?.remote.length) {
+          const commit = await git.build([]);
+          await git.publish(commit);
+          check();
+        }
+      } finally {
+        this.creating.delete(key);
+      }
+    }
     if (!plan?.remote.length) return this.commit(id, draft, credentials);
-    if (!bucket) reject(400, "Choisissez un bucket de destination ou décochez les fichiers B2.");
-    // Un seul objet B2 par requête. La réservation ne contient que les clés
+    if (!bucket)
+      reject(400, "Choisissez GitHub ou un bucket de destination, ou décochez les fichiers distants.");
+    // Un seul objet distant par requête. La réservation ne contient que les clés
     // chiffrées, et le projet reste invisible jusqu’à la dernière copie.
     const ticket = crypto.randomUUID();
     this.sql.exec("DELETE FROM history_imports WHERE expires<=?", Date.now());
     this.checkFolder(null, folder);
     this.sql.exec(
       "INSERT INTO history_imports(ticket,source,folder,bucket,draft,credentials,expires) VALUES(?,?,?,?,?,?,?)",
-      ticket, sourceId, folder, bucket, JSON.stringify(draft), credentials ?? null, Date.now() + idle,
+      ticket,
+      sourceId,
+      folder,
+      bucket,
+      JSON.stringify(draft),
+      credentials ?? null,
+      Date.now() + idle,
     );
     await this.schedule();
     return json({ ticket, done: 0, total: plan.remote.length }, 202);
@@ -505,7 +607,10 @@ export class Projects {
   async continueImport(source, { ticket }, check) {
     if (typeof ticket !== "string") reject(400, "Référence de copie invalide.");
     const [row] = this.sql.exec(
-      "SELECT * FROM history_imports WHERE ticket=? AND source=? AND expires>?", ticket, source, Date.now(),
+      "SELECT * FROM history_imports WHERE ticket=? AND source=? AND expires>?",
+      ticket,
+      source,
+      Date.now(),
     );
     if (!row) reject(404, "Copie expirée ou inconnue. Relancez la création.");
     if (this.transfers.has(ticket)) reject(409, "Transfert en cours.");
@@ -514,28 +619,61 @@ export class Projects {
     const path = draft.plan.remote[row.done];
     const verify = () => {
       check();
-      if (!this.sql.exec("SELECT 1 FROM history_imports WHERE ticket=? AND expires>?", ticket, Date.now()).toArray().length)
+      if (
+        !this.sql
+          .exec("SELECT 1 FROM history_imports WHERE ticket=? AND expires>?", ticket, Date.now())
+          .toArray().length
+      )
         reject(409, "Copie expirée. Relancez la création.");
     };
     try {
       const from = await this.connection(this.get(source));
-      const to = { bucket: draft.bucket, endpoint: draft.endpoint, folder: draft.folder, alias: draft.alias };
+      const to = {
+        sql: this.sql,
+        bucket: draft.bucket,
+        endpoint: draft.endpoint,
+        folder: draft.folder,
+        alias: draft.alias,
+      };
       if (row.credentials) Object.assign(to, await loadCredentials(this.env, to, row.credentials));
       verify();
-      await copyObject(this.env, from, to, path, verify);
+      const entry = await copyObject(this.env, from, to, path, verify);
       verify();
-      const done = row.done + 1, total = draft.plan.remote.length;
+      if (github(to.bucket)) (draft.entries ??= []).push(entry);
+      const done = row.done + 1,
+        total = draft.plan.remote.length;
       if (done < total) {
-        this.sql.exec("UPDATE history_imports SET done=?, expires=? WHERE ticket=?", done, Date.now() + idle, ticket);
+        this.sql.exec(
+          "UPDATE history_imports SET done=?, expires=?, draft=? WHERE ticket=?",
+          done,
+          Date.now() + idle,
+          JSON.stringify(draft),
+          ticket,
+        );
         return json({ ticket, done, total }, 202);
+      }
+      if (github(to.bucket)) {
+        // La branche devient visible en une fois, après la dernière copie.
+        const git = await connectGit(this.env, to, verify);
+        const commit = await git.build(draft.entries);
+        await git.publish(commit);
+        verify();
       }
       return this.commit(null, draft, row.credentials, ticket);
     } catch (error) {
       this.sql.exec("DELETE FROM history_imports WHERE ticket=?", ticket);
       if (error instanceof Response && error.status !== 401) {
         const { error: detail } = await error.json();
-        reject(error.status, "Copie de « " + path + " » impossible. " + detail +
-          " Aucun projet créé. Les fichiers déjà transférés restent dans le dossier cible.");
+        reject(
+          error.status,
+          "Copie de « " +
+            path +
+            " » impossible. " +
+            detail +
+            (github(draft.bucket)
+              ? " Aucun projet créé."
+              : " Aucun projet créé. Les fichiers déjà transférés restent dans le dossier cible."),
+        );
       }
       throw error;
     } finally {
@@ -547,6 +685,7 @@ export class Projects {
     const { title, objective, mode, folder, bucket, alias, endpoint, plan } = draft;
     return this.storage.transactionSync(() => {
       if (ticket) this.sql.exec("DELETE FROM history_imports WHERE ticket=?", ticket);
+      if (id && this.movingProject(id)) reject(409, "Déplacement en cours.");
       this.checkFolder(id, folder);
       const creating = !id;
       if (creating) {
@@ -587,6 +726,9 @@ export class Projects {
           credentials,
         );
       if (plan) copyHistory(this.storage, id, plan);
+      if (github(bucket) && plan)
+        for (const path of plan.remote)
+          this.sql.exec("INSERT OR REPLACE INTO git_dates VALUES(?,?,?)", id, path, Date.now());
       return json({ id }, creating ? 201 : 200);
     });
   }
@@ -712,6 +854,7 @@ export class Projects {
       this.notice(id, "silent", "Cerveau n’a pas donné de nouvelles depuis plus de 10 minutes.");
   }
   activity(id, explicit = false, keepWork = false) {
+    if (this.movingProject(id)) return;
     const p = this.get(id);
     if (!p.objective || (!explicit && !["running", "ready"].includes(p.state))) return;
     if (explicit && ["done", "review"].includes(p.state))
@@ -733,6 +876,7 @@ export class Projects {
     return this.schedule();
   }
   async transition(id, state, admin) {
+    if (this.movingProject(id)) reject(409, "Déplacement en cours.");
     const p = this.get(id);
     if (!p.objective) reject(409, "Précisez d’abord l’objectif du projet.");
     if (!admin && state === "running") {
@@ -941,7 +1085,13 @@ export class Projects {
     return json({ sent: true, channel: "dashboard" });
   }
   sharedBucket(id, bucket) {
-    if (this.sql.exec("SELECT 1 FROM history_imports WHERE bucket=? AND expires>? LIMIT 1", bucket, Date.now()).toArray().length)
+    if (this.sql.exec("SELECT 1 FROM git_moves WHERE bucket=? LIMIT 1", bucket).toArray().length)
+      return true;
+    if (
+      this.sql
+        .exec("SELECT 1 FROM history_imports WHERE bucket=? AND expires>? LIMIT 1", bucket, Date.now())
+        .toArray().length
+    )
       return true;
     return !!this.sql
       .exec("SELECT 1 FROM projects WHERE bucket=? AND id<>? LIMIT 1", bucket, id)
@@ -950,6 +1100,16 @@ export class Projects {
   async brainAccess(id, check) {
     const p = this.get(id);
     if (!p.bucket) return null;
+    if (github(p.bucket))
+      return {
+        shared: true,
+        native: null,
+        projectPrefix: p.folder + "/",
+        keyPrefix: p.folder + "/",
+        root: "/api/bucket",
+        project: "/api/storage",
+        capabilities: ["listFiles", "readFiles", "writeFiles"],
+      };
     const config = await this.connection(p);
     check();
     const { access } = await connectB2(this.env, config);
@@ -967,10 +1127,56 @@ export class Projects {
     return access;
   }
   async files(id, request, url, check, wholeBucket = false, preview = null) {
+    const transfer = () => this.transfer(id, request, url, check, wholeBucket, preview);
+    if (request.method !== "POST") return transfer();
+    if (this.movingProject(id)) reject(409, "Déplacement en cours. Réessayez après le transfert.");
+    this.writers.set(id, (this.writers.get(id) || 0) + 1);
+    let release, slot;
+    try {
+      // Des livraisons simultanées de Muse et Twin doivent partir de la dernière
+      // révision du projet. Les autres projets et les lectures restent indépendants.
+      if (github(this.get(id).bucket)) {
+        const previous = this.gitQueue.get(id);
+        slot = new Promise((resolve) => {
+          release = resolve;
+        });
+        this.gitQueue.set(id, slot);
+        if (previous) await previous;
+      }
+      check();
+      return await transfer();
+    } finally {
+      release?.();
+      if (this.gitQueue.get(id) === slot) this.gitQueue.delete(id);
+      const n = this.writers.get(id) - 1;
+      if (n) this.writers.set(id, n);
+      else this.writers.delete(id);
+    }
+  }
+  async transfer(id, request, url, check, wholeBucket, preview) {
     const p = this.get(id);
-    if (!p.bucket) reject(409, "Aucun bucket B2 lié à cette conversation.");
+    if (!p.bucket) reject(409, "Aucun stockage distant lié à cette conversation.");
     const config = await this.connection(p);
     check();
+    if (github(p.bucket)) {
+      const path = url.searchParams.get("path");
+      if (!path)
+        config.dates = new Map(
+          this.sql
+            .exec("SELECT path,edited FROM git_dates WHERE project=?", id)
+            .toArray()
+            .map((r) => [r.path, r.edited]),
+        );
+      const response = await remote(this.env, config, request, url, check, wholeBucket, preview);
+      if (request.method === "POST")
+        this.sql.exec(
+          "INSERT OR REPLACE INTO git_dates VALUES(?,?,?)",
+          id,
+          wholeBucket ? path.slice(p.folder.length + 1) : path,
+          Date.now(),
+        );
+      return response;
+    }
     if (!wholeBucket) return remote(this.env, config, request, url, check, false, preview);
     const shared = this.sharedBucket(id, p.bucket);
     // Une seconde conversation peut être créée pendant une requête réseau.

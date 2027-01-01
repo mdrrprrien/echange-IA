@@ -182,15 +182,43 @@ const form = $("brief"),
   fields = form.elements;
 let b2Revision = 0;
 const reuseBucket = $("reuseBucket");
+const storageChoice = $("storageChoice");
+const useGit = () => storageChoice.value === "github";
+storageChoice.onchange = updateStorageChoice;
+$("gitTest").onclick = async () => {
+  const button = $("gitTest");
+  button.disabled = true;
+  const version = b2Revision;
+  $("gitTestStatus").textContent = "Vérification en cours…";
+  try {
+    await request("storage/test", "POST", {
+      storage: "github",
+      existing: form.dataset.edit === "true",
+      folder: fields.folder.value,
+    });
+    if (version === b2Revision) $("gitTestStatus").textContent = "Dépôt privé accessible.";
+  } catch (e) {
+    if (version === b2Revision) $("gitTestStatus").textContent = e.message;
+  } finally {
+    button.disabled = false;
+  }
+};
 const historyImport = initImport({ $, node, icon, date, names, request });
 function updateStorageChoice() {
+  const git = useGit();
+  $("gitTarget").hidden = !git;
+  $("b2").hidden = git;
+  $("reuseOption").hidden = git || form.dataset.edit === "true" || project?.storage !== "b2";
+  if (git) reuseBucket.checked = false;
   const reuse = reuseBucket.checked;
   $("manualB2").hidden = reuse;
-  for (const input of $("manualB2").querySelectorAll("input")) input.disabled = reuse;
+  for (const input of $("manualB2").querySelectorAll("input")) input.disabled = reuse || git;
   $("reuseDestination").hidden = !reuse;
   $("b2Mode").textContent = reuse
     ? "Connexion du projet ouvert"
-    : fields.bucket.readOnly ? "Configuré" : "Facultatif";
+    : fields.bucket.readOnly
+      ? "Configuré"
+      : "Facultatif";
   $("b2").classList.toggle("reused", reuse);
   b2Hint();
 }
@@ -202,6 +230,10 @@ reuseBucket.onchange = () => {
 function b2Hint() {
   ++b2Revision;
   const folder = fields.folder.value.trim();
+  $("gitTestStatus").textContent = "";
+  $("gitLocation").textContent = project?.githubRepo
+    ? project.githubRepo + " · projet-" + (folder || "…")
+    : "Configurez GITHUB_REPOSITORY et GITHUB_TOKEN dans le Worker.";
   $("prefix").textContent = (folder || "dossier") + "/";
   if (reuseBucket.checked) {
     $("reuseDestination").textContent = folder
@@ -260,6 +292,9 @@ function edit(existing, selection) {
   $("saveProject").textContent = existing ? "Enregistrer" : "Créer la conversation";
   for (const k of ["title", "objective", "folder", "mode", "bucket", "endpoint"])
     fields[k].value = existing ? (project[k] ?? "") : "";
+  storageChoice.value = existing && project.storage === "github" ? "github" : "b2";
+  storageChoice.disabled = existing && !!project.bucket;
+  if (useGit()) fields.bucket.value = "";
   fields.folder.readOnly = existing && !!project.objective;
   fields.bucket.readOnly = existing && !!project.bucket;
   $("b2").open = !!fields.bucket.value;
@@ -280,6 +315,7 @@ form.onsubmit = async (e) => {
   e.preventDefault();
   const existing = form.dataset.edit === "true";
   const data = Object.fromEntries(new FormData(form));
+  if (useGit()) data.storage = "github";
   if (reuseBucket.checked) data.reuseBucket = true;
   if ([data.bucket, data.endpoint, data.keyId, data.applicationKey].some(Boolean)) $("b2").open = true;
   $("saveProject").disabled = true;
@@ -293,7 +329,7 @@ form.onsubmit = async (e) => {
     if (data.history) progress.scrollIntoView({ block: "nearest" });
     let result = await request(existing ? "project" : "projects", "POST", data);
     while (result.ticket) {
-      progress.textContent = "Copie B2 · Fichier " + (result.done + 1) + " sur " + result.total +
+      progress.textContent = "Copie · Fichier " + (result.done + 1) + " sur " + result.total +
         ". Gardez cette fenêtre ouverte.";
       result = await request("projects/import", "POST", { ticket: result.ticket });
     }
@@ -456,6 +492,106 @@ async function toggleProducer(id, agent, stopped) {
     button.disabled = false;
   }
 }
+let moving = false;
+function moveProgress(move) {
+  const steps = {
+    list: "Inventaire B2",
+    upload: "Copie des versions",
+    tree: "Préparation de la branche",
+    verify: "Relecture des fichiers GitHub et LFS",
+    compare: "Nouvel inventaire B2",
+    publish: "Vérification de la branche",
+    clean: "Suppression des versions B2 vérifiées",
+  };
+  return (
+    steps[move.phase] +
+    (move.phase === "list"
+      ? " · " + move.total
+      : move.total
+        ? " · " + move.done + " / " + move.total
+        : "")
+  );
+}
+function showMove(p) {
+  $("movePanel").hidden = p.storage !== "b2" && !p.move;
+  $("moveLocation").textContent = p.githubRepo
+    ? p.githubRepo + " · projet-" + p.folder
+    : "Dépôt GitHub à configurer";
+  $("moveHelp").textContent = !p.githubRepo
+    ? "Ajoutez les secrets GITHUB_REPOSITORY et GITHUB_TOKEN au Worker."
+    : p.state === "running"
+      ? "Mettez le projet en pause pour le déplacer."
+      : "Arrêtez les envois directs vers B2 et gardez cette page ouverte. En cas de coupure, reprenez ici.";
+  $("moveGit").disabled = moving || !p.githubRepo || p.state === "running";
+  $("moveGit").textContent = moving
+    ? "Déplacement en cours…"
+    : p.move
+      ? "Reprendre le déplacement"
+      : "Déplacer vers GitHub";
+  $("moveCancel").hidden = moving || !p.move;
+  $("moveCancel").textContent =
+    p.move?.phase === "clean" ? "Conserver le reste sur B2" : "Annuler le déplacement";
+  if (!moving) $("moveStatus").textContent = p.move ? moveProgress(p.move) : "";
+}
+async function runMove(cancel = false) {
+  if (moving) return;
+  const p = project,
+    version = epoch;
+  if (
+    !cancel &&
+    !p.move &&
+    !confirm(
+      "Déplacer " +
+        p.bucket +
+        "/" +
+        p.folder +
+        "/ vers " +
+        p.githubRepo +
+        " (projet-" +
+        p.folder +
+        ") ? Après vérification, toutes les versions du dossier B2 seront définitivement supprimées.",
+    )
+  )
+    return;
+  const keep = cancel && p.move?.phase === "clean";
+  if (
+    keep &&
+    !confirm(
+      "Terminer sans supprimer les versions B2 restantes ? Le projet utilisera GitHub et les versions B2 déjà supprimées ne seront pas restaurées.",
+    )
+  )
+    return;
+  moving = true;
+  showMove(p);
+  $("projectError").textContent = "";
+  try {
+    let data = {
+      action: keep ? "keep" : cancel ? "cancel" : p.move ? "next" : "start",
+      folder: p.folder,
+      repo: p.githubRepo,
+    };
+    while (version === epoch) {
+      const res = await request("storage/move", "POST", data);
+      if (version !== epoch) return;
+      if (res.cancelled || res.phase === "done") {
+        location.reload();
+        return;
+      }
+      $("moveStatus").textContent = moveProgress(res);
+      data = { action: "next" };
+    }
+  } catch (e) {
+    if (version === epoch) $("projectError").textContent = e.message;
+  } finally {
+    moving = false;
+    if (version === epoch) {
+      showMove(project);
+      await sync();
+    }
+  }
+}
+$("moveGit").onclick = () => runMove();
+$("moveCancel").onclick = () => runMove(true);
 function showInfo() {
   const p = project;
   production(p);
@@ -495,9 +631,13 @@ function showInfo() {
         ? " Dernière sauvegarde de REPRISE.md le " + date(saved.edited) + "."
         : " Aucune note REPRISE.md. Cerveau pourra relire les échanges.");
   } else $("restartFeedback").textContent = "";
-  $("rootPath").textContent = p.bucket
-    ? "Backblaze B2 · " + p.bucket + "/" + p.folder + "/"
-    : p.folder + "/ · Stockage local. Vous pouvez associer un bucket B2 en modifiant le projet.";
+  showMove(p);
+  $("rootPath").textContent =
+    p.storage === "github"
+      ? "GitHub · " + p.githubRepo + " · " + p.githubBranch
+      : p.bucket
+        ? "Backblaze B2 · " + p.bucket + "/" + p.folder + "/"
+        : p.folder + "/ · Stockage local. Choisissez B2 ou GitHub dans les paramètres.";
   $("editProject").hidden = p.state === "running";
   $("editProject").textContent = p.state === "review" ? "Demander une révision" : "Paramètres";
   const button = $("transition");
@@ -760,11 +900,13 @@ function disconnected() {
 async function request(path, method = "GET", data, headers = {}) {
   const json = !(data instanceof FormData || data instanceof Blob);
   const timeout =
-    data instanceof Blob || path === "projects/import"
-      ? 180000
-      : data instanceof FormData || ["storage/test", "project", "projects", "messages"].includes(path)
-        ? 45000
-        : 15000;
+    path === "storage/move"
+      ? 900000
+      : data instanceof Blob || path === "projects/import"
+        ? 180000
+        : data instanceof FormData || ["storage/test", "project", "projects", "messages"].includes(path)
+          ? 45000
+          : 15000;
   const res = await fetch(scoped(path), {
     method,
     headers: { "X-Salon": "dashboard", ...(json && { "Content-Type": "application/json" }), ...headers },
@@ -1081,7 +1223,7 @@ function entry(parts) {
     link.append(
       icon("paper"),
       node("span", part.name),
-      node("small", (part.path ? "B2 · " : "") + Math.ceil(part.size / 1024) + " Kio"),
+      node("small", (part.path ? (project.storage==="github"?"GitHub · ":"B2 · ") : "") + Math.ceil(part.size / 1024) + " Kio"),
       icon("download"),
     );
     link.setAttribute("aria-label", "Télécharger " + part.name);
@@ -1436,7 +1578,7 @@ async function change(id, method, created) {
         (id === "C" && method === "DELETE"
           ? " Twin sera désactivé. Les demandes en cours resteront à reprendre ou à annuler."
           : "") +
-        (id === "A" && project.bucket
+        (id === "A" && project.storage==="b2"
           ? " Une session B2 déjà délivrée peut rester valide jusqu’à 24 h."
           : "") +
         " Continuer ?",

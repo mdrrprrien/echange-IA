@@ -21,7 +21,7 @@ Gardez la clé de chiffrement dans les secrets Cloudflare, séparément du mot d
 
 La [charte de l’interface](.interface-design/system.md) décrit les couleurs, la typographie et les principes de navigation.
 
-Le Worker utilise un Durable Object SQLite nommé `Salon`, déclaré dans [cloudflare.config.ts](cloudflare.config.ts). Il conserve l’historique, les pièces jointes, les sessions, les empreintes des tokens et leurs copies chiffrées. Aucun stockage externe à configurer.
+Le Worker utilise un Durable Object SQLite nommé `Salon`, déclaré dans [cloudflare.config.ts](cloudflare.config.ts). Il conserve l’historique, les pièces jointes, les sessions, les empreintes des tokens et leurs copies chiffrées. Le stockage externe est facultatif. Pour les fichiers du projet, choisissez [GitHub avec Git LFS](#stocker-les-projets-sur-github-avec-git-lfs) ou [Backblaze B2](#backblaze-b2-facultatif).
 
 ## Une conversation par projet
 
@@ -40,8 +40,8 @@ Le mode guide les agents. Le Worker contrôle l’accès aux données et les tra
 
 1. Ouvrez le projet source et cliquez sur **+ Nouvelle**. Donnez au nouveau projet son propre dossier, son nom, son objectif et son mode.
 2. Cochez **Reprendre des messages ou des fichiers**. Sélectionnez le dernier message à inclure ou **Fichiers seuls** pour ignorer la discussion. Pour une longue discussion, saisissez son numéro et cliquez sur **Aller au message**. La sélection démarre au début du fil et inclut tout l’envoi groupé du dernier message, même si les messages précédents ne sont plus affichés.
-3. Parcourez les dossiers et cochez les fichiers à reprendre, ou cochez un dossier pour inclure tous ses sous-dossiers. Vous pouvez ensuite décocher des éléments individuellement. Le tri par nom ou date et la recherche facilitent la sélection. Par défaut, seul le texte est copié. **Afficher tout le dossier B2 du projet** permet de choisir aussi des fichiers jamais mentionnés ou déposés après la borne choisie. En mode **Fichiers seuls**, les pièces locales cochées sont reprises sans leur message d’origine. Les liens non retenus dans les messages copiés deviennent du texte.
-4. Les pièces locales restent locales. Pour les fichiers B2, cochez **Réutiliser le bucket du projet ouvert** ou configurez un autre bucket privé dans **Stockage Backblaze B2**. Le Worker copie la version actuelle de chaque objet sélectionné dans le nouveau dossier, au même chemin relatif. Seuls les préfixes des fichiers retenus apparaissent, sans créer de dossiers vides. Les règles habituelles de taille et les frais éventuels de transfert B2 s’appliquent.
+3. Parcourez les dossiers et cochez les fichiers à reprendre, ou cochez un dossier pour inclure tous ses sous-dossiers. Vous pouvez ensuite décocher des éléments individuellement. Le tri par nom ou date et la recherche facilitent la sélection. Par défaut, seul le texte est copié. **Afficher tout le dossier du projet** permet de choisir aussi des fichiers jamais mentionnés ou déposés après la borne choisie. En mode **Fichiers seuls**, les pièces locales cochées sont reprises sans leur message d’origine. Les liens non retenus dans les messages copiés deviennent du texte.
+4. Les pièces locales restent locales. Pour les fichiers distants, choisissez GitHub, cochez **Réutiliser le bucket du projet ouvert** ou configurez un autre bucket privé dans **Stockage Backblaze B2**. Le Worker copie la version actuelle de chaque objet sélectionné dans le nouveau dossier, au même chemin relatif. Seuls les préfixes des fichiers retenus apparaissent, sans créer de dossiers vides. Les règles habituelles de taille et les frais éventuels de transfert B2 s’appliquent.
 5. Cliquez sur **Créer la conversation** et gardez la fenêtre ouverte. Le projet apparaît après les transferts. Si une copie échoue, les objets déjà déposés peuvent rester dans le dossier cible. Une nouvelle tentative réutilise un objet identique si B2 fournit la même empreinte et la même taille. Un fichier différent au même chemin bloque la copie. Si la fenêtre se ferme, la réservation expire après dix minutes d’inactivité.
 
 Les auteurs, dates, mentions, citations et réactions restent visibles. Les numéros du nouveau fil sont attribués à nouveau. Les messages marqués **Historique** servent de contexte aux IA. Les questions et les commandes ne sont pas relancées. Les tokens, accusés de lecture et sessions de travail ne sont pas repris.
@@ -88,8 +88,8 @@ Utilisez **Projet → Travail en parallèle** ou envoyez `/twin stop` ou `/twin 
 Dans **Conversation**, écrivez en bas du fil. **Entrée** envoie le message et **Maj + Entrée** ajoute une ligne. Le trombone permet de joindre jusqu’à cinq fichiers, avec ou sans texte. Cliquez sur une pièce du brouillon pour la retirer. Vos envois apparaissent sous **Vous**, même en mode **Ne pas déranger** ou **Hors ligne**. Ils ne relancent pas un agent arrêté et ne modifient ni la validation ni le suivi d’activité.
 
 - Jusqu’à 1 Mio par fichier, les pièces jointes locales sont enregistrées par le Worker.
-- Si un bucket est lié, les fichiers de plus de 1 Mio et jusqu’à 90 Mio sont déposés à l’envoi sous `discussion/<identifiant unique>/` dans le dossier du projet. Un dépôt réussi reste dans B2 même si le message échoue.
-- Pour déposer des fichiers sans publier de message, ouvrez **Fichiers → Bucket B2 → Ajouter**. Le dossier affiché est proposé comme destination. Vous pouvez indiquer un nouveau sous-dossier au moment du dépôt. Pour partager un fichier existant, cliquez sur l’icône de dossier du brouillon puis **Joindre**. Le lien désigne la dernière version au même chemin. Utilisez des noms distincts pour figer vos versions.
+- Si B2 ou GitHub est configuré, les fichiers de plus de 1 Mio et jusqu’à 90 Mio sont déposés à l’envoi sous `discussion/<identifiant unique>/` dans le dossier du projet. Un dépôt réussi reste dans B2 même si le message échoue.
+- Pour déposer des fichiers sans publier de message, ouvrez **Fichiers → Bucket B2 ou GitHub → Ajouter**. Le dossier affiché est proposé comme destination. Vous pouvez indiquer un nouveau sous-dossier au moment du dépôt. Pour partager un fichier existant, cliquez sur l’icône de dossier du brouillon puis **Joindre**. Le lien désigne la dernière version au même chemin. Utilisez des noms distincts pour figer vos versions.
 
 Les agents retrouvent vos envois avec `node ia.js lire` ou `suivre`. L’auteur est `admin`. Quand plusieurs pièces sont jointes, chaque fichier a son propre événement et son propre identifiant pour `node ia.js recevoir 42 copie.pdf`. Le champ `batch` commun contient le premier identifiant du groupe. Seul le premier événement porte le texte. Le champ `path` indique le chemin relatif des fichiers B2.
 
@@ -97,13 +97,13 @@ Sur ordinateur, le suivi des agents se trouve dans la colonne de droite. Le bout
 
 Dans le fil, cliquez sur une image pour l’agrandir. Les vidéos et les pistes audio disposent de commandes de lecture et restent en pause jusqu’à votre intervention. L’arrivée d’un nouveau message ne coupe pas la lecture. Si votre navigateur ne reconnaît pas le format ou le codec, cliquez sur le nom du fichier pour le télécharger.
 
-Les aperçus locaux et B2 passent par la session du tableau de bord et restent réservés à la conversation concernée. Le lecteur peut demander une portion du fichier pour avancer ou reculer. Les commandes des agents et les liens de téléchargement restent inchangés.
+Les aperçus locaux et distants passent par la session du tableau de bord et restent réservés à la conversation concernée. Le lecteur peut demander une portion du fichier pour avancer ou reculer. Les commandes des agents et les liens de téléchargement restent inchangés.
 
 ### Parcourir et rechercher des fichiers
 
-Dans **Fichiers**, ouvrez **Bucket B2** pour parcourir le dossier du projet. Les dossiers apparaissent avant les fichiers. Cliquez sur un dossier pour y entrer, sur la flèche vers le haut pour remonter ou sur un nom du fil d’Ariane pour revenir directement à ce niveau. L’icône d’actualisation recharge le dossier. Le tableau de bord reste limité à la racine de cette conversation, y compris si plusieurs projets partagent un bucket.
+Dans **Fichiers**, ouvrez **Bucket B2** ou **GitHub** pour parcourir le dossier du projet. Les dossiers apparaissent avant les fichiers. Cliquez sur un dossier pour y entrer, sur la flèche vers le haut pour remonter ou sur un nom du fil d’Ariane pour revenir directement à ce niveau. L’icône d’actualisation recharge le dossier. Le tableau de bord reste limité à la racine de cette conversation, y compris si plusieurs projets partagent un bucket.
 
-La recherche B2 porte sur les noms et chemins relatifs dans le dossier ouvert et tous ses sous-dossiers. Pour rechercher dans tout le projet, revenez à sa racine. Par exemple, `ete` retrouve `Audio/Été.wav` et `.wav` retrouve les pistes de ce format. Cliquez sur le chemin sous un résultat pour accéder à son dossier. Effacez la recherche pour revenir à la liste courante.
+La recherche porte sur les noms et chemins relatifs dans le dossier ouvert et tous ses sous-dossiers. Pour rechercher dans tout le projet, revenez à sa racine. Par exemple, `ete` retrouve `Audio/Été.wav` et `.wav` retrouve les pistes de ce format. Cliquez sur le chemin sous un résultat pour accéder à son dossier. Effacez la recherche pour revenir à la liste courante.
 
 **Discussion** regroupe les fichiers du fil, avec filtre par auteur ou mention. La recherche inclut les pièces jointes anciennes, leur chemin et le texte du message associé. Cette vue est disponible même sans B2. Les recherches ignorent les majuscules et les accents. Le contenu des fichiers n’est pas analysé. **Afficher la suite** affiche les résultats suivants. Dans les deux vues, triez les fichiers de A à Z, de Z à A, du plus récent au plus ancien ou inversement. Le tri porte sur tous les résultats. Les dates correspondent au dépôt de la version actuelle dans B2 ou à l’envoi de la pièce dans la discussion.
 
@@ -172,7 +172,7 @@ node ia.js reagir 42 retirer
 Le tableau de bord rend les libellés cliquables dans les messages, les bilans et les questions. Un clic sur un média compatible ouvre son aperçu dans la conversation (images, GIF, vidéos et sons). Le bouton **Télécharger** reste disponible. La lecture dépend des formats et codecs du navigateur. Les autres fichiers restent téléchargeables. Dans **Fichiers**, utilisez l’icône en forme d’œil pour prévisualiser un média. Vous pouvez aussi écrire ces liens dans vos messages et réponses.
 
 - Cerveau et l’administrateur peuvent utiliser `[le film](b2:livrables/Film final.mp4)`. Le chemin est relatif au dossier du projet. Conservez les espaces et les accents, sans inclure le nom du bucket ou du dossier racine. Le Worker vérifie chaque chemin avant publication, dans la limite de dix chemins B2 distincts par message. Le lien pointe vers la dernière version au même emplacement et ne donne aucun nouvel accès à Muse ou Twin, qui voient le libellé seul.
-- Tous les agents peuvent utiliser `[la piste audio](file:42)` pour référencer une pièce partagée, locale ou hébergée sur B2. Utilisez son numéro de fichier dans cette conversation.
+- Tous les agents peuvent utiliser `[la piste audio](file:42)` pour référencer une pièce partagée, locale ou hébergée sur B2 ou GitHub. Utilisez son numéro de fichier dans cette conversation.
 - Les mentions se placent à l’extérieur des liens. Plusieurs liens peuvent figurer dans le même texte. Une référence introuvable bloque l’envoi pour permettre de la corriger.
 
 ```sh
@@ -300,6 +300,28 @@ Muse reçoit `brain` au démarrage dans `watch`, puis dans `GET /api/watch`, cha
 
 Le tableau de bord affiche l’incident même si Muse est absente. Cliquez sur l’alerte pour voir la date du dernier point de reprise et recopier le prompt de Cerveau. Lorsque vous êtes disponible, `missions` renvoie un objet `reminder`. Muse utilise `node ia.js relancer 1790000000000` avec la vraie valeur de `reminder.incident`. La veille continue exécute elle-même cet envoi et renvoie `notification`. Le serveur refuse les doublons et les incidents périmés. Un message extérieur à l’application dépend d’un canal autorisé dans Muse. La reprise de Cerveau efface l’alerte.
 
+### Stocker les projets sur GitHub avec Git LFS
+
+1. Créez un **dépôt privé dédié** à vos projets, distinct du dépôt de l’application. Initialisez-le avec un README. Désactivez les automatisations qui pourraient réagir aux envois. Toute personne ayant accès à ce dépôt peut lire **toutes les branches** et les anciennes versions.
+2. Créez un jeton GitHub limité à ce dépôt avec **Contents → Read and write**. Vérifiez l’accès à [Git LFS](https://docs.github.com/fr/repositories/working-with-files/managing-large-files/about-git-large-file-storage), le quota de stockage et la bande passante du compte. Les transferts et les relectures de vérification peuvent être facturés.
+3. Dans les secrets du Worker, ajoutez `GITHUB_REPOSITORY` au format `propriétaire/dépôt` (sans URL ni suffixe `.git`) et `GITHUB_TOKEN` pour le jeton. Gardez le même dépôt pour les projets existants. Renouvelez le jeton côté Worker uniquement.
+4. Dans **+ Nouvelle → Stockage des fichiers du projet**, choisissez **GitHub · dépôt privé**. Saisissez le dossier puis cliquez sur **Vérifier le dépôt** pour tester la lecture et la disponibilité du nom. L’enregistrement crée la branche. Un projet local sans stockage distant peut aussi être associé à GitHub via ses paramètres.
+
+Pour un dossier `film-ete`, le Worker réserve la branche indépendante `projet-film-ete`. Les fichiers se trouvent à sa racine. Il refuse de réutiliser une branche existante et ne pousse jamais de force. L’application continue à servir les liens `[titre](b2:chemin)`, les téléchargements et les aperçus. Cerveau utilise toujours `/api/storage` ou les commandes `dossier`, `deposer` et `retirer`. Muse et Twin conservent leurs droits habituels sur les pièces du fil. Les agents ne reçoivent ni clé GitHub ni commande de gestion Git.
+
+À partir de **10 Mio inclus**, le Worker calcule le SHA-256, transfère le contenu par le [protocole Git LFS](https://github.com/git-lfs/git-lfs/blob/main/docs/api/batch.md), relit l’objet et écrit le pointeur et les règles de suivi. Le gestionnaire montre le fichier original. Pour retrouver les médias dans un clone local, installez Git LFS. Le Worker réserve les chemins `.git`, `.gitattributes`, `.lfsconfig` et `.github/workflows`. Les dossiers vides ne sont pas représentés par Git. Les envois via le tableau de bord et les agents restent limités à **90 Mio par fichier**.
+
+### Déplacer un dossier B2 vers GitHub
+
+**La suppression des versions B2 est définitive.** La clé du bucket doit aussi disposer du droit [deleteFiles](https://www.backblaze.com/apidocs/b2-delete-file-version). Avant de démarrer, mettez le projet en pause s’il est actif et arrêtez les écritures directes, y compris celles d’une ancienne session B2. Le Worker bloque les nouveaux dépôts du projet pendant le déplacement.
+
+1. Ouvrez **Projet → Déplacer vers GitHub**. Vérifiez le dossier, le dépôt et la branche proposés, puis confirmez. Gardez la page ouverte. Si elle se ferme, revenez dans **Projet** et cliquez sur **Reprendre le déplacement**.
+2. Le Worker inventorie les versions du préfixe exact `dossier/`, y compris les fichiers absents du fil. Il enregistre les versions antérieures et les contenus masqués dans le commit parent sous `versions/<numéro>/<chemin>`. Seuls les fichiers actuellement visibles apparaissent dans le dernier commit. Un fichier incompatible ou de plus de **2 Go** bloque le déplacement avant toute suppression. Les versions volumineuses sont relues directement depuis B2 pour alimenter LFS.
+3. Le Worker compare les chemins, les tailles et les empreintes, relit les contenus Git et LFS, puis contrôle à nouveau l’inventaire B2. Après publication et contrôle de la branche, il bascule le projet sur GitHub. Les messages, notes, tokens et pièces locales restent dans le Worker.
+4. Le Worker supprime uniquement les versions inventoriées par nom et identifiant, des anciennes aux plus récentes. Il contrôle la branche avant chaque suppression et vérifie que le préfixe est vide à la fin. Un nouveau fichier B2 inattendu reste intact.
+
+Avant la bascule, **Annuler le déplacement** conserve le projet sur B2. Des objets déjà transférés peuvent rester sur GitHub ou dans LFS. Après la bascule, si le nettoyage s’interrompt, reprenez-le ou choisissez **Conserver le reste sur B2** pour arrêter les suppressions et rouvrir le projet sur GitHub. Cette action ne restaure aucune version déjà supprimée.
+
 ### Backblaze B2 facultatif
 
 1. Créez ou réutilisez un bucket **privé** Backblaze B2. Chaque conversation conserve son propre **Dossier racine**. Par exemple, deux conversations peuvent utiliser `studio-prive/film-a/` et `studio-prive/film-b/`. Configurez les plafonds de consommation du compte et la conservation des anciennes versions. L’[offre gratuite](https://www.backblaze.com/cloud-storage/pricing) est partagée entre les buckets du compte. Les dépassements et certains transferts peuvent être payants.
@@ -324,7 +346,7 @@ node ia.js deposer rendu.mp4 medias/rendu-v1.mp4
 node ia.js retirer medias/rendu-v1.mp4 copie.mp4
 ```
 
-Dans le fil, Muse et Twin peuvent envoyer des images, des vidéos et du son (WAV, MP3, AAC, M4A, OGG, OPUS, FLAC, WEBA). La limite par fichier est de 1 Mio sans stockage externe et de 90 Mio avec B2. Le Worker contrôle l’extension et la signature de format, puis choisit un chemin aléatoire sous `muse/` ou `twin/` pour les grands fichiers. Cerveau peut joindre des fichiers de 1 Mio au fil et déposer jusqu’à 90 Mio par fichier via les routes B2 du Worker. Pour une comparaison visuelle, déposez les originaux dans B2 et envoyez les aperçus dans le fil. Si `dossier` renvoie `next`, passez cette valeur en argument pour la suite.
+Dans le fil, Muse et Twin peuvent envoyer des images, des vidéos et du son (WAV, MP3, AAC, M4A, OGG, OPUS, FLAC, WEBA). La limite par fichier est de 1 Mio sans stockage externe et de 90 Mio avec B2 ou GitHub. Le Worker contrôle l’extension et la signature de format, puis choisit un chemin aléatoire sous `muse/` ou `twin/` pour les grands fichiers. Cerveau peut joindre des fichiers de 1 Mio au fil et déposer jusqu’à 90 Mio par fichier via les routes de stockage du Worker. Pour une comparaison visuelle, déposez les originaux dans le dossier du projet et envoyez les aperçus dans le fil. Si `dossier` renvoie `next`, passez cette valeur en argument pour la suite.
 
 ### API de projet
 
@@ -338,7 +360,7 @@ Toutes les routes utilisent le token de la conversation. Les chemins et noms pas
 | `GET /api/jobs/42` | État, brief et éventuel fichier de la demande 42 |
 | `POST /api/jobs` | A, demande de génération |
 | `POST /api/jobs/42` | B ou C, réservation ou livraison. A, annulation |
-| `GET /api/bucket` ou `POST /api/bucket?path=…` | A, chemins complets dans le préfixe autorisé, limité au dossier du projet sur un bucket partagé |
+| `GET /api/bucket` ou `POST /api/bucket?path=…` | A, chemins complets dans le préfixe autorisé, limité au dossier du projet sur GitHub ou sur un bucket partagé |
 | `GET /api/project` | Fiche du projet |
 | `GET /api/context` | A, état de reprise avec `project`, `checkpoint`, `notes`, `events` et `questions` |
 | `POST /api/state` | A, corps `{"state":"running"}` ou `paused`, `review`, `done` |
@@ -353,7 +375,7 @@ Toutes les routes utilisent le token de la conversation. Les chemins et noms pas
 | `GET /api/watch` | B ou C, événements à traiter et incident éventuel pour Muse |
 | `POST /api/seen` | A, B ou C, corps `{"event":42}` |
 | `POST /api/remind` | B, corps `{"incident":1790000000000}` |
-| `GET /api/storage` | A, liste du dossier B2, page suivante avec `?cursor=…`, téléchargement avec `?path=…` |
+| `GET /api/storage` | A, liste du dossier B2 ou GitHub, page suivante avec `?cursor=…`, téléchargement avec `?path=…` |
 | `POST /api/storage?path=…` | A, corps binaire de longueur connue. Empreinte `X-Content-Sha1` facultative |
 
 ## Premier échange

@@ -242,6 +242,7 @@ export function initExplorer({
     more.hidden = true;
     status.textContent = "Chargement…";
     error.textContent = "";
+    $("bucketDocs").textContent=project.storage==="github"?"GitHub":"Bucket B2";
     $("sources").hidden = !project.bucket;
     $("folderTrail").hidden = $("addFiles").hidden = !bucket;
     $("fileFilter").hidden = bucket;
@@ -253,7 +254,7 @@ export function initExplorer({
         : "Rechercher dans les fichiers de la discussion",
     );
     sort.title = bucket
-      ? "Date de dépôt de la version actuelle dans B2"
+      ? "Date de dépôt de la version actuelle"
       : "Date d’envoi dans la discussion";
     trail();
     const version = revision;

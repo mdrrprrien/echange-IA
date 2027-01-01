@@ -1,3 +1,4 @@
+import { connectGit, github, gitRemote, gitPath } from "./github.js";
 import { previewRemote } from "./media.js";
 import { AwsClient } from "aws4fetch";
 import { seal, unseal } from "./tokens.js";
@@ -37,7 +38,7 @@ async function send(address, opts) {
     error("Hôte B2 invalide.", 502);
   let response;
   try {
-    response = await fetch(url, { ...opts, redirect: "manual", signal: AbortSignal.timeout(120000) });
+    response = await fetch(url, { ...opts, redirect: "manual", signal: AbortSignal.timeout(url.pathname.endsWith("/b2_download_file_by_id") ? 600000 : 120000) });
   } catch {
     error("Connexion B2 impossible.", 502);
   }
@@ -143,7 +144,23 @@ export async function connectB2(env, { bucket, alias, folder, endpoint, keyId, a
     native: scoped ? { apiUrl, downloadUrl, authorizationToken: auth.authorizationToken } : null,
     root: "/api/bucket", project: "/api/storage",
   };
-  return { prefix, headers, call, downloadUrl, readS3, access };
+  // Ces opérations ne sont utilisées que par la migration administrateur.
+  const readVersion = (fileId) =>
+    send(downloadUrl + "/b2api/v4/b2_download_file_by_id?fileId=" + encodeURIComponent(fileId), {
+      headers,
+    });
+  const deleteVersion = async (fileName, fileId) => {
+    if (!fileName.startsWith(prefix) || !fileId) error("Version hors projet.", 403);
+    const res = await send(apiUrl + "/b2api/v4/b2_delete_file_version", {
+      method: "POST",
+      headers: { ...headers, "Content-Type": "application/json" },
+      body: JSON.stringify({ fileName, fileId }),
+    });
+    const removed = await res.json();
+    if (removed.fileName !== fileName || removed.fileId !== fileId)
+      error("Suppression B2 non confirmée.", 502);
+  };
+  return { prefix, headers, call, downloadUrl, readS3, access, readVersion, deleteVersion };
 }
 
 // B2 accepte l’empreinte en fin de flux. Les agents peuvent poster les octets
@@ -225,8 +242,21 @@ export async function remote(env, project, request, url, check, wholeBucket = fa
       (sha !== null && !/^[a-f0-9]{40}$/.test(sha))
     )
       error("Chemin et taille requis. Vérifiez aussi l’empreinte SHA-1 si vous la fournissez.");
-    if (size > 90 * 1024 * 1024) error("Limite B2 de 90 Mio par fichier.", 413);
+    if (size > 90 * 1024 * 1024) error("Limite de 90 Mio par fichier.", 413);
   }
+  if (github(project.bucket))
+    return gitRemote(env, project, request, check, {
+      path,
+      directory,
+      match,
+      cursor,
+      browsing,
+      query,
+      size,
+      sha,
+      wholeBucket,
+      preview,
+    });
   const { prefix: folder, headers, call, downloadUrl, readS3, access } = await connectB2(env, project);
   const prefix = wholeBucket ? "" : folder;
   const scope = wholeBucket && !project.shared ? access.keyPrefix : folder;
@@ -302,6 +332,42 @@ async function uploadFile(call, check, prefix, path, body, size, sha) {
 // Ne jamais exposer de lien vers le dossier source dans la nouvelle conversation.
 export async function copyObject(env, from, to, path, check) {
   relativePath(path);
+  if (github(from.bucket) || github(to.bucket)) {
+    let file, read;
+    if (github(from.bucket)) {
+      const git = await connectGit(env, from, check);
+      file = (await git.snapshot(await git.head())).files.get(path);
+      read = () => git.read(file);
+    } else {
+      const source = await connectB2(env, from);
+      const name = source.prefix + path;
+      const result = await source.call("list_file_names", { prefix: name, maxFileCount: 1 });
+      const f = result.files.find((item) => item.fileName === name);
+      if (f) file = { size: f.contentLength, hash: f.contentSha1 };
+      read = () => source.readVersion(f.fileId);
+    }
+    check();
+    if (!file) error("Fichier source absent.", 404);
+    if (github(to.bucket)) {
+      gitPath(path);
+      if (github(from.bucket)) return file;
+      const git = await connectGit(env, to, check);
+      const expected = /^[a-f0-9]{40}$/.test(file.hash) ? file.hash : null;
+      const uploaded = await git.upload((await read()).body, file.size, expected, read);
+      return { path, ...uploaded };
+    } else {
+      if (file.size > 90 * 1024 * 1024) error("Fichier trop volumineux.", 413);
+      const target = await connectB2(env, to);
+      const name = target.prefix + path;
+      const result = await target.call("list_file_names", { prefix: name, maxFileCount: 1 });
+      if (result.files.some((f) => f.fileName === name))
+        error("Un fichier existe déjà à cet emplacement.", 409);
+      const fileResponse = await read();
+      check();
+      await uploadFile(target.call, check, target.prefix, path, fileResponse.body, file.size, null);
+    }
+    return;
+  }
   const source = await connectB2(env, from);
   check();
   const destination = await connectB2(env, to);
@@ -316,7 +382,7 @@ export async function copyObject(env, from, to, path, check) {
   if (!file) error("Objet absent du dossier source.", 404);
   const size = file.contentLength;
   if (!Number.isSafeInteger(size) || size < 0 || size > 90 * 1024 * 1024)
-    error("Limite B2 de 90 Mio par fichier.", 413);
+    error("Limite de 90 Mio par fichier.", 413);
   const existing = await stat(destination);
   if (existing) {
     // Une reprise après une coupure ne doit pas remplacer un fichier différent.

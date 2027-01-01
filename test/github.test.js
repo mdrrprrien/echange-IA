@@ -1,0 +1,462 @@
+import { test, after } from "node:test";
+import assert from "node:assert/strict";
+import { createHash, randomBytes } from "node:crypto";
+import { Miniflare, Response, convertV4MiniflareOptions } from "miniflare";
+
+const origin = "https://salon.test";
+const username = "admin";
+const password = randomBytes(24).toString("hex");
+const encryptionKey = randomBytes(32).toString("hex");
+const options = (bindings, outboundService) =>
+  convertV4MiniflareOptions({
+    modules: true,
+    scriptPath: ".cloudflare/output/v1/workers/default/bundle/index.js",
+    compatibilityDate: "2026-12-17", // version de workerd fournie par Miniflare
+    durableObjects: { SALON: { className: "Salon", useSQLite: true } },
+    bindings: { TOKEN_ENCRYPTION_KEY: encryptionKey, ...bindings },
+    outboundService,
+  });
+const mf = new Miniflare(options({ ADMIN_USERNAME: username, ADMIN_PASSWORD: password }));
+after(() => mf.dispose());
+
+function call(path, { method = "GET", token, cookie, data, body, headers } = {}) {
+  return mf.dispatchFetch(origin + path, {
+    method,
+    headers: {
+      ...(token && { Authorization: "Bearer " + token }),
+      ...(cookie && { Cookie: cookie }),
+      ...(data && { "Content-Type": "application/json" }),
+      Origin: origin,
+      "X-Salon": "dashboard",
+      ...headers,
+    },
+    body: data ? JSON.stringify(data) : body,
+  });
+}
+async function status(promise, expected) {
+  const res = await promise;
+  if (res.status !== expected)
+    assert.fail("HTTP " + res.status + " au lieu de " + expected + " : " + (await res.text()));
+  return res;
+}
+async function login() {
+  const res = await status(call("/admin/login", { method: "POST", data: { username, password } }), 200);
+  const cookie = res.headers.get("set-cookie");
+  assert.match(cookie, /HttpOnly; Secure; SameSite=Strict/);
+  return cookie.split(";")[0];
+}
+const hash = (data) => createHash("sha1").update(data).digest("hex");
+const blobId = (bytes) => hash(Buffer.concat([Buffer.from("blob " + bytes.length + "\0"), bytes]));
+const repo = "test/projects";
+const bindings = {
+  ADMIN_USERNAME: username,
+  ADMIN_PASSWORD: password,
+  GITHUB_REPOSITORY: repo,
+  GITHUB_TOKEN: "github-fake",
+  B2_ID_GIT: "fake",
+  B2_KEY_GIT: "fake",
+};
+
+function services() {
+  const refs = new Map(),
+    trees = new Map(),
+    commits = new Map(),
+    blobs = new Map(),
+    lfs = new Map();
+  const versions = [],
+    deletes = [],
+    unexpected = [];
+  const flags = {};
+  function version(fileName, body) {
+    const fileId = String(versions.length + 1),
+      data = Buffer.from(body ?? "");
+    versions.push({
+      fileId,
+      fileName,
+      data,
+      action: body === null ? "hide" : "upload",
+      uploadTimestamp: 1700000000000,
+      contentLength: data.length,
+      contentSha1: hash(data),
+    });
+  }
+  async function mock(request) {
+    const url = new URL(request.url),
+      path = url.pathname,
+      method = request.method;
+    const reply = (data, status = 200) =>
+      new Response(JSON.stringify(data), { status, headers: { "Content-Type": "application/json" } });
+    if (path.endsWith("/b2_authorize_account"))
+      return reply({
+        accountId: "testaccount",
+        authorizationToken: "temporary",
+        apiInfo: {
+          storageApi: {
+            downloadUrl: "https://f001.backblazeb2.com",
+            apiUrl: "https://api001.backblazeb2.com",
+            allowed: {
+              buckets: [{ name: "bucket-demo", id: "only" }],
+              capabilities: [
+                "listBuckets",
+                "readFiles",
+                "listFiles",
+                "writeFiles",
+                ...(flags.noDelete ? [] : ["deleteFiles"]),
+              ],
+            },
+          },
+        },
+      });
+    if (path.endsWith("/b2_list_buckets"))
+      return reply({ buckets: [{ bucketId: "only", bucketType: "allPrivate" }] });
+    if (path.endsWith("/b2_list_file_names")) {
+      const { prefix } = await request.json();
+      return reply({
+        files: versions.filter((v) => v.fileName.startsWith(prefix)).map(({ data, ...v }) => v),
+      });
+    }
+    if (path.endsWith("/b2_list_file_versions")) {
+      const { prefix, startFileId, maxFileCount } = await request.json();
+      const list = versions.filter((v) => v.fileName.startsWith(prefix));
+      const i = startFileId ? list.findIndex((v) => v.fileId === startFileId) : 0;
+      const end = i + Math.min(maxFileCount, 2),
+        next = list[end];
+      return reply({
+        files: list.slice(i, end).map(({ data, ...v }) => v),
+        nextFileName: next?.fileName ?? null,
+        nextFileId: next?.fileId ?? null,
+      });
+    }
+    if (path.endsWith("/b2_download_file_by_id")) {
+      const fileId = url.searchParams.get("fileId");
+      return new Response(versions.find((v) => v.fileId === fileId).data, {
+        headers: { "X-Bz-File-Id": fileId },
+      });
+    }
+    if (path.endsWith("/b2_delete_file_version")) {
+      if (flags.blockDelete) return reply({}, 503);
+      const { fileId, fileName } = await request.json();
+      const i = versions.findIndex((v) => v.fileId === fileId && v.fileName === fileName);
+      if (i < 0 || (!fileName.startsWith("ancien/") && !fileName.startsWith("extrait/")))
+        return reply({}, 403);
+      versions.splice(i, 1);
+      deletes.push(fileId);
+      return reply({ fileId, fileName });
+    }
+    if (url.hostname === "github.com" && path === "/" + repo + ".git/info/lfs/objects/batch") {
+      if (
+        request.headers.get("Authorization") !==
+        "Basic " + Buffer.from("x-access-token:github-fake").toString("base64")
+      )
+        return reply({}, 401);
+      const {
+        objects: [file],
+        operation,
+      } = await request.json();
+      return reply({
+        objects: [
+          {
+            ...file,
+            actions: { [operation]: { href: "https://media.githubusercontent.com/" + file.oid } },
+          },
+        ],
+      });
+    }
+    if (url.hostname === "media.githubusercontent.com") {
+      if (request.headers.has("Authorization")) return reply({}, 403);
+      if (method === "PUT") {
+        const bytes = Buffer.from(await request.arrayBuffer());
+        if (createHash("sha256").update(bytes).digest("hex") !== path.slice(1)) return reply({}, 400);
+        lfs.set(path, bytes);
+        return new Response("");
+      }
+      return new Response(flags.corruptLfs ? "corrompu" : lfs.get(path));
+    }
+    if (url.hostname === "api.github.com" && path.startsWith("/repos/" + repo)) {
+      if (request.headers.get("Authorization") !== "Bearer github-fake") return reply({}, 401);
+      const route = path.slice(("/repos/" + repo).length),
+        key = route.split("/").at(-1);
+      const data = method === "GET" ? null : await request.json();
+      if (!route) return reply({ private: !flags.public, default_branch: "main", full_name: repo });
+      if (route.startsWith("/git/ref/heads/"))
+        return refs.has(key)
+          ? reply({ ref: "refs/heads/" + key, object: { type: "commit", sha: refs.get(key) } })
+          : reply({}, 404);
+      if (route === "/git/refs" || route.startsWith("/git/refs/heads/")) {
+        const name = data.ref?.slice(11) ?? key;
+        if (!name.startsWith("projet-") || (method === "POST" ? refs.has(name) : data.force !== false))
+          return reply({}, 422);
+        refs.set(name, data.sha);
+        return reply({});
+      }
+      if (route === "/git/blobs") {
+        const bytes = Buffer.from(data.content, data.encoding),
+          sha = blobId(bytes);
+        blobs.set(sha, bytes);
+        return reply({ sha });
+      }
+      if (route.startsWith("/git/blobs/"))
+        return new Response(flags.corrupt === key ? "erreur" : blobs.get(key));
+      if (route === "/git/trees") {
+        const list = new Map(trees.get(data.base_tree)?.map((f) => [f.path, f]));
+        for (const f of data.tree)
+          if (f.sha === null) list.delete(f.path);
+          else list.set(f.path, { ...f, size: blobs.get(f.sha).length });
+        const tree = [...list.values()],
+          sha = hash(JSON.stringify(tree));
+        trees.set(sha, tree);
+        return reply({ sha });
+      }
+      if (route.startsWith("/git/trees/"))
+        return reply({ sha: key, tree: trees.get(key), truncated: false });
+      if (route === "/git/commits") {
+        const sha = hash(JSON.stringify(data));
+        commits.set(sha, {
+          sha,
+          tree: { sha: data.tree },
+          parents: data.parents.map((sha) => ({ sha })),
+        });
+        return reply({ sha });
+      }
+      if (route.startsWith("/git/commits/")) return reply(commits.get(key));
+    }
+    unexpected.push(method + " " + path);
+    return reply({}, 500);
+  }
+  return { mock, version, versions, deletes, refs, trees, commits, blobs, lfs, flags, unexpected };
+}
+async function setup(t) {
+  const fake = services();
+  t.after(() => assert.deepEqual(fake.unexpected, []));
+  await mf.setOptions(options(bindings, fake.mock));
+  const cookie = await login();
+  const admin = (path, data) => call("/admin/" + path, { cookie, method: data ? "POST" : "GET", data });
+  const create = (folder, storage = { storage: "github" }) =>
+    admin("projects", { folder, title: "Test", objective: "Essai", mode: "auto", ...storage });
+  const key = async (id, role = "A") =>
+    (await (await status(admin("tokens/" + role + "?project=" + id, {}), 201)).json()).token;
+  return { ...fake, admin, create, key, cookie };
+}
+test("GitHub privé, stockage cloisonné, envoi, lecture et aperçu", async (t) => {
+  const { create, key, admin, cookie, flags, refs } = await setup(t);
+  flags.public = true;
+  await status(create("alpha"), 409);
+  flags.public = false;
+  await status(admin("storage/test", { folder: "alpha", storage: "github" }), 200);
+  assert.equal(refs.size, 0);
+  const { id } = await (await status(create("alpha"), 201)).json();
+  const token = await key(id);
+  const init = await (
+    await status(call("/api/start?role=A&project=" + id, { token, method: "POST" }), 200)
+  ).json();
+  assert.equal(init.project.storage, "github");
+  assert.doesNotMatch(JSON.stringify(init), /github-fake/);
+  const upload = (path, body) =>
+    call("/api/storage?path=" + encodeURIComponent(path), {
+      token,
+      method: "POST",
+      body,
+      headers: { "X-Content-Sha1": hash(body) },
+    });
+  await status(upload(".github/workflows/test.yml", "abc"), 400);
+  await status(upload(".gitattributes", "abc"), 400);
+  await status(call("/api/bucket?path=autre/secret", { token }), 403);
+  await status(call("/api/storage", { token: await key(id, "B") }), 403);
+  await status(upload("média/test.mp3", "abc"), 201);
+  const body = "ID3" + "x".repeat(90) + "fin";
+  await status(upload("média/test.mp3", body), 201);
+  const path = encodeURIComponent("média/test.mp3");
+  assert.equal(await (await status(call("/api/storage?path=" + path, { token }), 200)).text(), body);
+  const listing = await (await status(admin("storage?project=" + id + "&dir="), 200)).json();
+  assert.deepEqual(listing.items, [{ path: "média", folder: true }]);
+  const partial = await status(
+    call("/admin/storage?preview=1&project=" + id + "&path=" + path, {
+      cookie,
+      headers: { Range: "bytes=-3" },
+    }),
+    206,
+  );
+  assert.equal(await partial.text(), "fin");
+  await Promise.all(["x.txt", "y.txt"].map((name) => status(upload(name, name), 201)));
+  const files = (await (await status(call("/api/storage", { token }), 200)).json()).items;
+  assert.deepEqual(
+    files.map((f) => f.path),
+    ["média/test.mp3", "x.txt", "y.txt"],
+  );
+  assert.deepEqual([...refs.keys()], ["projet-alpha"]);
+});
+test("Déplacement GitHub avec LFS, versions et reprises sans suppression anticipée", async (t) => {
+  const { admin, create, key, refs, flags, version, versions, deletes, lfs, trees, commits, blobs } =
+    await setup(t);
+  const big = Buffer.alloc(10 * 1024 * 1024 + 1, 17);
+  version("ancien/a", "nouveau");
+  version("ancien/a", "ancien");
+  version("ancien/masqué", null);
+  version("ancien/masqué", "caché");
+  version("ancien/son [2].wav", big);
+  version("ancien-bis/autre", "intouchable");
+  const { id } = await (
+    await status(create("ancien", { bucket: "bucket-demo", alias: "GIT" }), 201)
+  ).json();
+  const token = await key(id);
+  const move = (action = "next") =>
+    admin("storage/move?project=" + id, { action, folder: "ancien", repo });
+  await status(
+    call("/admin/storage/move?project=" + id, { method: "POST", token, data: { action: "start" } }),
+    401,
+  );
+  flags.noDelete = true;
+  await status(move("start"), 409);
+  flags.noDelete = false;
+  let state = await (await status(move("start"), 202)).json();
+  const until = async (phase) => {
+    for (let i = 0; i < 32 && state.phase !== phase; i++)
+      state = await (await status(move(), 202)).json();
+    assert.equal(state.phase, phase);
+  };
+  await status(call("/api/storage?path=autre", { method: "POST", body: "x", token }), 409);
+  await until("verify");
+  assert.equal(lfs.size, 1);
+  flags.corrupt = blobId(Buffer.from("nouveau"));
+  await status(move(), 502);
+  flags.corrupt = null;
+  for (let i = 0; i < 4; i++) await status(move(), 202);
+  flags.corruptLfs = true;
+  await status(move(), 409);
+  flags.corruptLfs = false;
+  await until("compare");
+  versions[0].fileId = "different";
+  await status(move(), 409);
+  versions[0].fileId = "1";
+  assert.deepEqual(deletes, []);
+  assert.equal(refs.size, 0);
+  await until("clean");
+  const head = refs.get("projet-ancien"),
+    commit = commits.get(head);
+  const latest = trees.get(commit.tree.sha);
+  assert.deepEqual(
+    latest.map((f) => f.path),
+    ["a", "son [2].wav", ".gitattributes"],
+  );
+  assert.match(
+    blobs.get(latest[1].sha).toString(),
+    /^version https:\/\/git-lfs.github.com\/spec\/v1\noid sha256:/,
+  );
+  assert.deepEqual(
+    trees.get(commits.get(commit.parents[0].sha).tree.sha).map((f) => f.path),
+    ["versions/1/a", "versions/3/masqué"],
+  );
+  refs.set("projet-ancien", hash("different"));
+  await status(move(), 409);
+  refs.set("projet-ancien", head);
+  flags.blockDelete = true;
+  await status(move(), 502);
+  flags.blockDelete = false;
+  assert.equal(deletes.length, 0);
+  for (let i = 0; i < 5; i++) await status(move(), 202);
+  await status(move(), 200);
+  const log = await (await status(call("/api/events?after=0", { token }), 200)).json();
+  assert.ok(log.items.some(item => item.notice === "folder" && item.text.includes("dossier B2 est vide")));
+  assert.deepEqual(deletes, ["5", "4", "3", "2", "1"]);
+  assert.deepEqual(
+    versions.map((f) => f.fileName),
+    ["ancien-bis/autre"],
+  );
+  const file = await status(call("/api/storage?path=son%20%5B2%5D.wav", { token }), 200);
+  assert.ok(big.equals(Buffer.from(await file.arrayBuffer())));
+  assert.equal((await (await call("/api/project", { token })).json()).storage, "github");
+});
+test("Envoi direct LFS, lien dans le fil, copie sélective et retour à un petit fichier", async (t) => {
+  const { create, key, admin, refs, lfs, trees, commits } = await setup(t);
+  const { id } = await (await status(create("sources"), 201)).json();
+  const token = await key(id);
+  const file = Buffer.alloc(10 * 1024 * 1024, 23);
+  const upload = (path, body) =>
+    call("/api/storage?path=" + path, {
+      token,
+      method: "POST",
+      body,
+      headers: { "X-Content-Sha1": hash(body) },
+    });
+  await status(upload("plans/a.mp4", file), 201);
+  await status(upload("b.txt", "B"), 201);
+  assert.equal(lfs.size, 1);
+  const guide = await (await status(call("/api/guide?topic=storage", { token }), 200)).json();
+  assert.match(guide.guide, /Git LFS/);
+  await status(
+    call("/api/messages", { token, method: "POST", data: { text: "[Plan](b2:plans/a.mp4)" } }),
+    201,
+  );
+  const draft = {
+    folder: "copie",
+    title: "Copie",
+    mode: "auto",
+    objective: "Réutiliser le plan",
+    storage: "github",
+    history: { through: null, files: [], bucketFiles: ["plans/a.mp4"] },
+  };
+  const { ticket } = await (await status(admin("projects?project=" + id, draft), 202)).json();
+  assert.ok(!refs.has("projet-copie"));
+  const copy = await (await status(admin("projects/import?project=" + id, { ticket }), 201)).json();
+  const second = await key(copy.id);
+  const items = await (await status(call("/api/storage", { token: second }), 200)).json();
+  assert.deepEqual(
+    items.items.map((i) => i.path),
+    ["plans/a.mp4"],
+  );
+  await status(upload("plans/a.mp4", "court"), 201);
+  assert.ok(
+    !trees
+      .get(commits.get(refs.get("projet-sources")).tree.sha)
+      .some((f) => f.path === ".gitattributes"),
+  );
+  const read = (key) => status(call("/api/storage?path=plans/a.mp4", { token: key }), 200);
+  assert.equal(await (await read(token)).text(), "court");
+  assert.ok(file.equals(Buffer.from(await (await read(second)).arrayBuffer())));
+});
+test("Copie B2 vers GitHub sans publication partielle, annulation et conservation des versions inattendues", async (t) => {
+  const { admin, create, refs, version, deletes, versions } = await setup(t);
+  version("extrait/a", "version 1");
+  const { id } = await (
+    await status(create("extrait", { bucket: "bucket-demo", alias: "GIT" }), 201)
+  ).json();
+  const draft = {
+    folder: "nouveau",
+    title: "Extrait",
+    mode: "auto",
+    objective: "Copie",
+    storage: "github",
+    history: { through: null, files: [], bucketFiles: ["a", "b"] },
+  };
+  const copy = async () =>
+    (await (await status(admin("projects?project=" + id, draft), 202)).json()).ticket;
+  const step = (ticket) => admin("projects/import?project=" + id, { ticket });
+  const ticket = await copy();
+  await status(step(ticket), 202);
+  await status(step(ticket), 404);
+  assert.equal(refs.size, 0);
+  version("extrait/b", "version 2");
+  const next = await copy();
+  await status(step(next), 202);
+  await status(step(next), 201);
+  assert.ok(refs.has("projet-nouveau"));
+  const move = (action = "next") =>
+    admin("storage/move?project=" + id, { action, folder: "extrait", repo });
+  await status(move("start"), 202);
+  await status(move("cancel"), 200);
+  assert.deepEqual(deletes, []);
+  let result = await (await status(move("start"), 202)).json();
+  for (let i = 0; i < 20 && result.phase !== "clean"; i++)
+    result = await (await status(move(), 202)).json();
+  assert.equal(result.phase, "clean");
+  version("extrait/z", "externe");
+  await status(move(), 202);
+  await status(move(), 202);
+  await status(move(), 409);
+  await status(move("cancel"), 409);
+  await status(move("keep"), 200);
+  assert.deepEqual(
+    versions.map((v) => v.fileName),
+    ["extrait/z"],
+  );
+});

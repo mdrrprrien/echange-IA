@@ -3058,3 +3058,19 @@ a.inlineFile svg:last-child {
   #fileScroll { min-height: 132px; }
   .copyTools button { font-size: 12px; padding: 6px 4px; }
 }
+
+.gitPanel {
+  display: grid;
+  gap: 10px;
+  margin: 14px 0;
+  padding: 14px;
+  background: var(--paper);
+  border: 1px solid var(--faint);
+  border-radius: 10px;
+  overflow-wrap: anywhere;
+}
+#storageChoice { width: 100%; }
+.gitPanel button { justify-self: start; }
+.gitPanel small:empty { display: none; }
+.gitPanel #moveStatus { color: #9c3d14; font-weight: 650; }
+.moveActions { display: flex; flex-wrap: wrap; gap: 8px; }
