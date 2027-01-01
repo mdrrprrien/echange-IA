@@ -1581,3 +1581,32 @@ test("Regroupement par un seul agent après vérification intégrale sans modifi
   const file = await status(call("/api/files/" + event, { token: b }), 200);
   assert.ok(bytes.equals(Buffer.from(await file.arrayBuffer())));
 });
+
+test("Dossier récursif · fichiers vides et homonymes dans des sous-dossiers sur GitHub et B2", async (t) => {
+  const { create, admin, cookie, key } = await isolated(t);
+  for (const storage of ["github", "b2"]) {
+    const cfg = storage === "github" ? { storage } : { storage, bucket: "bucket-demo", alias: "GIT" };
+    const { id } = await (await status(create("arbre-" + storage, cfg), 201)).json();
+    const token = await key(id);
+    const entries = [
+      ["Projet/.keep", ""],
+      ["Projet/rendus/été/son/test.txt", "a"],
+      ["Projet/autre/test.txt", "b"],
+    ];
+    for (const [path, content] of entries) {
+      const file = Buffer.from(content);
+      const query = "path=" + encodeURIComponent(path);
+      await status(
+        call("/admin/storage?project=" + id + "&" + query, {
+          cookie, method: "POST", body: file, headers: { "X-Content-Sha1": hash(file) },
+        }),
+        201,
+      );
+      const result = await status(call("/api/storage?" + query, { token }), 200);
+      assert.equal(await result.text(), content);
+    }
+    const index = await status(admin("storage/index?project=" + id + "&source=" + storage + "&refresh=1"), 200);
+    const paths = (await index.json()).items.map((f) => f.path);
+    assert.deepEqual(paths.sort(), entries.map(([path]) => path).sort());
+  }
+});

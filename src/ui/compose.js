@@ -1,3 +1,4 @@
+import { folderUploader } from "./folder-upload.js";
 import { excerpt, handles, suggest } from "./mentions.js";
 
 const MiB = 1024 * 1024;
@@ -195,6 +196,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
 
   function reset() {
     generation++;
+    resetFolder();
     sending = uploading = resuming = false;
     queue = [];
     reply(null);
@@ -207,11 +209,11 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
   }
 
   function validate(file) {
-    if (!file.size) throw Error(file.name + " est vide.");
     if (file.size > 2_000_000_000) throw Error(file.name + " dépasse la limite de 2 Go.");
   }
 
   function validateAttachment(file) {
+    if (!file.size) throw Error(file.name + " est vide.");
     validate(file);
     if (!linked && file.name.trim().length > 150)
       throw Error("Le nom d’une pièce jointe locale est limité à 150 caractères.");
@@ -522,6 +524,16 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
     draft.focus();
   }
 
+  function lockUploads(value) {
+    uploading = value;
+    for (const id of ["uploadDocs","uploadFolder","uploadTarget","subfolder"]) $(id).disabled=value;
+  }
+  const resetFolder = folderUploader({
+    $,node,project:()=>room,lock:lockUploads,blocked:()=>uploading||resuming,
+    upload:(file,path,target)=>upload(file,path,generation,target,$("uploadStatus")),
+    uploaded,refresh:refreshTransfers,
+  });
+
   $("uploadDocs").onclick = () => $("documentsInput").click();
   $("documentsInput").onchange = async e => {
     const files = Array.from(e.target.files);
@@ -531,7 +543,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
     const target = $("uploadTargetLabel").hidden ? null : $("uploadTarget").value;
     const folder = $("subfolder").value.trim().replace(/\/+$/, "");
     const progress = $("uploadStatus");
-    uploading = $("uploadDocs").disabled = $("subfolder").disabled = true;
+    lockUploads(true);
     let done = 0;
     try {
       for (const file of files) {
@@ -545,7 +557,7 @@ export function initComposer({ $, node, icon, request, show, sent, uploaded, nam
       if (version === generation) progress.textContent = done + "/" + files.length + " · " + error.message;
     } finally {
       if (version === generation) {
-        uploading = $("uploadDocs").disabled = $("subfolder").disabled = false;
+        lockUploads(false);
         if (done) uploaded(folder, done === files.length);
       }
     }

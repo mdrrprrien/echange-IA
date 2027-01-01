@@ -11,6 +11,7 @@ import app from "./ui/app.js?raw";
 import importUI from "./ui/import.js?raw";
 import thread from "./ui/thread.js?raw";
 import compose from "./ui/compose.js?raw";
+import folderUpload from "./ui/folder-upload.js?raw";
 import fileTree from "./ui/file-tree.js?raw";
 import explorer from "./ui/explorer.js?raw";
 import promptModule from "./ui/prompt.js?raw";
@@ -38,6 +39,7 @@ const assets = new Map([
   ["/import.js", [importUI, "text/javascript"]],
   ["/thread.js", [thread, "text/javascript"]],
   ["/compose.js", [compose, "text/javascript"]],
+  ["/folder-upload.js", [folderUpload, "text/javascript"]],
   ["/file-tree.js", [fileTree, "text/javascript"]],
   ["/explorer.js", [explorer, "text/javascript"]],
   ["/prompt.js", [promptModule, "text/javascript"]],

@@ -303,11 +303,13 @@ export async function remote(env, project, request, url, check, wholeBucket = fa
   const size = Number(request.headers.get("content-length"));
   const sha = request.headers.get("X-Content-Sha1");
   if (request.method === "POST") {
+    const empty = size === 0 && sha === "da39a3ee5e6b4b0d3255bfef95601890afd80709" &&
+      url.pathname === "/admin/storage";
     if (
       !path ||
-      (!request.body && !request.verifiedParts) ||
+      (!request.body && !request.verifiedParts && !empty) ||
       !Number.isSafeInteger(size) ||
-      size <= 0 ||
+      (size <= 0 && !empty) ||
       (sha !== null && !/^[a-f0-9]{40}$/.test(sha))
     )
       error("Chemin et taille requis. Vérifiez aussi l’empreinte SHA-1 si vous la fournissez.");
@@ -370,6 +372,7 @@ export async function remote(env, project, request, url, check, wholeBucket = fa
       },
     });
   }
+  if (!size) return uploadFile(call, check, prefix, path, new Response(new Uint8Array()).body, 0, null);
   return uploadFile(call, check, prefix, path, request.body, size, sha);
 }
 

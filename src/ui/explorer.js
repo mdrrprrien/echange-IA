@@ -328,7 +328,7 @@ export function initExplorer({
   $("sharedDocs").onclick = () => select(false);
   $("browse").onclick = $("chooseB2").onclick = () => {
     $("projectSheet").close();
-    $("uploadTarget").value = "";
+    if (!$("uploadTarget").disabled) $("uploadTarget").value = "";
     show("folder");
     select(true);
   };

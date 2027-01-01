@@ -1766,9 +1766,22 @@ select.attachmentTarget {
   font-size: 14px;
   overflow-wrap: anywhere;
 }
-#uploadDocs {
-  margin: 15px 0 6px;
+#uploadDrop {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 10px;
+  padding: 16px;
+  margin: 16px 0 6px;
+  border: 1px dashed var(--dim);
+  border-radius: 14px;
 }
+#uploadDrop.dragging { background: #e7f2eb; border-color: var(--green); }
+#uploadDrop button { flex: 1 1 210px; }
+#uploadDrop small { width: 100%; }
+#folderReview { grid-template-columns: minmax(0,1fr); }
+#folderReview progress { width: 100%; accent-color: var(--green); }
+#folderPaths { overflow: auto; max-height: 155px; padding-left: 20px; font-size: 13px; overflow-wrap: anywhere; }
+#folderSkipped { color: #983b14; }
 #history footer {
   padding-top: 3px;
   flex: none;

@@ -358,7 +358,7 @@ export async function gitRemote(
   if (request.method === "POST") {
     await git.write(
       path.slice(prefix.length),
-      request.body,
+      size === 0 ? new Response(new Uint8Array()).body : request.body,
       size,
       expected,
       request.replay,

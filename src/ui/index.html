@@ -958,9 +958,26 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
         >2 Go par fichier. Un dépôt au même chemin crée une nouvelle version. Vous pourrez ensuite joindre le fichier à la discussion.</small
       >
       <input type="file" id="documentsInput" multiple hidden />
-      <button id="uploadDocs" class="primary">
-        <svg><use href="#upload" /></svg>Ajouter des documents
-      </button>
+      <input type="file" id="folderInput" webkitdirectory multiple hidden />
+      <div id="uploadDrop">
+        <button id="uploadDocs" type="button" class="primary"><svg><use href="#upload" /></svg>Ajouter des fichiers</button>
+        <button id="uploadFolder" type="button" class="secondary"><svg><use href="#folder" /></svg>Ajouter un dossier</button>
+        <small>Ou déposez un dossier ici. Le dossier et ses sous-dossiers sont conservés, sauf ceux qui sont vides.</small>
+      </div>
+      <section id="folderReview" class="gitPanel" hidden>
+        <strong id="folderSummary"></strong>
+        <details><summary>Voir les chemins de destination</summary><ul id="folderPaths"></ul>
+          <button type="button" id="folderMore" hidden>Afficher la suite</button>
+        </details>
+        <small id="folderSkipped"></small>
+        <small>Vérifiez que le dossier ne contient aucun secret à exclure avant l’envoi.</small>
+        <progress id="folderBar" aria-label="Fichiers déposés"></progress>
+        <div class="moveActions">
+          <button type="button" id="folderStart" class="primary">Envoyer le dossier</button>
+          <button type="button" id="folderRestart" hidden>Tout renvoyer</button>
+          <button type="button" id="folderCancel">Fermer</button>
+        </div>
+      </section>
       <div id="resumeDocs" class="resumeTransfers" hidden></div>
       <div id="uploadStatus" role="status"></div>
     </dialog>
