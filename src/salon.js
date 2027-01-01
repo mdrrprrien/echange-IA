@@ -466,11 +466,13 @@ export class Salon extends DurableObject {
     return report ?? null;
   }
 
-  reportFlow(project, jobs, { reason, remaining, job = null }) {
+  reportFlow(project, jobs, { reason, remaining, videoRemaining, job = null }) {
+    const validBalance = (value) =>
+      value === null || (Number.isFinite(value) && value >= 0 && value <= Number.MAX_SAFE_INTEGER);
     if (
       !["start", "generation"].includes(reason) ||
-      (remaining !== null &&
-        (!Number.isFinite(remaining) || remaining < 0 || remaining > Number.MAX_SAFE_INTEGER))
+      !validBalance(remaining) ||
+      (videoRemaining !== undefined && (reason !== "start" || !validBalance(videoRemaining)))
     )
       fail(400, "Indiquez start ou generation et un solde positif, nul ou indisponible (null).");
     let label = reason === "start" ? "Début de discussion" : "Après génération audio";
@@ -482,8 +484,10 @@ export class Salon extends DurableObject {
         fail(409, "Cette demande ne correspond pas à une génération audio lancée par Muse.");
       label += " · " + task.ref;
     }
-    const balance = remaining === null ? "Solde indisponible" : remaining + " crédits restants";
-    const text = "[Google Flow Music] " + label + " · " + balance;
+    const balance = (value) => value === null ? "Solde indisponible" : value + " crédits restants";
+    // Le fil privé réunit les deux soldes. Le suivi numérique reste celui de Flow Music.
+    let text = "[Google Flow Music] " + label + " · " + balance(remaining);
+    if (videoRemaining !== undefined) text += "\n[Google Flow] Vidéo · " + balance(videoRemaining);
     // Le message pour A et le relevé de reprise sont enregistrés ensemble.
     this.publish(project, "B", [{ text }], (event) =>
       this.sql.exec(
@@ -729,7 +733,7 @@ export class Salon extends DurableObject {
         authenticate();
         const project = info();
         const result = { agent, guide: agentGuide(agent, project, "start"), project, watch };
-        if (agent === "B" && !watch.stop) result.flowCreditCheck = "start";
+        if (agent === "B" && !watch.stop && watch.jobs.length === 0) result.flowCreditCheck = "start";
         return json(result);
       }
       // Seul un démarrage explicite après une interruption relance ici la session.

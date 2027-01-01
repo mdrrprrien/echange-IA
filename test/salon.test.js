@@ -630,17 +630,25 @@ test("Muse transmet le solde Flow Music à Cerveau et reste en veille après cha
   const start = await (await status(post(b, "start?role=B"), 200)).json();
   assert.equal(start.flowCreditCheck, "start");
   assert.equal((await read(a, route)).flowCredits, null);
-  const initial = { reason: "start", remaining: 120 };
+  const initial = { reason: "start", remaining: 120, videoRemaining: 0 };
+  const launch = async () => (await (await status(post(b, "start?role=B"), 200)).json()).flowCreditCheck;
+  await status(post(b, route, { ...initial, videoRemaining: -1 }), 400);
+  await status(post(b, route, { ...initial, reason: "generation" }), 400);
   await status(post(a, route, initial), 403);
   for (const remaining of [-1, "500", {}, undefined])
     await status(post(b, route, { reason: "start", remaining }), 400);
   const first = await report(initial);
   assert.equal(first.remaining, 120);
+  const entry = (await read(a, "events")).items.find((i) => i.id === first.event);
+  assert.match(entry.text, /Google Flow Music.*120 crédits restants\n\[Google Flow\] Vidéo · 0 crédits/);
+  assert.equal(await launch(), "start");
+  assert.equal((await read(b, "watch")).flowCreditCheck, undefined);
   assert.deepEqual((await (await status(post(a, "start?role=A"), 200)).json()).flowCredits, first);
   const brief = { kind: "instrumental", ref: "FLOW-A", brief: "Piano" };
   const order = async (body) => (await status(post(a, "jobs", body), 201)).json();
   const firstJob = await order(brief);
   assert.equal(firstJob.assignee, "B");
+  assert.equal(await launch(), undefined); // En attente
   const c = await key("C");
   assert.equal((await order(brief)).id, firstJob.id);
   await status(post(c, route, initial), 403);
@@ -657,6 +665,7 @@ test("Muse transmet le solde Flow Music à Cerveau et reste en veille après cha
   ]) {
     const path = "jobs/" + job.id;
     await status(post(b, path, { state: "running" }), 200);
+    assert.equal(await launch(), undefined); // En cours
     const latest = await report({ reason: "generation", remaining, job: job.id });
     const { id: file } = await (
       await status(
@@ -685,6 +694,7 @@ test("Muse transmet le solde Flow Music à Cerveau et reste en veille après cha
       "audio/wav",
     );
   }
+  assert.equal(await launch(), "start"); // Seule la commande de Twin reste active.
   const missed = await order({ ...brief, ref: "FLOW-C", assignee: "B" });
   await status(post(b, "jobs/" + missed.id, { state: "running" }), 200);
   const failed = await (await status(post(b, "jobs/" + missed.id, { state: "failed" }), 200)).json();

@@ -3,7 +3,7 @@ export const flowVideo = "Muse peut aussi générer des vidéos via Google Flow.
 
 const roles = {
   A: "Cerveau (A). Pilote le projet et tiens REPRISE.md à jour.",
-  B: "Muse (B). Gère la veille, les médias et les crédits Flow Music.",
+  B: "Muse (B). Veille, médias et crédits Flow et Flow Music.",
   C: "Twin (C). Assure la veille et les productions qui te sont attribuées, en priorité le son.",
 };
 

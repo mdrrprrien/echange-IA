@@ -150,7 +150,13 @@ test("Les prompts et guides de Cerveau et Muse distinguent Google Flow vidéo de
   }
   const muse = agentGuide("B", project, "jobs");
   assert.match(muse, /Muse Video ou Google Flow/);
-  assert.match(muse, /N’envoie jamais les crédits vidéo à \/api\/flow-credits/);
+  assert.match(muse, /Réserve videoRemaining au relevé de démarrage/);
+  const start = agentGuide("B", project, "start");
+  assert.match(start, /flowCreditCheck.*watch\.jobs vide/);
+  assert.match(start, /Google Flow \(vidéo\) et Google Flow Music/);
+  const credits = agentGuide("B", project, "credits");
+  assert.match(credits, /"remaining":M,"videoRemaining":V/);
+  assert.match(credits, /ni quand la file se vide/);
   for (const text of [agentPrompt("C", address, project), agentGuide("C", project)])
     assert.doesNotMatch(text, /Google Flow|50 crédits toutes les 24 h/);
 });
