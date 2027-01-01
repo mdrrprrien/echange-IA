@@ -893,9 +893,13 @@ function moveProgress(move) {
 function showMove(p) {
   const move = p.move?.paused ? p.move : activeMove ?? p.move;
   const pendingPause = pausing || pauseOnStart || (move?.paused && (move.busy || moving));
-  $("movePause").hidden = (!moving && !move) || (move?.paused && !pendingPause);
-  $("movePause").disabled = !!pendingPause;
-  $("movePause").textContent = pendingPause ? "Pause demandée…" : "Mettre en pause";
+  const canPause = moving || move?.busy || (p.githubRequest && move && !move.paused);
+  const control = $("moveGit");
+  control.disabled = !!pendingPause || (!canPause && (!p.githubRepo || p.state === "running" || !!(p.githubRequest && !move)));
+  control.textContent = pendingPause ? "Pause demandée…" :
+    canPause ? "Mettre en pause le transfert" :
+    move ? "Reprendre le déplacement" : "Déplacer vers GitHub";
+  control.onclick = canPause ? pauseTransfer : () => runMove();
   projectTest(p.githubRepo, p.deployRevision, false,
     JSON.stringify([p.ssh, p.watchStopped, p.twinStopped, agents.map(agent => agent.created)]));
   $("sshPanel").hidden = p.storage !== "github" || !!p.move;
@@ -922,12 +926,6 @@ function showMove(p) {
     $("moveHelp").textContent = pendingPause
       ? "L’opération déjà lancée peut se terminer. Aucune nouvelle étape ne démarrera."
       : "Progression enregistrée. Vous pouvez fermer cette page. Gardez les fichiers source et la branche inchangés.";
-  $("moveGit").disabled = moving || pausing || !!move?.busy || !p.githubRepo || p.state === "running" || (!!p.githubRequest && !p.move);
-  $("moveGit").textContent = moving
-    ? "Déplacement en cours…"
-    : p.move
-      ? "Reprendre le déplacement"
-      : "Déplacer vers GitHub";
   $("moveCancel").hidden = moving || pausing || !!move?.busy || !p.move;
   $("moveCancel").textContent =
     p.move?.phase === "clean" ? "Conserver le reste sur B2" : "Annuler le déplacement";
@@ -961,7 +959,6 @@ async function pauseTransfer() {
     }
   }
 }
-$("movePause").onclick = pauseTransfer;
 async function runMove(cancel = false) {
   if (moving || pausing) return;
   const p = project,
@@ -1031,7 +1028,6 @@ async function runMove(cancel = false) {
     }
   }
 }
-$("moveGit").onclick = () => runMove();
 $("moveCancel").onclick = () => runMove(true);
 function showInfo() {
   const p = project;
