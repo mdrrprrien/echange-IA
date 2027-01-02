@@ -898,9 +898,7 @@ export class Salon extends DurableObject {
         if (agent === "B" && !watch.stop && watch.jobs.length === 0) result.flowCreditCheck = "start";
         return json(result);
       }
-      // Seul un démarrage explicite après une interruption relance ici la session.
-      const current = this.projects.get(id);
-      if (current.state === "running" && current.alert) await this.projects.activity(id, true);
+      await this.projects.brainStart(id);
       const state = await context();
       authenticate();
       let bucket = null;
@@ -1029,9 +1027,9 @@ export class Salon extends DurableObject {
       return json(await context());
     }
     if (path === "/api/project" && get) {
-      if (agent === "B") this.projects.expire();
+      if (producer) this.projects.expire();
       const p = info();
-      if (agent === "B") p.brain = this.projects.brainContact(p);
+      if (producer) p.brain = this.projects.brainContact(p);
       return json(p);
     }
     if (path === "/api/storage/sort" && request.method === "POST") {
@@ -1083,7 +1081,7 @@ export class Salon extends DurableObject {
       authorizeWrite();
       if (path === "/api/seen") return this.projects.acknowledge(id, data.event, agent);
       if (path === "/api/remind") {
-        role("B");
+        requireProducer();
         return this.projects.remind(id, data.incident, questions.state().available);
       }
       role("A");

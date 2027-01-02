@@ -236,24 +236,29 @@ async function main() {
     return print(await post("jobs/" + value, data));
   }
   if (cmd === "missions" || cmd === "veille") {
+    let interval = 90000;
     do {
       const start = Date.now();
-      let interval = 90000;
       try {
         const data = await get("watch");
-        if (Number.isFinite(data.pollSeconds))
-          interval = Math.max(60000, Math.min(120000, data.pollSeconds * 1000));
+        if (Number.isInteger(data.pollSeconds) && data.pollSeconds > 0 && data.pollSeconds <= 1800)
+          interval = data.pollSeconds * 1000;
         if (data.stop) return print(data);
         if (cmd === "veille" && data.reminder) {
           const { incident, message } = data.reminder;
-          const sent = await post("remind", { incident });
-          data.notification = { ...sent, incident, message };
+          try {
+            const sent = await post("remind", { incident });
+            data.notification = { ...sent, incident, message };
+          } catch (error) {
+            // L’autre agent a pu confirmer le rappel, ou Cerveau a repris entre-temps.
+            if (error.status !== 409) throw error;
+          }
           data.reminder = null;
         }
         print(data);
       } catch (error) {
         if (cmd !== "veille" || [401, 403].includes(error.status)) throw error;
-        console.error("Veille interrompue, nouvel essai dans 90 secondes.", error.message);
+        console.error("Veille interrompue, nouvel essai dans " + interval / 1000 + " s.", error.message);
       }
       if (cmd === "missions") return;
       await sleep(Math.max(1000, interval - (Date.now() - start)));

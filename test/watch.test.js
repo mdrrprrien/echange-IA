@@ -40,3 +40,17 @@ test("Une rotation du flux demande une reconnexion, une révocation arrête les 
   assert.equal((await revoked.text()).trim().split("\n").at(-1), '{"error":401}');
   assert.equal(calls, 2);
 });
+
+test("Le flux suit chaque changement de cadence jusqu’à l’arrêt explicite", async () => {
+  const frames = [180, 90, 1800, 90].map((pollSeconds) => ({ pollSeconds }));
+  frames.push({ stop: true });
+  const delays = [];
+  const stream = await watchStream(
+    async () => Response.json(frames.shift()),
+    new AbortController().signal,
+    async (ms) => delays.push(ms),
+  );
+  await stream.text();
+  assert.deepEqual(delays, [180000, 90000, 1800000, 90000]);
+  assert.equal(frames.length, 0);
+});

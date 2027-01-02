@@ -148,7 +148,7 @@ function updateProjects(result) {
     ? (warning.id !== project.id ? warning.title + " · " : "") +
       (warning.alert
         ? warning.reminded
-          ? "Muse vous invite à relancer Cerveau avec son prompt habituel."
+          ? "Rappel de l’équipe · Vérifiez la session de Cerveau et relancez-le si nécessaire."
           : "Cerveau est silencieux depuis plus de 10 min. Relancez-le avec son prompt habituel."
         : "Cerveau attend votre validation avant la version finale.")
     : "Définir l’objectif et le mode de cette conversation →";
@@ -737,11 +737,11 @@ function production(p) {
         ? "À reconnecter"
         : !last
           ? "À connecter"
-          : "Prochain passage prévu vers " + new Date(last + 90000).toLocaleTimeString("fr-FR");
+          : "Prochain passage prévu vers " + new Date(p[prefix + "Next"] ?? last + 90000).toLocaleTimeString("fr-FR");
     $(prefix + "State").textContent = stopped
       ? "Veille arrêtée"
       : late
-        ? "Sans contact depuis plus de 3 min"
+        ? "Passage manqué · dernier contact à " + new Date(last).toLocaleTimeString("fr-FR")
         : last
           ? "Dernier passage à " + new Date(last).toLocaleTimeString("fr-FR")
           : "En attente du premier passage";
@@ -752,7 +752,7 @@ function production(p) {
         name +
         " si sa session est terminée."
       : name +
-        " vérifie les demandes toutes les 90 secondes quand son agent fonctionne. L’arrêt est transmis au prochain passage.";
+        " vérifie les demandes toutes les 3 min avant le démarrage de Cerveau, puis toutes les 1 min 30. En cas de perte de contact, vérification toutes les 30 min pendant 5 h, puis toutes les 3 min. L’arrêt est transmis au prochain passage.";
   }
   const list = $("jobList");
   const key = JSON.stringify(p.jobs);
@@ -1107,7 +1107,7 @@ function showInfo() {
     const saved = p.notes.find((n) => n.name === "REPRISE.md");
     $("restartText").textContent =
       (p.reminded
-        ? "Muse · " + date(p.reminded) + " — Relancez Cerveau avec son prompt habituel."
+        ? "Rappel · " + date(p.reminded) + " — Relancez Cerveau avec son prompt habituel."
         : "Cerveau est silencieux depuis plus de dix minutes. Vérifiez sa session avant de le relancer.") +
       (saved
         ? " Dernière sauvegarde de REPRISE.md le " + date(saved.edited) + "."

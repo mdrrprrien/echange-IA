@@ -107,3 +107,36 @@ test("Le client s’identifie et distingue Cloudflare 1010 des refus JSON du Wor
   await assert.rejects(run("dire", "Bonjour"), /403 Commande réservée à l’autre agent/);
   assert.deepEqual(calls, [["GET", "Echange-IA/1.0"], ["POST", "Echange-IA/1.0"]]);
 });
+
+test("Veille du client · respecte les délais du Worker et continue si l’autre IA a déjà prévenu", async () => {
+  // Remplacer l’horloge et le réseau du seul processus enfant.
+  const setup = `
+    import timers from "node:timers/promises";
+    import { syncBuiltinESMExports } from "node:module";
+    Date.now = () => 1;
+    timers.setTimeout = async ms => console.log(JSON.stringify({ ms }));
+    syncBuiltinESMExports();
+    const frames = [
+      {pollSeconds:180}, {pollSeconds:90},
+      {pollSeconds:1800,reminder:{incident:1,message:"Relancer"}},
+      {pollSeconds:1800,reminder:{incident:2,message:"Relancer"}},
+      {pollSeconds:90}, {stop:true}
+    ];
+    globalThis.fetch = async (url, opts) => {
+      if (url.pathname === "/api/watch") return Response.json(frames.shift());
+      if (url.pathname !== "/api/remind") throw Error("Route inattendue");
+      if (JSON.parse(opts.body).incident === 1) return Response.json({sent:true});
+      return Response.json({error:"Déjà transmis"}, {status:409});
+    };
+  `;
+  const { stdout, stderr } = await promisify(execFile)(
+    process.execPath,
+    ["--import", "data:text/javascript," + encodeURIComponent(setup), resolve("ia.js"), "veille"],
+    { timeout: 8000, env: { ...process.env, ECHANGE_URL: "https://salon.test", ECHANGE_TOKEN: "test" } },
+  );
+  assert.equal(stderr, "");
+  const rows = stdout.trim().split("\n").map((line) => JSON.parse(line));
+  assert.deepEqual(rows.filter((r) => r.ms).map((r) => r.ms), [180000, 90000, 1800000, 1800000, 90000]);
+  assert.deepEqual(rows.filter((r) => r.notification).map((r) => r.notification.incident), [1]);
+  assert.equal(rows.at(-1).stop, true);
+});

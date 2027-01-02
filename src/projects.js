@@ -4,7 +4,7 @@ import { defaultRepository, repository } from "./github-access.js";
 import { branchName, connectGit, github } from "./github.js";
 import { moveStatus, moveProject } from "./move.js";
 import { copyHistory, planHistory } from "./history.js";
-import { pollSeconds } from "./watch.js";
+import { watchInterval } from "./watch.js";
 import { Jobs } from "./jobs.js";
 import { fileLinks, forReader } from "./ui/mentions.js";
 import {
@@ -26,6 +26,7 @@ export const idle = 10 * 60 * 1000;
 // l’ancien dashboard restent manuels jusqu’à leur reprise explicite.
 const moveDeadline = "json_extract(state, '$.nextAt')";
 const contactTimeout = 3 * 60 * 1000;
+const watchGrace = 90 * 1000; // Marge après le passage annoncé, y compris en veille lente.
 
 // La date de l’incident identifie la dernière activité. La déconnexion
 // commence au seuil d’alerte, décalé si une production a suspendu le délai.
@@ -268,7 +269,10 @@ export class Projects {
     );
     if (!removed) return;
     this.notice(id, "pause", "L’utilisateur a révoqué l’accès de " + names[role] + ".");
-    if (role === "A") return;
+    if (role === "A") {
+      if (this.get(id).state === "ready") this.sql.exec("DELETE FROM brain_sessions WHERE project=?", id);
+      return;
+    }
     this.sql.exec("DELETE FROM watch_deadlines WHERE project=? AND role=?", id, role);
     this.sql.exec(
       role === "C"
@@ -367,6 +371,12 @@ export class Projects {
     const repo = mixed?.repo ?? (github(bucket) ? bucket.slice(7) : move?.repo ?? (grant?.executor ? grant.repo : target));
     const ssh = !!repo && grant?.repo.toLowerCase() === repo.toLowerCase();
     const jobs = new Jobs(this.sql, id);
+    const deadlines = Object.fromEntries(
+      this.sql.exec("SELECT role,deadline FROM watch_deadlines WHERE project=?", id)
+        .toArray().map(({ role, deadline }) => [role, deadline]),
+    );
+    const late = (role, last) => !!last && (deadlines[role] === null ||
+      Date.now() > (deadlines[role] ?? last + contactTimeout));
     return {
       ...p,
       ...(ssh && (mixed || github(bucket)) && !this.movingProject(id) ? { ssh: true } : {}),
@@ -374,13 +384,15 @@ export class Projects {
       watchStopped: jobs.stopped("B"),
       twinEnabled: jobs.twinEnabled(),
       twinStopped: !!p.twinStopped,
-      twinLate: !!p.twin && Date.now() - p.twin > contactTimeout,
+      twinLate: late("C", p.twin),
       ...(admin
         ? {
             work,
             disconnectedSince: disconnectedSince(p, work),
             jobs: jobs.list(),
-            watchLate: !!p.muse && Date.now() - p.muse > contactTimeout,
+            watchLate: late("B", p.muse),
+            watchNext: deadlines.B ? deadlines.B - watchGrace : null,
+            twinNext: deadlines.C ? deadlines.C - watchGrace : null,
           }
         : {}),
       ...(mixed ? { routing: { rule:mixed.rule, custom:mixed.custom, request:mixed.request, ...(mixed.largeMiB ? {largeMiB:mixed.largeMiB} : {}) } } : {}),
@@ -846,6 +858,7 @@ export class Projects {
         if (old.state === "running") reject(409, "Mettez le projet en pause avant de le modifier.");
         this.readyNotice(id, old.state);
         this.sql.exec("DELETE FROM brain_work WHERE project=?", id);
+        this.sql.exec("DELETE FROM brain_sessions WHERE project=?", id);
         this.sql.exec(
           "UPDATE projects SET title=?,objective=?,mode=?,folder=?,bucket=?,alias=?,state='ready',approved=0,alert=NULL,reminded=NULL WHERE id=?",
           title,
@@ -956,12 +969,14 @@ export class Projects {
         SELECT min(deadline) AS deadline FROM watch_deadlines
         UNION ALL
         SELECT min(CASE WHEN w.waiting IS NOT NULL
-        THEN max(w.updated, min(
-          CASE WHEN ${follows("B")} THEN coalesce(p.muse,0) ELSE 9223372036854775807 END,
-          CASE WHEN ${follows("C")} THEN coalesce(p.twin,0) ELSE 9223372036854775807 END
-        ))+${contactTimeout}
+        THEN max(w.updated+${contactTimeout}, min(
+          CASE WHEN ${follows("B")} THEN coalesce(m.deadline,0) ELSE 9223372036854775807 END,
+          CASE WHEN ${follows("C")} THEN coalesce(t.deadline,0) ELSE 9223372036854775807 END
+        ))
         ELSE max(p.last,coalesce(w.resumed,0))+? END) AS next
       FROM projects p LEFT JOIN brain_work w ON p.id=w.project
+      LEFT JOIN watch_deadlines m ON m.project=p.id AND m.role='B'
+      LEFT JOIN watch_deadlines t ON t.project=p.id AND t.role='C'
       WHERE p.state='running' AND p.alert IS NULL)`,
         idle,
       )
@@ -976,20 +991,25 @@ export class Projects {
     const lost = this.sql
       .exec("UPDATE watch_deadlines SET deadline=NULL WHERE deadline<? RETURNING project,role", now)
       .toArray();
-    for (const { project, role } of lost)
-      this.notice(project, "silent", "Sans nouvelles de " + names[role] + " depuis plus de 3 minutes.");
+    for (const { project, role } of lost) {
+      const p = this.get(project);
+      const last = role === "C" ? p.twin : p.muse;
+      const delay = Math.floor((now - last) / 60000);
+      this.notice(project, "silent", "Sans nouvelles de " + names[role] +
+        (delay >= 3 ? " depuis plus de " + delay + " minutes." : " au passage prévu."));
+    }
     for (const [role, field] of [
       ["B", "muse"],
       ["C", "twin"],
     ]) {
       this.sql.exec(
         `UPDATE brain_work AS w SET waiting=NULL,reason=?,resumed=?
-        WHERE waiting IS NOT NULL AND updated<? AND ${follows(role)} AND project IN
-        (SELECT id FROM projects WHERE coalesce(${field},0)<?)`,
+        WHERE waiting IS NOT NULL AND updated<? AND ${follows(role)} AND NOT EXISTS
+        (SELECT 1 FROM watch_deadlines d WHERE d.project=w.project AND d.role=? AND d.deadline IS NOT NULL)`,
         field + "_late",
         now,
         now - contactTimeout,
-        now - contactTimeout,
+        role,
       );
     }
     const silent = this.sql
@@ -1002,7 +1022,7 @@ export class Projects {
       )
       .toArray();
     for (const { id } of silent)
-      this.notice(id, "silent", "Cerveau n’a pas donné de nouvelles depuis plus de 10 minutes.");
+      this.notice(id, "silent", "Cerveau n’a pas donné de nouvelles depuis plus de 10 minutes. Le travail est en cours. Vérifiez sa session et relancez-le si nécessaire.");
   }
   activity(id, explicit = false, keepWork = false) {
     if (this.movingProject(id)) return;
@@ -1117,6 +1137,14 @@ export class Projects {
     if (!note) reject(404, "Note introuvable.");
     return json(note);
   }
+  async brainStart(id) {
+    const p = this.get(id);
+    // Le premier contact accélère la veille sans verrouiller les réglages ni lancer
+    // le suivi du silence avant que Cerveau ne confirme la prise en charge.
+    if (p.state === "ready" && p.objective)
+      this.sql.exec("INSERT OR REPLACE INTO brain_sessions VALUES(?,?,1)", id, Date.now());
+    else if (p.state === "running" && p.alert) await this.activity(id, true);
+  }
   brainContact(p, now = Date.now()) {
     const running = p.state === "running";
     const work = running ? this.work(p.id) : null;
@@ -1124,6 +1152,10 @@ export class Projects {
     const disconnected = since !== null;
     const seconds = (time) => (time == null ? null : Math.max(0, Math.floor((now - time) / 1000)));
     let status = p.state;
+    if (p.state === "ready") {
+      const [session] = this.sql.exec("SELECT started FROM brain_sessions WHERE project=?", p.id);
+      if (session && now - session.started <= idle) status = "starting";
+    }
     if (running) status = disconnected ? "disconnected" : work?.waitFor.length ? "waiting" : "active";
     return {
       status,
@@ -1139,7 +1171,10 @@ export class Projects {
     const p = this.get(id);
     const jobs = new Jobs(this.sql, id, role);
     const now = Date.now();
-    const brain = role === "B" ? this.brainContact(p, now) : undefined;
+    const brain = this.brainContact(p, now);
+    const pollSeconds = watchInterval(brain, now);
+    const nextPollAt = now + pollSeconds * 1000;
+    const deadline = nextPollAt + watchGrace;
     if (jobs.stopped())
       return json({ project: id, stop: true, items: [], jobs: [], more: false, reminder: null, brain });
     const [previous] = this.sql.exec(
@@ -1154,7 +1189,7 @@ export class Projects {
       "INSERT OR REPLACE INTO watch_deadlines(project,role,deadline) VALUES(?,?,?)",
       id,
       role,
-      now + contactTimeout,
+      deadline,
     );
     this.sql.exec(
       role === "C" ? "UPDATE projects SET twin=? WHERE id=?" : "UPDATE projects SET muse=? WHERE id=?",
@@ -1162,7 +1197,7 @@ export class Projects {
       id,
     );
     // Une alarme déjà programmée réévaluera la nouvelle échéance au réveil.
-    if (previous?.deadline == null) await this.schedule();
+    if (previous?.deadline == null || deadline < previous.deadline) await this.schedule();
     const items = this.sql
       .exec(
         `SELECT id,agent,time,text,name,size,batch,mentions,question,reply,attachments,reactions,reactionVersion FROM events
@@ -1181,16 +1216,16 @@ export class Projects {
       brain,
       stop: false,
       pollSeconds,
-      nextPollAt: Date.now() + pollSeconds * 1000,
+      nextPollAt,
       mode: p.mode,
       jobs: jobs.active(),
       items: items.slice(0, 50).map((item) => addressedTo(item, role)),
       more: items.length > 50,
       reminder:
-        role === "B" && available && p.alert && !p.reminded
+        available && p.alert && !p.reminded
           ? {
               incident: p.alert,
-              message: "Relancez Cerveau avec son prompt habituel pour reprendre « " + p.title + " ».",
+              message: "Cerveau ne répond plus. Vérifiez sa session et relancez-le pour reprendre « " + p.title + " ».",
             }
           : null,
     });

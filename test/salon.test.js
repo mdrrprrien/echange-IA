@@ -747,11 +747,16 @@ test("Twin facultatif reçoit sa propre file et livre les sons sans accès au st
   assert.equal(start.agent, "C");
   assert.equal(start.project.twinEnabled, true);
   assert.equal(start.project.folder, undefined);
-  assert.equal(start.watch.pollSeconds, 90);
+  assert.equal(start.watch.pollSeconds, 180);
+  assert.equal(start.watch.brain.status, "ready");
+  assert.equal((await read(c, "project")).brain.status, "ready");
   assert.equal(start.watch.reminder, null);
   for (const path of ["context", "work", "bucket", "storage", "notes"])
     await status(call("/api/" + path, { token: c }), 403);
-  await status(post(c, "remind", { incident: 1 }), 403);
+  await status(post(c, "remind", { incident: 1 }), 409);
+  await status(post(a, "remind", { incident: 1 }), 403);
+  await status(post(a, "start?role=A"), 200);
+  assert.equal((await read(c, "watch")).pollSeconds, 90);
   await status(post(c, "jobs", sound), 403);
   await status(post(a, "jobs", { ...sound, assignee: "A" }), 400);
   const order = async (data) => await (await status(post(a, "jobs", data), 201)).json();

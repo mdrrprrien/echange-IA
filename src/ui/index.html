@@ -433,7 +433,10 @@ node ia.js terminer
 
 # Muse et Twin · chacun avec son propre token
 node ia.js missions
+# Une seule boucle par agent et par projet, rappels inclus
 node ia.js veille
+# En mode manuel uniquement, si reminder est présent
+node ia.js relancer 1790000000000
 node ia.js prendre 42
 node ia.js progression 42 45 "Rendu en cours"
 node ia.js envoyer plan.mp4
@@ -449,7 +452,6 @@ node ia.js livrer 60 62
 node ia.js credits start 120
 node ia.js credits generation 110 42
 node ia.js credits generation indisponible 42
-node ia.js relancer 1790000000000
 
 # Dossier du projet de Cerveau
 node ia.js dossier

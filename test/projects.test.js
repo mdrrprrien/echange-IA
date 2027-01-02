@@ -105,7 +105,7 @@ test("Muse suit la perte de contact avant et après le rappel, indépendamment d
   assert.equal(projects.info(2, true).disconnectedSince, data.brain.disconnectedSince);
   assert.equal(projects.info(3, true).disconnectedSince, null);
   assert.equal((await poll(3)).brain.disconnectedSeconds, null);
-  assert.equal((await (await projects.watch(2, true, "C")).json()).brain, undefined);
+  assert.deepEqual((await (await projects.watch(2, true, "C")).json()).brain, data.brain);
   const { reminder } = await poll();
   projects.remind(2, reminder.incident, true);
   t.mock.timers.tick(90000);
@@ -154,6 +154,7 @@ test("Le silence est mesuré par projet et la relance de Muse est unique", async
   await projects.activity(2, true);
   assert.equal(projects.get(2).alert, null);
   await projects.transition(3, "paused", true);
+  assert.equal((await (await projects.watch(2, true)).json()).pollSeconds, 90);
   t.mock.timers.tick(idle + 1);
   projects.expire();
   assert.equal(projects.get(3).alert, null);
@@ -262,6 +263,8 @@ test("Un contact périmé de Muse est visible sans affecter l’état de Cerveau
   await (await projects.watch(2, true)).json();
   assert.equal(projects.info(2, true).watchLate, false);
   t.mock.timers.tick(180001);
+  assert.equal(projects.info(2, true).watchLate, false);
+  t.mock.timers.tick(90000);
   assert.equal(projects.info(2, true).watchLate, true);
   assert.equal(projects.info(3, true).watchLate, false);
   assert.equal(projects.get(2).last, null);
@@ -315,7 +318,11 @@ test("Une attente explicite reste distincte du travail en parallèle et survit a
   assert.equal(lost.disconnectedSeconds, 0);
   assert.ok(lost.silentSeconds > 600);
   await projects.setWork(2, { ...task, waitFor: [42] });
+  // Cerveau a repris pendant la veille lente de Muse. Respecter le passage déjà prévu.
   t.mock.timers.tick(180001);
+  projects.expire();
+  assert.deepEqual(projects.work(2).waitFor, [42]);
+  t.mock.timers.tick(1710000);
   projects.expire();
   assert.equal(projects.work(2).reason, "muse_late");
   assert.deepEqual(projects.work(2).waitFor, []);
@@ -501,4 +508,90 @@ test("Alarme partagée · réessais bornés, pause durable et surveillance d’u
   assert.equal(alarm(), watch);
   await projects.advanceMove();
   assert.equal(move.mock.callCount(), 4);
+});
+
+test("Veille commune · attente initiale, alerte unique, dix passages en cinq heures puis retour", async (t) => {
+  const { projects, db, storage } = setup(t);
+  const poll = async (role, available = true) => (await projects.watch(2, available, role)).json();
+  const both = async (seconds) => {
+    const b = await poll("B"), c = await poll("C");
+    const info = projects.info(2, true);
+    for (const [result, next] of [[b, info.watchNext], [c, info.twinNext]]) {
+      assert.equal(result.pollSeconds, seconds);
+      assert.equal(result.nextPollAt, Date.now() + seconds * 1000);
+      assert.equal(result.nextPollAt, next);
+      assert.equal(result.stop, false);
+    }
+    return [b, c];
+  };
+  for (const response of await both(180)) assert.equal(response.reminder, null);
+  t.mock.timers.tick(180010);
+  projects.expire();
+  assert.equal(projects.info(2, true).twinLate, false);
+  await projects.activity(2, true);
+  await both(90);
+  for (let i = 0; i < 6; i++) {
+    t.mock.timers.tick(90000);
+    await both(90);
+  }
+  t.mock.timers.tick(idle - 540000 + 1);
+  assert.equal((await poll("C", false)).reminder, null);
+  const [muse, twin] = await both(1800);
+  assert.equal(muse.reminder.incident, twin.reminder.incident);
+  assert.equal(projects.remind(2, twin.reminder.incident, true).status, 200);
+  assert.throws(() => projects.remind(2, muse.reminder.incident, true), (e) => e.status === 409);
+  for (let i = 1; i <= 10; i++) {
+    t.mock.timers.tick(1800000);
+    if (i === 4) migrate(storage);
+    projects.expire();
+    const info = projects.info(2, true);
+    assert.equal(info.watchLate || info.twinLate, false);
+    for (const response of await both(i === 10 ? 180 : 1800)) assert.equal(response.reminder, null);
+  }
+  assert.equal(db.prepare("SELECT count(*) AS n FROM events WHERE project=2 AND text LIKE '%Sans nouvelles%'").get().n, 0);
+  await projects.activity(2, true);
+  for (const response of await both(90)) assert.equal(response.brain.status, "active");
+  await projects.transition(2, "done", false);
+  t.mock.timers.tick(idle + 1);
+  for (const response of await both(180)) assert.equal(response.reminder, null);
+});
+
+test("Reprise avant cinq heures · l’échéance avance et une nouvelle interruption peut être signalée", async (t) => {
+  const { projects, alarm } = setup(t);
+  const poll = async () => (await projects.watch(2, true, "C")).json();
+  await projects.activity(2, true);
+  t.mock.timers.tick(idle + 1);
+  const first = await poll();
+  projects.remind(2, first.reminder.incident, true);
+  assert.equal(first.pollSeconds, 1800);
+  t.mock.timers.tick(1000);
+  await projects.activity(2, true);
+  assert.equal((await poll()).pollSeconds, 90);
+  assert.equal(alarm(), Date.now() + 180001);
+  t.mock.timers.tick(idle + 1);
+  const second = await poll();
+  assert.notEqual(second.reminder.incident, first.reminder.incident);
+  assert.equal(second.pollSeconds, 1800);
+  assert.throws(() => projects.remind(2, first.reminder.incident, true), (e) => e.status === 409);
+  await projects.transition(2, "paused", true);
+  assert.equal((await poll()).reminder, null);
+});
+
+test("La connexion initiale de Cerveau accélère la veille sans déclencher d’alerte avant le travail", async (t) => {
+  const { projects } = setup(t);
+  const poll = async () => (await projects.watch(2, true)).json();
+  await projects.brainStart(2);
+  assert.equal((await poll()).brain.status, "starting");
+  assert.equal((await poll()).pollSeconds, 90);
+  assert.equal(projects.info(2, true).session, null);
+  assert.equal(projects.get(2).state, "ready");
+  t.mock.timers.tick(idle + 1);
+  assert.equal((await poll()).pollSeconds, 180);
+  assert.equal((await poll()).reminder, null);
+  await projects.activity(2, true);
+  t.mock.timers.tick(idle + 1);
+  assert.equal((await poll()).pollSeconds, 1800);
+  await projects.brainStart(2);
+  assert.equal((await poll()).pollSeconds, 90);
+  assert.equal((await poll()).reminder, null);
 });

@@ -57,6 +57,14 @@ for (const agent of ["A", "B", "C"]) {
     assert.ok(guide.includes(agentGuide(agent, project, "questions")));
     assert.equal(agentGuide(agent, project, "__proto__"), null);
     if (agent === "A") assert.match(intro, /Validation finale/);
+    else {
+      assert.match(full, /Lance la boucle de veille/);
+      assert.match(intro, /boucle persistante/);
+      const watch = agentGuide(agent, project, "watch");
+      for (const word of ["3 minutes", "90 secondes", "30 minutes", "5 heures", "pollSeconds",
+        "nextPollAt", "POST /api/remind", "sent=true", "409", "node ia.js veille"])
+        assert.ok(watch.includes(word), word);
+    }
     for (const word of ["POST /api/seen", "replyTo", "POST /api/reactions", "answer.attachments", "attachments", "fileId", "label"])
       assert.ok(guide.includes(word), word);
     assert.ok(guide.includes("[libellé](file:42)"));
@@ -99,7 +107,7 @@ test("Twin utilise les outils désignés, la veille et uniquement ses propres mi
   const c = agentGuide("C", project);
   assert.doesNotMatch(
     c,
-    /saison\/|\/api\/(context|storage|bucket|notes|state|remind)|authorizationToken|Nano Banana/,
+    /saison\/|\/api\/(context|storage|bucket|notes|state)|authorizationToken|Nano Banana/,
   );
   for (const text of [
     "ElevenLabs",

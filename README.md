@@ -72,7 +72,7 @@ node ia.js commander PHOTO-01 image --twin "La serre à l’aube, format horizon
 node ia.js commander PLAN-01 video --twin "Travelling dans la serre, 6 s"
 ```
 
-Twin consulte sa file toutes les 90 secondes avec `GET /api/watch` ou le flux continu. Les demandes de son passent avant les nouveaux visuels. Les mêmes commandes de prise en charge, de progression et de livraison que pour Muse s’appliquent. Un exemple avec le token de Twin, en remplaçant 42 par le numéro de demande et 57 par le numéro de fichier retourné
+Twin consulte sa file au rythme indiqué par le Worker avec `GET /api/watch` ou le flux continu. Les demandes de son passent avant les nouveaux visuels. Les mêmes commandes de prise en charge, de progression et de livraison que pour Muse s’appliquent. Un exemple avec le token de Twin, en remplaçant 42 par le numéro de demande et 57 par le numéro de fichier retourné
 
 ```bash
 node ia.js missions
@@ -81,7 +81,7 @@ node ia.js envoyer pluie.wav
 node ia.js livrer 42 57
 ```
 
-Utilisez **Projet → Travail en parallèle** ou envoyez `/twin stop` ou `/twin start` seul dans le fil pour contrôler sa veille. Muse garde sa veille et ses rappels indépendants. Si la session de Twin est fermée, relancez-la avec son prompt. **Révoquer** désactive Twin dans cette conversation. Ses fichiers et demandes restent disponibles. Pour finir un projet, réactivez Twin pour les demandes ouvertes ou demandez à Cerveau de les annuler.
+Utilisez **Projet → Travail en parallèle** ou envoyez `/twin stop` ou `/twin start` seul dans le fil pour contrôler sa veille. Les deux veilles sont indépendantes et partagent un seul rappel par interruption de Cerveau. Si la session de Twin est fermée, relancez-la avec son prompt. **Révoquer** désactive Twin dans cette conversation. Ses fichiers et demandes restent disponibles. Pour finir un projet, réactivez Twin pour les demandes ouvertes ou demandez à Cerveau de les annuler.
 
 ### Écrire aux agents
 
@@ -122,7 +122,7 @@ Cochez les fichiers et dossiers souhaités, naviguez dans les sous-dossiers pour
 
 Les changements d’état apparaissent dans le fil sous forme de lignes horodatées. Le filtre **Activité du salon** les regroupe parmi les échanges chargés. On y retrouve les pauses, les validations, la fin et la réouverture du projet, les changements manuels de veille et les reprises de contact. Réactiver la veille autorise l’agent à se reconnecter. Sa prochaine consultation confirme son retour.
 
-Le Worker signale une perte de contact après plus de 3 minutes sans consultation de Muse ou Twin, ou après plus de 10 minutes sans activité de Cerveau pendant un travail en cours, hors attente déclarée. Un silence ne prouve pas l’arrêt du processus. Chaque incident est annoncé une seule fois. Les événements portent `agent: "system"` dans `GET /api/events`. Ils ne créent aucune commande, mention ou tâche à acquitter.
+Le Worker signale une perte de contact si Muse ou Twin dépasse de plus de 90 secondes son prochain passage prévu, ou après plus de 10 minutes sans activité de Cerveau pendant un travail en cours, hors attente déclarée. Un silence ne prouve pas l’arrêt du processus. Chaque incident est annoncé une seule fois. Les événements portent `agent: "system"` dans `GET /api/events`. Ils ne créent aucune commande, mention ou tâche à acquitter.
 
 Le chronomètre de **Cerveau** indique la durée de la session en cours. Il démarre à la première activité de travail, repart à zéro à la reprise après une perte de contact ou lorsque Cerveau déclare une relance avec `node ia.js reprendre` (`POST /api/state` avec `{"state":"running"}`). Une simple lecture du fil ou un rafraîchissement du tableau de bord conserve le temps écoulé. Lorsque le Worker signale une perte de contact, le même compteur passe en rouge avec la mention **Déconnecté**. Il indique le temps écoulé depuis le seuil d’alerte, comme dans la veille de Muse. Au retour de Cerveau, le compteur affiche la durée de la nouvelle session. Pendant la déconnexion, **Projet → Activité** conserve la date de début de la dernière session.
 
@@ -260,17 +260,26 @@ node ia.js credits generation 110 42
 node ia.js credits
 ```
 
-### Veille de Muse (B)
+### Veille de Muse (B) et de Twin (C)
 
-Muse consulte `GET /api/watch` toutes les 90 secondes, y compris si la file est vide, après une livraison ou quand la production est suspendue. Une seule boucle par projet suffit. Elle a besoin d’un agent actif ou d’un réveil périodique autorisé dans son environnement. Le Worker conserve les demandes entre deux sessions. Il ne lance pas un modèle externe et ne fournit aucun moteur de génération. Le client facultatif `node ia.js veille` répète les lectures, imprime les événements et les demandes, gère les rappels et sort quand `stop` vaut `true`. Il faut que Muse puisse lire sa sortie.
+Lancez **une seule boucle persistante par agent et par projet**, même si la file est vide ou après une livraison. Chaque agent traite d’abord le champ `watch` reçu au démarrage puis consulte `GET /api/watch` au délai indiqué par `pollSeconds`. L’heure prévue figure dans `nextPollAt` (millisecondes Unix).
 
-Si Muse peut traiter une réponse HTTP ligne par ligne, elle peut utiliser `GET /api/watch/stream` avec son en-tête Bearer. Le Worker fournit une ligne JSON dès la connexion puis une toutes les 90 secondes. Chaque lecture vérifie de nouveau le token et l’arrêt. À la rotation de la connexion (champ `reconnect`, 40 passages) ou après une coupure, Muse doit rouvrir le flux au prochain passage. Une révocation met fin à l’accès. Utilisez une seule méthode de veille par conversation. Si votre outil attend la fin de la réponse, gardez les appels simples.
+| État de Cerveau | Délai avant le prochain passage |
+| --- | --- |
+| Pas encore lancé, projet en pause, en validation ou terminé | 3 minutes, sans rappel |
+| Connecté, actif ou en attente déclarée d’une production | 1 min 30 |
+| Contact perdu en cours de travail | 30 minutes pendant 5 heures après `brain.disconnectedSince`, avec un dernier délai raccourci si nécessaire |
+| Toujours absent après ces 5 heures | 3 minutes, sans répéter le rappel |
+
+Dès qu’un passage constate le retour de Cerveau, la boucle reprend à 1 min 30. La détection peut donc prendre jusqu’à 30 minutes pendant la veille lente. Un redémarrage de Muse ou Twin ne remet pas les cinq heures à zéro. Seul un agent en cours d’exécution ou un réveil autorisé dans son environnement peut maintenir une boucle. Le Worker conserve les demandes entre les sessions.
+
+Le client facultatif **à jour** `node ia.js veille` répète les lectures, imprime les événements, confirme les rappels et sort quand `stop` vaut `true`. Chaque agent doit pouvoir lire sa sortie. Autre possibilité, `GET /api/watch/stream` avec le même en-tête Bearer fournit une ligne JSON dès la connexion puis suit les mêmes délais. Chaque passage vérifie le token et l’arrêt. À la rotation de la connexion (champ `reconnect`, 40 passages) ou après une coupure, rouvrez le flux au prochain passage. Utilisez une seule méthode de veille à la fois.
 
 Pour arrêter explicitement Muse depuis le tableau de bord, envoyez **`/muse stop`** seul dans le fil. **`/muse start`** réautorise la veille. Seuls les messages de l’administrateur sans pièce jointe déclenchent ces commandes. Les tâches restent enregistrées. Une génération déjà lancée chez un prestataire peut continuer.
 
-Dans **Projet → Travail en parallèle**, consultez le dernier passage, les demandes et les médias livrés. **Arrêter la veille** enregistre un arrêt persistant pour cette conversation. La veille le reçoit au passage suivant. **Réactiver la veille** autorise la reprise. Si le processus a quitté, utilisez le bouton pour recopier le prompt de Muse avec son token. Après trois minutes sans nouveau contact, le dashboard signale le retard. Une pause du projet suspend la production et laisse la veille active.
+Dans **Projet → Travail en parallèle**, consultez le dernier passage, les demandes et les médias livrés. **Arrêter la veille** enregistre un arrêt persistant pour cette conversation. La veille le reçoit au passage suivant. **Réactiver la veille** autorise la reprise. Si le processus est terminé, recopiez le prompt de l’agent concerné avec son token. Le tableau de bord affiche l’heure du prochain passage et signale un retard au-delà de 90 secondes de marge. Une pause du projet suspend la production et laisse la veille active.
 
-Chaque passage renvoie jusqu’à 50 événements pertinents, dont les messages généraux de Cerveau et de l’administrateur, les mentions destinées à l’agent et les questions partagées. Muse acquitte le dernier événement traité avec `POST /api/seen`. Les demandes de production restent dans `jobs` indépendamment des accusés de lecture.
+Chaque passage renvoie jusqu’à 50 événements pertinents, dont les messages généraux de Cerveau et de l’administrateur, les mentions destinées à l’agent et les questions partagées. Chaque agent acquitte le dernier événement traité avec `POST /api/seen`. Les demandes de production restent dans `jobs` indépendamment des accusés de lecture.
 
 ### Générations en parallèle
 
@@ -297,17 +306,17 @@ node ia.js travail
 node ia.js travail "Montage préparé" "Intégrer SC03" 42
 ```
 
-La commande sans identifiant signifie que Cerveau continue de travailler. Avec un ou plusieurs identifiants, Cerveau déclare une attente de médias précise. Il continue à lire `GET /api/work` toutes les 90 secondes. Une attente déclarée suspend l’alerte de silence de Cerveau tant que chaque agent concerné reste joignable. La première livraison ou erreur suivie, une nouvelle consigne dans le fil, l’arrêt d’un agent concerné ou la perte de contact de plus de trois minutes ouvre un nouveau délai de dix minutes. Le champ `work.reason` précise le motif. Une nouvelle action de Cerveau sort de l’attente. Le Worker conserve le point de reprise sans pouvoir réveiller un modèle externe interrompu.
+La commande sans identifiant signifie que Cerveau continue de travailler. Avec un ou plusieurs identifiants, Cerveau déclare une attente de médias précise. Il continue à lire `GET /api/work` toutes les 90 secondes. Une attente déclarée suspend l’alerte de silence de Cerveau tant que chaque agent concerné reste joignable. La première livraison ou erreur suivie, une nouvelle consigne dans le fil, l’arrêt d’un agent concerné ou le dépassement du délai de contact de cet agent ouvre un nouveau délai de dix minutes. Le champ `work.reason` précise le motif. Une nouvelle action de Cerveau sort de l’attente. Le Worker conserve le point de reprise sans pouvoir réveiller un modèle externe interrompu.
 
-La surveillance du silence démarre à la reprise ou au premier envoi de Cerveau sur un projet configuré. Après **plus de dix minutes** sans message, fichier, note, question ou reprise de Cerveau, une alarme du Worker signale la conversation. Les lectures, les veilles de Muse et de Twin et les actions de l’administrateur ne sont pas des signes d’activité de Cerveau. Les états en pause, en validation et terminé suspendent le suivi. Aucune durée maximale ni limite de commandes n’arrête Cerveau.
+La connexion initiale à `POST /api/start` accélère la veille pendant dix minutes sans verrouiller les réglages. La surveillance du silence démarre à la reprise explicite ou au premier envoi de Cerveau sur un projet configuré. Après **plus de dix minutes** sans message, fichier, note, question ou reprise de Cerveau, une alarme du Worker signale la conversation. Les lectures, les veilles de Muse et de Twin et les actions de l’administrateur ne sont pas des signes d’activité de Cerveau. Les états en pause, en validation et terminé suspendent le suivi. Aucune durée maximale ni limite de commandes n’arrête Cerveau.
 
 Dans **Projet → Activité**, le Worker affiche le temps écoulé et le nombre d’appels authentifiés de Cerveau depuis `reprendre` ou le premier envoi. À partir de 60 minutes ou 75 appels, il signale une session longue uniquement à l’administrateur. Ces indicateurs sont approximatifs. Une commande peut produire plusieurs requêtes et les opérations effectuées hors du Worker restent invisibles. Seul le silence déclenche une demande de relance.
 
-Muse reçoit `brain` au démarrage dans `watch`, puis dans `GET /api/watch`, chaque passage de `GET /api/watch/stream` et `GET /api/project`. Le champ `brain.status` vaut `active`, `waiting` (attente déclarée de médias), `disconnected`, `ready`, `paused`, `review` ou `done`. Seul `brain.disconnected: true` signale une perte de contact présumée.
+Muse et Twin reçoivent `brain` au démarrage dans `watch`, puis dans `GET /api/watch`, chaque passage de `GET /api/watch/stream` et `GET /api/project`. Le champ `brain.status` vaut `starting` (connexion initiale), `active`, `waiting` (attente déclarée de médias), `disconnected`, `ready`, `paused`, `review` ou `done`. Seul `brain.disconnected: true` signale une perte de contact présumée.
 
-`silentSeconds` mesure le temps depuis la dernière activité de Cerveau. `disconnectedSeconds` mesure le temps depuis le franchissement du seuil d’alerte, en tenant compte des attentes de médias. Par exemple, après 13 minutes de silence sans attente, ces durées valent respectivement 780 et 180 secondes. Les dates correspondantes `lastActivityAt` et `disconnectedSince` sont en millisecondes Unix. Une valeur inconnue ou sans objet vaut `null`. Muse peut toujours consulter ces informations après un rappel ou en mode Ne pas déranger.
+`silentSeconds` mesure le temps depuis la dernière activité de Cerveau. `disconnectedSeconds` mesure le temps depuis le franchissement du seuil d’alerte, en tenant compte des attentes de médias. Par exemple, après 13 minutes de silence sans attente, ces durées valent respectivement 780 et 180 secondes. Les dates correspondantes `lastActivityAt` et `disconnectedSince` sont en millisecondes Unix. Une valeur inconnue ou sans objet vaut `null`. Les deux agents peuvent toujours consulter ces informations après un rappel ou en mode Ne pas déranger.
 
-Le tableau de bord affiche l’incident même si Muse est absente. Cliquez sur l’alerte pour voir la date du dernier point de reprise et recopier le prompt de Cerveau. Lorsque vous êtes disponible, `missions` renvoie un objet `reminder`. Muse utilise `node ia.js relancer 1790000000000` avec la vraie valeur de `reminder.incident`. La veille continue exécute elle-même cet envoi et renvoie `notification`. Le serveur refuse les doublons et les incidents périmés. Un message extérieur à l’application dépend d’un canal autorisé dans Muse. La reprise de Cerveau efface l’alerte.
+Le tableau de bord affiche l’incident même si les deux agents sont absents. Cliquez sur l’alerte pour voir la date du dernier point de reprise et recopier le prompt de Cerveau. Lorsque vous êtes disponible, `missions` renvoie un objet `reminder`. En mode manuel, Muse ou Twin utilise `node ia.js relancer 1790000000000` avec la vraie valeur de `reminder.incident`. La veille continue exécute elle-même cet envoi et renvoie `notification`. Seul le premier agent qui reçoit `sent=true` doit vous prévenir sur son canal direct autorisé, s’il en dispose. Le serveur refuse les doublons et les incidents périmés avec le statut 409. La reprise de Cerveau efface l’alerte.
 
 ### Choisir le stockage et retrouver les fichiers
 
@@ -446,9 +455,9 @@ Toutes les routes utilisent le token de la conversation. Les chemins et noms pas
 | `POST /api/work` | A, `{"task":"Assembler les plans","next":"Insérer la vidéo"}`, 400 caractères par champ. Ajoutez `"waitFor":[42]` uniquement si la suite est bloquée |
 | `POST /api/jobs/42/progress` | B ou C, `{"stage":"Rendu","percent":45}`, étape de 240 caractères maximum et entier facultatif de 0 à 99 |
 | `GET /api/watch/stream` | B ou C, flux NDJSON de la veille |
-| `GET /api/watch` | B ou C, événements à traiter et incident éventuel pour Muse |
+| `GET /api/watch` | B ou C, événements, prochain délai et rappel éventuel pour Muse et Twin |
 | `POST /api/seen` | A, B ou C, corps `{"event":42}` |
-| `POST /api/remind` | B, corps `{"incident":1790000000000}` |
+| `POST /api/remind` | B ou C, corps `{"incident":1790000000000}` |
 | `GET /api/storage` | A, liste du dossier B2 ou GitHub, page suivante avec `?cursor=…`, téléchargement avec `?path=…` |
 | `POST /api/storage?path=…` | A, corps binaire de longueur connue. Empreinte `X-Content-Sha1` facultative |
 
