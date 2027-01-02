@@ -171,3 +171,18 @@ test("Les prompts et guides de Cerveau et Muse distinguent Google Flow vidéo de
   for (const text of [agentPrompt("C", address, project), agentGuide("C", project)])
     assert.doesNotMatch(text, /Google Flow|50 crédits toutes les 24 h/);
 });
+
+test("Muse sépare la saisie et la collecte Google Flow dans deux navigateurs", () => {
+  const prompt = agentPrompt("B", address, project);
+  assert.match(prompt, /Flow image\/vidéo · 2 navigateurs/);
+  assert.match(agentGuide("B", project, "start"), /deux navigateurs décrits dans jobs/);
+  const jobs = agentGuide("B", project, "jobs");
+  for (const phrase of [
+    "un seul navigateur de génération", "format téléphone", "ordinateur dans le cloud",
+    "prompts un par un", "sans attendre la fin du rendu précédent",
+    "nombre total d’images", "nombre total de vidéos", "dans le désordre",
+    "télécharge les fichiers un par un", "chaque original à Muse", "livre-le à @cerveau",
+    "deux onglets", "une seule boucle de veille",
+  ]) assert.ok(jobs.includes(phrase), phrase);
+  assert.doesNotMatch(agentGuide("C", project), /Navigateur 2|Google Flow/);
+});

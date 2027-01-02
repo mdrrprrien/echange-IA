@@ -1195,6 +1195,34 @@ test("La vidéo Omni de l’exemple Google Flow revient à Muse même quand Twin
   await status(call("/api/jobs/" + job.id, { token: c }), 404);
 });
 
+test("Muse livre deux rendus Flow dans le désordre, chaque fichier et mention revient à Cerveau", async () => {
+  const { key, read, post, upload } = await newSalon("flow-lot");
+  const a = await key("A"), b = await key("B");
+  const { guide } = await read(b, "guide?topic=jobs");
+  const [, example] = guide.match(/POST \/api\/jobs\/42 (\{[^\n}]*"detail":"@cerveau IMG-02[^}]*\})/);
+  const jobs = [];
+  for (const ref of ["IMG-01", "IMG-02"]) {
+    const job = await post(a, "jobs", { ref, assignee: "B", kind: "image", brief: "@muse Google Flow " + ref });
+    await post(b, "jobs/" + job.id, { state: "running" }, 200);
+    jobs.push(job);
+  }
+  assert.deepEqual((await read(b, "watch")).jobs.map((j) => j.state), ["running", "running"]);
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  for (const job of jobs.reverse()) {
+    const file = await upload(b, job.ref + ".png", png);
+    const delivery = JSON.parse(example.replace("IMG-02", job.ref));
+    await post(b, "jobs/" + job.id, { ...delivery, file }, 200);
+    assert.equal((await read(a, "jobs/" + job.id)).file, file);
+    const events = (await read(a, "events")).items.filter((e) => e.text?.includes(delivery.detail));
+    assert.equal(events.length, 1);
+    assert.equal(events[0].mentioned, true);
+  }
+  assert.deepEqual((await read(b, "watch")).jobs, []);
+});
+
 test("Objectif long intégral à la création, dans les paramètres et après modification", async () => {
   const page = await (await status(call("/"), 200)).text();
   for (const selector of ['name="objective"', 'id="objectiveText"']) {

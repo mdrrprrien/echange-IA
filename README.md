@@ -227,7 +227,15 @@ Lisez les notes existantes avant de les mettre à jour. Utilisez directement `PO
 
 Utilisez `node ia.js pause` pour une attente volontaire, `node ia.js valider` pour solliciter le feu vert en mode **Validation finale** et `node ia.js terminer` après livraison. Dans **Projet**, l’administrateur peut réactiver un projet, autoriser la finalisation ou demander une révision en modifiant l’objectif. Après validation, relancez Cerveau s’il s’est arrêté. Il vérifie `approved` et appelle `reprendre`. Une modification de mission remet l’autorisation à zéro.
 
-### Vidéos Google Flow avec Muse
+### Images et vidéos Google Flow avec Muse
+
+Le guide de Muse (`GET /api/guide?topic=jobs`) lui demande d’utiliser deux navigateurs sur le même projet Flow pour tout le lot. Un seul navigateur saisit les prompts un par un, de préférence au format téléphone ou à défaut sur ordinateur dans le cloud. Dès que Flow accepte un prompt, Muse peut soumettre le suivant pendant le rendu.
+
+Le second navigateur reçoit les totaux d’images et de vidéos ainsi que les références attendues. Il télécharge chaque résultat prêt et le transmet à Muse. Elle le vérifie et le livre à `@cerveau` dès sa réception, même si les résultats arrivent dans le désordre. Une commande garde sa propre référence et son propre fichier. Muse continue sa boucle de veille.
+
+Les navigateurs sont pilotés par l’environnement de Muse. Si celui-ci ne permet pas deux navigateurs, le guide prévoit deux onglets, puis un fonctionnement alterné en dernier recours. Cette consigne ne change pas le fonctionnement de Flow Music.
+
+#### Budget vidéo
 
 En plus de Muse Video, Muse peut utiliser Google Flow dans une session qui y a accès. Les prompts de Cerveau et de Muse reprennent le budget indiqué pour ce compte, soit 50 crédits toutes les 24 h, partagés entre les projets.
 
