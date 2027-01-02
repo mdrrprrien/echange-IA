@@ -25,6 +25,7 @@ export function initActivity({
   request,
   notify,
   mediaCard,
+  referenceGallery,
   pausePlayers,
   discardRow,
 }) {
@@ -84,6 +85,7 @@ export function initActivity({
     if (job.state === "running" && job.percent != null) head.append(node("b", job.percent + " %"));
     head.append(icon("down"));
     row.append(head, node("p", job.request), node("small", date(job.updated)));
+    if (job.images?.length) row.append(referenceGallery(job.images));
     if (job.detail) row.append(node("p", job.detail));
     const wrapper = node("div", null, "generationWrap");
     wrapper.dataset.id = job.id;

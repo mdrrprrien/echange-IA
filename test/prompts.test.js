@@ -188,3 +188,15 @@ test("Muse sépare la saisie et la collecte Google Flow dans deux navigateurs", 
   ]) assert.ok(jobs.includes(phrase), phrase);
   assert.doesNotMatch(agentGuide("C", project), /Navigateur 2|Google Flow/);
 });
+
+test("Cerveau et Muse distinguent les références et les rendus attendus", () => {
+  for (const role of ["A", "B"]) {
+    const guide = agentGuide(role, project, "jobs");
+    assert.match(guide, /nano-banana-2\.1.*nano-banana-3.*14 images/);
+    assert.match(guide, /veo-3\.1-lite.*3 images/);
+    assert.match(guide, /omni-1\.2-flash.*10 images/);
+  }
+  assert.match(agentGuide("A", project, "jobs"), /"images":\[\{"fileId":12/);
+  for (const role of ["B", "C"])
+    assert.match(agentGuide(role, project, "jobs"), /job\.images.*GET \/api\/files\/ID.*dans l’ordre indiqué/);
+});

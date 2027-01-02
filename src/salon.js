@@ -865,6 +865,7 @@ export class Salon extends DurableObject {
     };
     const info = () => {
       const p = this.projects.info(id);
+      if (agent === "A") p.imageMaxBytes = (p.storage ? 90 : 1) * MiB;
       if (producer) {
         p.mediaMaxBytes = (p.storage ? 90 : 1) * MiB;
         delete p.folder;
@@ -1005,7 +1006,7 @@ export class Salon extends DurableObject {
       const data = await parse(request, 32768);
       authorizeWrite();
       const p = this.projects.get(id);
-      const publish = (text, save) => this.publish(id, agent, [{ text }], save)[0];
+      const publish = (text, save, attachments) => this.publish(id, agent, [{ text, attachments }], save)[0];
       if (!number) role("A");
       const result = number
         ? jobs.update(p, agent, number, data, publish)
@@ -1163,12 +1164,13 @@ export class Salon extends DurableObject {
       }
       validateName(name);
       const size = Number(request.headers.get("content-length"));
-      if (producer && size > MiB) {
+      if (size > MiB && (producer || previewType(name)?.startsWith("image/"))) {
         if (!this.projects.get(id).bucket) fail(413, "Sans stockage distant, envoyez un aperçu de 1 Mio maximum.");
         if (!request.body || !Number.isSafeInteger(size) || size > 90 * MiB)
           fail(413, "Média limité à 90 Mio.");
         const stream = await mediaStream(request, name);
-        const remotePath = (agent === "C" ? "twin/" : "muse/") + crypto.randomUUID() + "/" + name;
+        const folder = agent === "A" ? "pièces-jointes" : agent === "C" ? "twin" : "muse";
+        const remotePath = folder + "/" + crypto.randomUUID() + "/" + name;
         const target = new URL(request.url);
         target.search = "";
         target.searchParams.set("path", remotePath);
@@ -1182,7 +1184,8 @@ export class Salon extends DurableObject {
         const {source} = await stored.json();
         authorizeWrite();
         const [event] = this.publish(id, agent, [{ name, size, path: remotePath, replyTo, source }]);
-        if (event.mentions.includes("A")) await this.projects.wake(id, "mention");
+        if (agent === "A") await this.projects.activity(id);
+        else if (event.mentions.includes("A")) await this.projects.wake(id, "mention");
         delete event.path;
         return json(event, 201);
       }

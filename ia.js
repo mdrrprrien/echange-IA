@@ -10,7 +10,7 @@ async function main() {
   const { ECHANGE_URL, ECHANGE_TOKEN } = process.env;
   if (!cmd || cmd === "--help") {
     console.log(
-      'node ia.js moi | lire [après_id] | suivre [après_id] | dire "texte" | repondre numéro "texte" [fichier_id…] | reagir numéro like|love|laugh|wow|question|retirer | final "bilan" | envoyer fichier [numéro_message] | recevoir id destination | regrouper id | statut | demander "question" | choix "question" option1 option2 … | comparer "question" id1 id2 … | joindre "question" id "titre" … | variantes "question" id1 "titre 1" id2 "titre 2" … | questions | reponse id | attendre id | projet | contexte | reprendre | pause | valider | terminer | notes | note nom.md | sauver fichier.md | missions | veille | vu id | relancer incident | travail ["tâche" "suite" [id…]] | suite "nouvelle suite" | progression id pourcentage|- "étape" | credits [start|generation solde|indisponible [id]] | productions [id] | commander ref image|video|audio|voice|sfx|music|song|instrumental [--twin|--muse] "brief" | prendre id | livrer id fichier_id | echec id "motif" | annuler id | dossier [curseur] | deposer fichier [chemin] | retirer chemin destination',
+      'node ia.js moi | lire [après_id] | suivre [après_id] | dire "texte" | repondre numéro "texte" [fichier_id…] | reagir numéro like|love|laugh|wow|question|retirer | final "bilan" | envoyer fichier [numéro_message] | recevoir id destination | regrouper id | statut | demander "question" | choix "question" option1 option2 … | comparer "question" id1 id2 … | joindre "question" id "titre" … | variantes "question" id1 "titre 1" id2 "titre 2" … | questions | reponse id | attendre id | projet | contexte | reprendre | pause | valider | terminer | notes | note nom.md | sauver fichier.md | missions | veille | vu id | relancer incident | travail ["tâche" "suite" [id…]] | suite "nouvelle suite" | progression id pourcentage|- "étape" | credits [start|generation solde|indisponible [id]] | productions [id] | commander ref image|video|audio|voice|sfx|music|song|instrumental [--twin|--muse] [--modele modèle --images 12,13,14] "brief" | prendre id | livrer id fichier_id | echec id "motif" | annuler id | dossier [curseur] | deposer fichier [chemin] | retirer chemin destination',
     );
     return;
   }
@@ -217,12 +217,24 @@ async function main() {
   if (cmd === "productions" && (!value || /^\d+$/.test(value)))
     return print(await get("jobs" + (value ? "/" + value : "")));
   if (cmd === "commander" && value && target && rest.length) {
-    const assignee = new Map([
-      ["--twin", "C"],
-      ["--muse", "B"],
-    ]).get(rest[0]);
-    if (assignee) rest.shift();
-    return print(await post("jobs", { ref: value, kind: target, assignee, brief: rest.join(" ") }));
+    const data = { ref: value, kind: target };
+    while (rest.length) {
+      const flag = rest[0];
+      if (flag === "--muse" || flag === "--twin") {
+        if (data.assignee) throw Error("Choisissez un seul agent.");
+        data.assignee = rest.shift() === "--muse" ? "B" : "C";
+      } else if (flag === "--modele" || flag === "--model") {
+        rest.shift();
+        if (data.model || !rest[0]) throw Error("Indiquez un seul modèle.");
+        data.model = rest.shift();
+      } else if (flag === "--images") {
+        rest.shift();
+        if (data.images || !/^#?[1-9]\d*(?:,#?[1-9]\d*)*$/.test(rest[0] ?? ""))
+          throw Error("Indiquez les numéros des images séparés par des virgules.");
+        data.images = rest.shift().split(",").map((id) => Number(id.replace(/^#/, "")));
+      } else break;
+    }
+    return print(await post("jobs", { ...data, brief: rest.join(" ") }));
   }
   const actions = new Map([
     ["prendre", "running"],
@@ -338,8 +350,12 @@ async function main() {
   if (cmd === "envoyer" && value) {
     const file = await localFile(value);
     const size = (await stat(file)).size;
-    if (size > 1048576 && size > ((await get("project")).mediaMaxBytes || 1048576))
-      throw Error("Fichier trop grand pour le fil. Vérifiez le stockage lié.");
+    if (size > 1048576) {
+      const p = await get("project");
+      const image = /\.(png|jpe?g|jfif|webp|gif|avif|bmp)$/i.test(value);
+      if (size > (p.mediaMaxBytes || (image && p.imageMaxBytes) || 1048576))
+        throw Error("Fichier trop grand pour le fil. Vérifiez le stockage lié.");
+    }
     return print(
       await (
         await call(target ? "files?replyTo=" + encodeURIComponent(target) : "files", await readFile(file), {

@@ -84,6 +84,11 @@ test("Le client transmet les crédits de Muse et adresse une commande audio à M
   assert.deepEqual((await run("credits", "start", "0")).body, { reason: "start", remaining: 0, job: null });
   assert.deepEqual((await run("credits", "generation", "indisponible", "42")).body,
     { reason: "generation", remaining: null, job: 42 });
+  assert.deepEqual((await run("commander", "SC1", "image", "--muse", "--modele", "nano-banana-3",
+    "--images", "30,11,45", "Respecter les couleurs")).body, {
+    ref: "SC1", kind: "image", assignee: "B", model: "nano-banana-3", images: [30, 11, 45], brief: "Respecter les couleurs",
+  });
+  await assert.rejects(run("commander", "SC1", "image", "--images", "12,,13", "Portrait"), /numéros/);
   assert.equal((await run("commander", "FLOW", "music", "--muse", "Piano")).body.assignee, "B");
   await assert.rejects(run("credits", "generation", "-1"), /Utilisez credits/);
 });

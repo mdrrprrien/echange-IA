@@ -1195,6 +1195,61 @@ test("La vidéo Omni de l’exemple Google Flow revient à Muse même quand Twin
   await status(call("/api/jobs/" + job.id, { token: c }), 404);
 });
 
+test("Références visuelles · plafonds, ordre, mentions, contrôle des fichiers et historique", async () => {
+  const { key, read, post, upload, admin, dash } = await newSalon("refs-visuelles");
+  const a = await key("A"), b = await key("B"), c = await key("C");
+  const png = Buffer.from(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=",
+    "base64",
+  );
+  const ids = [];
+  for (let i = 0; i < 15; i++) ids.unshift(await upload(a, "image-" + i + ".png", png));
+  const other = await newSalon("refs-autres");
+  const foreign = await other.upload(await other.key("A"), "externe.png", png);
+  const fake = await upload(a, "faux.png", "texte");
+  const text = await upload(a, "notice.txt", "notice");
+  const base = { ref: "REFS", kind: "image", assignee: "B", brief: "@muse Portrait", model: "nano-banana-3" };
+  for (const [images, code] of [
+    [[], 400], ["12", 400], [[ids[0], ids[0]], 400], [[foreign], 404], [[fake], 415],
+    [[text], 415], [[{ fileId: ids[0], label: "a".repeat(141) }], 400], [[null], 400],
+  ]) await post(a, "jobs", { ...base, images }, code);
+  const one = { ...base, images: [ids[1]] };
+  for (const invalid of [{ model: undefined }, { kind: "audio" }, { model: "autre" },
+    { model: "veo-3.1-lite" }, { assignee: "C", brief: "@twin Portrait" }])
+    await post(a, "jobs", { ...one, ...invalid }, 400);
+  await post(b, "jobs", one, 403);
+  assert.equal((await read(b, "watch")).jobs.length, 0);
+  for (const [model, kind, max] of [
+    ["nano-banana-2.1", "image", 14], ["nano-banana-3", "image", 14],
+    ["veo-3.1-lite", "video", 3], ["omni-1.2-flash", "video", 10],
+  ]) {
+    const data = { ...base, kind, model, ref: "REF-" + model.replaceAll(".", "-") };
+    await post(a, "jobs", { ...data, images: ids.slice(0, max + 1) }, 400);
+    const images = [{ fileId: ids[0], label: "Personnage" }, ...ids.slice(1, max)];
+    const job = await post(a, "jobs", { ...data, images });
+    assert.equal(job.model, model);
+    assert.deepEqual(job.images.map(i => i.fileId), ids.slice(0, max));
+    assert.equal(job.images[0].label, "Personnage");
+    assert.equal(job.images.at(-1).reference, max);
+    assert.equal((await post(a, "jobs", { ...data, images })).id, job.id);
+    await post(a, "jobs", { ...data, images: images.toReversed() }, 409);
+    await post(a, "jobs", { ...data, images: ids.slice(0, max) }, 409);
+    const watch = await read(b, "watch");
+    assert.deepEqual(watch.jobs.find(j => j.id === job.id).images, job.images);
+    assert.deepEqual(watch.items.find(i => i.id === job.id).attachments, job.images);
+    assert.deepEqual((await dash()).project.jobs.find(j => j.id === job.id).images, job.images);
+    assert.deepEqual((await read(b, "jobs/" + job.id)).images, job.images);
+    await status(call("/api/jobs/" + job.id, { token: c }), 404);
+    await post(a, "jobs/" + job.id, { state: "cancelled" }, 200);
+    const page = await (await status(admin("generations", undefined, "GET"), 200)).json();
+    assert.deepEqual(page.items.find(j => j.id === job.id).images, job.images);
+  }
+  const twin = await post(a, "jobs", { ...one, kind: "video", model: "Gemini Omni 1.2 Flash",
+    assignee: "C", brief: "@twin Travelling" });
+  assert.equal((await read(c, "watch")).jobs[0].images[0].fileId, ids[1]);
+  assert.equal(twin.model, "omni-1.2-flash");
+});
+
 test("Muse livre deux rendus Flow dans le désordre, chaque fichier et mention revient à Cerveau", async () => {
   const { key, read, post, upload } = await newSalon("flow-lot");
   const a = await key("A"), b = await key("B");
@@ -2104,6 +2159,19 @@ test("Un dépôt B2 traverse le vrai Worker en flux et reste limité au dossier 
   await status(linkPost(token, "[ok](b2:doc.txt) et [absent](b2:doc)"), 404);
   await status(linkPost(second, "[autre projet](b2:doc.txt)"), 404);
   assert.equal((await feed(token)).length, count);
+
+  // L’image de Cerveau dépasse la limite locale. La commande référence la pièce sans recopier ses octets.
+  const largeImage = Buffer.alloc(1048577);
+  largeImage.write("GIF89a");
+  const input = await (await status(call("/api/files", {
+    token, method: "POST", body: largeImage, headers: { "X-File-Name": "decor.gif" },
+  }), 201)).json();
+  assert.ok(decodeURIComponent(saved.name).startsWith("archives/pièces-jointes/"));
+  const visual = await (await status(call("/api/jobs", {
+    token, method: "POST", data: { ref: "DECOR", kind: "image", brief: "@muse Affiche", model: "nano-banana-3", images: [input.id] },
+  }), 201)).json();
+  assert.equal(visual.images[0].fileId, input.id);
+  assert.doesNotMatch(JSON.stringify(visual.images), /archives|archive-test|temporary|pièces-jointes/);
 });
 
 test("Connexion B2 directe, test S3, sauvegarde, lecture et remplacement des clés", async () => {

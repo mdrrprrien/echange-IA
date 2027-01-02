@@ -227,6 +227,37 @@ Lisez les notes existantes avant de les mettre à jour. Utilisez directement `PO
 
 Utilisez `node ia.js pause` pour une attente volontaire, `node ia.js valider` pour solliciter le feu vert en mode **Validation finale** et `node ia.js terminer` après livraison. Dans **Projet**, l’administrateur peut réactiver un projet, autoriser la finalisation ou demander une révision en modifiant l’objectif. Après validation, relancez Cerveau s’il s’est arrêté. Il vérifie `approved` et appelle `reprendre`. Une modification de mission remet l’autorisation à zéro.
 
+### Images de référence pour une génération
+
+Cerveau peut grouper plusieurs images du fil dans **une seule commande**. Chaque image reste liée à la pièce jointe d’origine. Les vignettes numérotées sont visibles dans la discussion et dans les détails de la génération. Cliquez sur une image pour l’agrandir ou la télécharger.
+
+| Modèle | Valeur de `model` | Type de résultat | Maximum par commande |
+| --- | --- | --- | ---: |
+| Nano Banana 2.1 | `nano-banana-2.1` | `image` | 14 |
+| Nano Banana 3 | `nano-banana-3` | `image` | 14 |
+| Veo 3.1 Lite | `veo-3.1-lite` | `video` | 3 |
+| Omni 1.2 Flash | `omni-1.2-flash` | `video` | 10 |
+
+Ces plafonds sont configurés dans Échange IA. Muse doit vérifier les capacités et le coût proposés par l’outil avant de lancer une génération. Pour Google Flow, adressez la commande à Muse. Le modèle Omni peut aussi être demandé à Twin sur Gemini.
+
+Cerveau réutilise les numéros des pièces jointes de la conversation. Pour une nouvelle image, il peut utiliser `node ia.js envoyer portrait.png` dans le dossier du projet puis récupérer l’identifiant retourné. Le Worker accepte jusqu’à 1 Mio par fichier local. Avec un stockage lié, une image envoyée par Cerveau au-delà de 1 Mio et jusqu’à 90 Mio est déposée dans `pièces-jointes/` selon les règles du projet.
+
+Remplacez les numéros ci-dessous par ceux de vos images dans l’ordre souhaité.
+
+```sh
+node ia.js commander PORTRAIT image --muse --modele nano-banana-3 --images 12,13,14 "Personnage 1 dans le décor 2, lumière 3"
+node ia.js commander PLAN video --muse --modele veo-3.1-lite --images 12,13 "Travelling dans la serre"
+node ia.js commander SCENE video --muse --modele omni-1.2-flash --images 12,13,14,15 "6 s en 720p, travelling avant"
+```
+
+Dans `POST /api/jobs`, les éléments du tableau `images` acceptent aussi un libellé de 140 caractères maximum.
+
+```json
+{"ref":"PORTRAIT-B","kind":"image","assignee":"B","model":"nano-banana-2.1","images":[{"fileId":12,"label":"Personnage"},{"fileId":13,"label":"Décor"},14],"brief":"@muse Conserver la lumière de la troisième image."}
+```
+
+Le destinataire reçoit `job.model` et les éléments de `job.images` dans l’ordre indiqué. Il récupère chaque image via `GET /api/files/ID` avec son `fileId`, puis joint toutes les références au même prompt. Une demande identique réutilise le même identifiant. Un changement de modèle, d’ordre, d’image ou de libellé nécessite une nouvelle référence de commande. Pour une commande sans images, omettez `images`.
+
 ### Images et vidéos Google Flow avec Muse
 
 Le guide de Muse (`GET /api/guide?topic=jobs`) lui demande d’utiliser deux navigateurs sur le même projet Flow pour tout le lot. Un seul navigateur saisit les prompts un par un, de préférence au format téléphone ou à défaut sur ordinateur dans le cloud. Dès que Flow accepte un prompt, Muse peut soumettre le suivant pendant le rendu.
@@ -448,7 +479,7 @@ Toutes les routes utilisent le token de la conversation. Les chemins et noms pas
 | `GET /api/guide` ou `GET /api/guide?topic=jobs` | Guide du rôle ou rubrique précise |
 | `GET /api/jobs` | Demandes actives et livraisons récentes |
 | `GET /api/jobs/42` | État, brief et éventuel fichier de la demande 42 |
-| `POST /api/jobs` | A, demande de génération |
+| `POST /api/jobs` | A, demande de génération avec `model` et `images` pour joindre des références visuelles |
 | `POST /api/jobs/42` | B ou C, réservation ou livraison. A, annulation |
 | `GET /api/storage?source=github` ou `?source=b2` | A, inventaire indexé. Utiliser `next` comme curseur opaque. Ajouter `&refresh=1` au premier appel pour actualiser |
 | `GET /api/storage/meta?path=…&source=…` | A, taille et date depuis la source indiquée |

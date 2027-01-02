@@ -1,3 +1,4 @@
+import { validate } from "./media.js";
 import { handles, recipients } from "./ui/mentions.js";
 import { jobKinds, mediaFamily, previewType } from "./ui/formats.js";
 // Les demandes et leurs changements d’état sont publiés dans le fil, dans la
@@ -6,7 +7,24 @@ function reject(status, error) {
   throw Response.json({ error }, { status });
 }
 const active = "state IN ('queued','running')";
-const select = `SELECT j.*, e.text AS request, prog.percent, prog.stage FROM jobs j
+const visualModels = new Map([
+  ["nano-banana-2.1", { name: "Nano Banana 2.1", kind: "image", max: 14 }],
+  ["nano-banana-3", { name: "Nano Banana 3", kind: "image", max: 14 }],
+  ["veo-3.1-lite", { name: "Veo 3.1 Lite", kind: "video", max: 3 }],
+  ["omni-1.2-flash", { name: "Omni 1.2 Flash", kind: "video", max: 10 }],
+]);
+
+function modelKey(model) {
+  if (typeof model !== "string") reject(400, "Indiquez le modèle pour les images de référence.");
+  return model.trim().toLowerCase().replace(/^(google|gemini)[ -]+/, "").replace(/[ _]+/g, "-");
+}
+
+// Les pièces sont portées par le message de commande. Le job et le fil partagent le même ordre.
+function decode({ attachments, model, ...job }) {
+  return model ? { ...job, model, images: JSON.parse(attachments) ?? [] } : job;
+}
+
+const select = `SELECT j.*, e.text AS request, e.attachments, prog.percent, prog.stage FROM jobs j
   LEFT JOIN job_progress prog ON prog.job=j.id JOIN events e
   ON e.id=j.id AND e.project=j.project WHERE j.project=?`;
 
@@ -39,12 +57,9 @@ export class Jobs {
       );
       CREATE INDEX IF NOT EXISTS job_states ON jobs(project,state,updated);
     `);
-    if (
-      !sql
-        .exec("PRAGMA table_info(jobs)")
-        .toArray()
-        .some((row) => row.name === "assignee")
-    )
+    const columns = sql.exec("PRAGMA table_info(jobs)").toArray();
+    if (!columns.some((row) => row.name === "model")) sql.exec("ALTER TABLE jobs ADD COLUMN model TEXT");
+    if (!columns.some((row) => row.name === "assignee"))
       sql.exec("ALTER TABLE jobs ADD COLUMN assignee TEXT NOT NULL DEFAULT 'B'");
   }
   stopped(role = this.role) {
@@ -80,7 +95,7 @@ export class Jobs {
         this.query + " ORDER BY (" + active + ") DESC, updated DESC, j.id DESC LIMIT 34",
         this.project,
       )
-      .toArray();
+      .toArray().map(decode);
   }
   // Les demandes actives restent toutes disponibles dans list(). Les
   // productions closes ont leur propre pagination, sans limite d’historique.
@@ -105,14 +120,40 @@ export class Jobs {
         cursor?.id ?? Number.MAX_SAFE_INTEGER,
       )
       .toArray();
-    return { items: items.slice(0, 10), more: items.length > 10 };
+    return { items: items.slice(0, 10).map(decode), more: items.length > 10 };
   }
   get(id) {
     const [job] = this.sql.exec(this.query + " AND j.id=?", this.project, id);
     if (!job) reject(404, "Demande introuvable.");
-    return job;
+    return decode(job);
   }
-  create(p, { ref, kind, brief, assignee }, publish) {
+  references(values, limit) {
+    if (!Array.isArray(values) || !values.length || values.length > limit)
+      reject(400, "Indiquez de 1 à " + limit + " images de référence pour ce modèle.");
+    const seen = new Set();
+    return values.map((value, index) => {
+      const fileId = typeof value === "number" ? value : value?.fileId;
+      if (!Number.isSafeInteger(fileId) || fileId < 1 || seen.has(fileId))
+        reject(400, "Utilisez des identifiants de fichiers distincts.");
+      seen.add(fileId);
+      const label = value.label;
+      if (label !== undefined && (typeof label !== "string" || !label.trim() || label.length > 140))
+        reject(400, "Libellé de référence invalide (1 à 140 caractères).");
+      // Les fichiers distants restent dans le stockage du projet. Aucun chemin n’est exposé.
+      const [file] = this.sql.exec(
+        `SELECT e.name,e.size,e.path,substr(f.data,1,64) AS header
+         FROM events e LEFT JOIN files f ON f.id=e.id
+         WHERE e.project=? AND e.id=? AND e.name IS NOT NULL`,
+        this.project, fileId,
+      );
+      if (!file) reject(404, "Image de référence introuvable dans cette conversation.");
+      const type = previewType(file.name);
+      if (!type?.startsWith("image/") || (!file.path && (!file.header || !validate(type, new Uint8Array(file.header)))))
+        reject(415, "Le fichier #" + fileId + " doit être une image reconnue.");
+      return { fileId, name: file.name, size: file.size, label: label?.trim() ?? file.name, reference: index + 1 };
+    });
+  }
+  create(p, { ref, kind, brief, assignee, model, images }, publish) {
     if (
       typeof ref !== "string" ||
       !/^[a-zA-Z0-9_-]{1,60}$/.test(ref) ||
@@ -124,7 +165,8 @@ export class Jobs {
       brief.length > 4000
     )
       reject(400, "Vérifiez la référence, le type, l’agent et le brief (1 à 4 000 caractères).");
-    const [old] = this.sql.exec(this.query + " AND ref=?", this.project, ref);
+    const [row] = this.sql.exec(this.query + " AND j.ref=?", this.project, ref);
+    const old = row && decode(row);
     const targets = recipients(brief).filter((role) => role === "B" || role === "C");
     if (targets.length > 1)
       reject(400, "Utilisez une référence par agent ou un message commun avec @muse @twin.");
@@ -133,12 +175,24 @@ export class Jobs {
     assignee ??= targets[0];
     // Un nouvel essai garde le même destinataire si Twin a été activé entre-temps.
     assignee ??= old?.assignee ?? (mediaFamily(kind) === "audio" && this.twinEnabled() ? "C" : "B");
+    let attachments, spec;
+    if (model !== undefined || images !== undefined) {
+      model = modelKey(model);
+      spec = visualModels.get(model);
+      if (!spec) reject(400, "Modèle inconnu. Consultez la rubrique jobs.");
+      if (spec.kind !== kind) reject(400, spec.name + " exige le type " + spec.kind + ".");
+      if (assignee !== "B" && model !== "omni-1.2-flash")
+        reject(400, "Confiez cette génération à Muse.");
+      if (images !== undefined) attachments = this.references(images, spec.max);
+    }
     const request =
-      (assignee === "C" ? "[Twin · " : "[Muse · ") + ref + " · " + kind + "] " + brief.trim();
+      (assignee === "C" ? "[Twin · " : "[Muse · ") + ref + " · " + kind +
+      (spec ? " · " + spec.name : "") + "] " + brief.trim();
     const text = targets.length ? request : handles[assignee] + " " + request;
     if (old) {
       // Les commandes antérieures aux mentions n’ont pas de préfixe.
-      if (old.request !== text && old.request !== request)
+      if ((old.request !== text && old.request !== request) || old.model !== model ||
+          JSON.stringify(old.images ?? []) !== JSON.stringify(attachments ?? []))
         reject(409, "Cette référence désigne déjà une autre demande.");
       return old;
     }
@@ -153,14 +207,16 @@ export class Jobs {
       reject(429, "24 demandes actives. Suivez les livraisons avant de poursuivre.");
     const event = publish(text, (id) =>
       this.sql.exec(
-        "INSERT INTO jobs(id,project,ref,kind,state,updated,assignee) VALUES(?,?,?,?,'queued',?,?)",
+        "INSERT INTO jobs(id,project,ref,kind,state,updated,assignee,model) VALUES(?,?,?,?,'queued',?,?,?)",
         id,
         this.project,
         ref,
         kind,
         Date.now(),
         assignee,
+        model ?? null,
       ),
+      attachments,
     );
     return this.get(event.id);
   }
@@ -169,7 +225,7 @@ export class Jobs {
     const order = this.role === "C" ? "(j.kind IN ('image','video')), j.id" : "j.id";
     return this.sql
       .exec(this.query + " AND j.state IN ('queued','running') ORDER BY " + order, this.project)
-      .toArray();
+      .toArray().map(decode);
   }
   progress(id, { percent = null, stage }) {
     const job = this.get(id);

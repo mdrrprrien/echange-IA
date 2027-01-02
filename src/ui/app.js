@@ -833,6 +833,7 @@ function production(p) {
       node("p", j.request),
       node("small", date(j.updated) + (j.detail ? " · " + j.detail : "")),
     );
+    if (j.images?.length) row.append(referenceGallery(j.images));
     if (j.state === "running" && j.stage) {
       row.append(node("div", j.stage, "jobStage"));
       if (j.percent !== null) {
@@ -1301,6 +1302,7 @@ const activity = initActivity({
   request,
   notify,
   mediaCard,
+  referenceGallery,
   pausePlayers,
   discardRow,
 });
@@ -1612,7 +1614,33 @@ function questionFile(file) {
   return attachment(part, link);
 }
 
+function referenceGallery(files) {
+  const box = node("div", null, "referenceGallery");
+  box.append(node("strong", files.length === 1 ? "1 image de référence" : files.length + " images de référence"));
+  const grid = node("div", null, "referenceGrid");
+  for (const { fileId, label, name, reference } of files) {
+    const button = node("button");
+    button.type = "button";
+    button.title = "Image " + reference + " · " + label + " (#" + fileId + ")";
+    button.setAttribute("aria-label", "Ouvrir " + button.title);
+    const img = node("img");
+    img.alt = "";
+    img.loading = "lazy";
+    img.decoding = "async";
+    img.onerror = () => img.replaceWith(icon("document"));
+    img.src = scoped("media/" + fileId);
+    button.append(img, node("b", reference), node("span", label));
+    button.onclick = () => previewFile({
+      id: fileId, label: button.title, name, href: scoped("files/" + fileId),
+    });
+    grid.append(button);
+  }
+  box.append(grid);
+  return box;
+}
+
 function questionGallery(files) {
+  if (files[0]?.reference) return referenceGallery(files);
   const group = node("div", null, "questionGallery");
   for (const file of files) {
     const card = node("div", null, "questionCard");
