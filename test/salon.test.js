@@ -1223,6 +1223,39 @@ test("Muse livre deux rendus Flow dans le désordre, chaque fichier et mention r
   assert.deepEqual((await read(b, "watch")).jobs, []);
 });
 
+test("Historique de Cerveau · révision de la suite, pause et réouverture après clôture", async () => {
+  const { admin, key, read, post, dash } = await newSalon("suivi-taches");
+  const a = await key("A"), b = await key("B"), c = await key("C");
+  const history = async () => (await status(admin("work-history", undefined, "GET"), 200)).json();
+  await status(call("/admin/work-history", { token: a }), 401);
+  await status(admin("work-history?before=x", undefined, "GET"), 400);
+  await post(a, "work", { next: "Aucune tâche" }, 409);
+  await post(a, "work", { task: "Montage", next: "Plan 1" }, 200);
+  for (const token of [b, c]) await post(token, "work", { next: "Intrus" }, 403);
+  const updated = await post(a, "work", { next: "Plan 2" }, 200);
+  assert.equal(updated.task, "Montage");
+  assert.equal(updated.next, "Plan 2");
+  assert.deepEqual((await history()).items, []);
+  await post(a, "work", { task: "Son", next: "Mixer" }, 200);
+  const page = await history();
+  assert.equal(page.items.length, 1);
+  assert.equal(page.items[0].task, "Montage");
+  assert.equal(page.items[0].next, "Plan 2");
+  assert.equal((await dash()).project.workHistoryHead, page.items[0].id);
+  assert.equal((await read(b, "project")).workHistoryHead, undefined);
+  await status(admin("state", { state: "paused" }), 200);
+  await status(admin("state", { state: "ready" }), 200);
+  assert.deepEqual(await history(), page);
+  assert.equal((await dash()).project.work.next, "Mixer");
+  await post(a, "state", { state: "running" }, 200);
+  await post(a, "state", { state: "done" }, 200);
+  assert.deepEqual(await history(), page);
+  await status(admin("state", { state: "ready" }), 200);
+  assert.deepEqual(await history(), { items: [], before: null });
+  assert.equal((await dash()).project.work, null);
+  assert.equal((await read(a, "work")).work, null);
+});
+
 test("Objectif long intégral à la création, dans les paramètres et après modification", async () => {
   const page = await (await status(call("/"), 200)).text();
   for (const selector of ['name="objective"', 'id="objectiveText"']) {

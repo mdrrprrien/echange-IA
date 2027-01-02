@@ -296,7 +296,13 @@ Chaque passage renvoie jusqu’à 50 événements pertinents, dont les messages 
 3. Muse publie les octets via `POST /api/files` avec `X-File-Name`, puis transmet `{"state":"done","file":57}` sur la demande. Le serveur vérifie l’auteur, le projet et le type de média. Un échec est signalé par `{"state":"failed","detail":"…"}`. Cerveau peut annuler une demande avec `{"state":"cancelled"}`. Une annulation dans le Worker n’arrête pas automatiquement une opération externe déjà lancée.
 4. Le fil montre les changements d’état. Cerveau retrouve les demandes actives à la reprise et peut consulter `GET /api/jobs/42` à tout moment. La clôture est refusée tant que des demandes sont en attente ou en production.
 
-Le bandeau au-dessus du fil donne accès à la tâche de Cerveau et aux rendus des agents. L’avancement provient des agents. Si l’outil de génération ne donne aucun pourcentage, Muse indique seulement l’étape. Les mises à jour ne remplissent pas le fil.
+Cliquez sur **Cerveau** dans le bandeau pour ouvrir **Travail en parallèle**. Sous la tâche actuelle et la suite prévue, **Tâches précédentes** présente les tâches déclarées par Cerveau de la plus récente à la plus ancienne, par pages de 20. Dépliez une tâche pour retrouver la suite envisagée à l’époque. La date indique la dernière mise à jour de la tâche.
+
+L’historique reste disponible pendant les pauses, les validations, les relances de Cerveau et après la clôture. Rouvrir un projet terminé efface les tâches et la suite prévue de ce projet. Les messages, notes et fichiers sont conservés. Une tâche déjà enregistrée lors de la mise à jour est conservée, mais les tâches écrasées auparavant ne sont pas récupérables.
+
+Cerveau peut modifier la suite sans changer la tâche ni interrompre une attente de médias avec `node ia.js suite "Vérifier le raccord sonore"` ou `POST /api/work` avec `{"next":"Vérifier le raccord sonore"}`. Répéter le même intitulé de tâche met à jour la fiche courante. Un intitulé différent archive la tâche précédente.
+
+Le bandeau donne aussi accès aux rendus des agents. L’avancement provient des agents. Si l’outil de génération ne donne aucun pourcentage, Muse indique seulement l’étape. Les mises à jour ne remplissent pas le fil.
 
 ```sh
 # Cerveau peut travailler dès la commande, sans attendre la prise en charge.
@@ -460,7 +466,7 @@ Toutes les routes utilisent le token de la conversation. Les chemins et noms pas
 | `GET /api/work` | A, tâche, productions et dernier relevé Flow Music |
 | `GET /api/flow-credits` | A et B, dernier relevé de la conversation ou `flowCredits: null` |
 | `POST /api/flow-credits` | B uniquement, solde lu au démarrage ou après une génération |
-| `POST /api/work` | A, `{"task":"Assembler les plans","next":"Insérer la vidéo"}`, 400 caractères par champ. Ajoutez `"waitFor":[42]` uniquement si la suite est bloquée |
+| `POST /api/work` | A, `{"task":"Assembler les plans","next":"Insérer la vidéo"}`, 400 caractères par champ. Envoyez uniquement `{"next":"Contrôler le son"}` pour réviser la suite. Ajoutez `"waitFor":[42]` uniquement si la suite est bloquée |
 | `POST /api/jobs/42/progress` | B ou C, `{"stage":"Rendu","percent":45}`, étape de 240 caractères maximum et entier facultatif de 0 à 99 |
 | `GET /api/watch/stream` | B ou C, flux NDJSON de la veille |
 | `GET /api/watch` | B ou C, événements, prochain délai et rappel éventuel pour Muse et Twin |

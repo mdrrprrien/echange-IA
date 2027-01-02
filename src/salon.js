@@ -534,6 +534,8 @@ export class Salon extends DurableObject {
         .filter((f) => !match || match([f.name, f.path, f.text].join(" ")));
       return json({ items, next });
     }
+    if (path === "/admin/work-history" && method === "GET")
+      return json(this.projects.workHistory(id, cursor(url.searchParams, "before")));
     if (path === "/admin/generations" && method === "GET")
       return json(new Jobs(this.sql, id).history(cursor(url.searchParams, "before")));
     if (path === "/admin/events" && method === "GET") {

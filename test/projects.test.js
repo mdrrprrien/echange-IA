@@ -595,3 +595,47 @@ test("La connexion initiale de Cerveau accélère la veille sans déclencher d�
   assert.equal((await poll()).pollSeconds, 90);
   assert.equal((await poll()).reminder, null);
 });
+
+test("Historique paginé par projet · dates identiques, reprise et réouverture via les paramètres", async (t) => {
+  const { projects, db, storage } = setup(t);
+  // Reprendre une tâche déjà enregistrée avant l’ajout de l’historique.
+  db.prepare("INSERT INTO brain_work(project,task,next,updated) VALUES(2,'T0','N0',?)").run(Date.now());
+  await projects.setWork(3, { task: "Autre", next: "Invisible" });
+  await projects.setWork(3, { task: "Suite", next: "Livrer" });
+  for (let i = 1; i <= 43; i++) {
+    await projects.setWork(2, { task: "T" + i, next: "N" + i });
+    await projects.setWork(2, { task: "T" + i, next: "Suite " + i });
+  }
+  migrate(storage);
+  await projects.activity(2, true);
+  const first = projects.workHistory(2);
+  const second = projects.workHistory(2, first.before);
+  const last = projects.workHistory(2, second.before);
+  assert.equal(first.items.length, 20);
+  assert.equal(last.before, null);
+  assert.deepEqual([...first.items, ...second.items, ...last.items].map(r => r.task),
+    Array.from({ length: 43 }, (_, i) => "T" + (42 - i)));
+  assert.equal(first.items[0].next, "Suite 42");
+  await projects.transition(2, "paused", true);
+  const edit = () => projects.save({ title: "Lune", folder: "lune", mode: "auto", objective: "Projet" }, 2, () => {});
+  await edit();
+  assert.equal(projects.work(2).task, "T43");
+  assert.deepEqual(projects.workHistory(2), first);
+  await projects.activity(2, true);
+  await projects.transition(2, "done", false);
+  await edit();
+  assert.equal(projects.work(2), null);
+  assert.deepEqual(projects.workHistory(2).items, []);
+  assert.equal(projects.workHistory(3).items[0].task, "Autre");
+});
+
+test("Réviser la suite seule conserve l’attente de production", async (t) => {
+  const { projects, db } = setup(t);
+  db.exec("INSERT INTO events(id,agent,time,text,project) VALUES (41,'A',123,'Vidéo',2); INSERT INTO jobs(id,project,ref,kind,state,updated) VALUES(41,2,'GEN1','video','running',123)");
+  await projects.setWork(2, { task: "Montage", next: "Son", waitFor: [41] });
+  await projects.setWork(2, { next: "Titres" });
+  assert.deepEqual(projects.work(2).waitFor, [41]);
+  assert.equal(projects.work(2).next, "Titres");
+  await assert.rejects(projects.setWork(2, { next: "Autre", waitFor: [] }), e => e.status === 400);
+  assert.deepEqual(projects.workHistory(2).items, []);
+});

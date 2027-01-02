@@ -1911,7 +1911,37 @@ select.attachmentTarget {
   overflow-wrap: anywhere;
   white-space: pre-wrap;
 }
-#workNext,
+#workLabel:not(:empty) { margin-bottom: 4px; }
+#workReason:not(:empty) { color: #854010; margin-top: 5px; }
+#workPlan {
+  margin-top: 12px;
+  padding: 9px 13px;
+  background: #fff5ef;
+  border-left: 3px solid var(--a);
+  border-radius: 0 8px 8px 0;
+}
+#workPlanLabel { color: #8d3b1b; font-weight: 650; }
+#workNext { margin-top: 3px; white-space: pre-wrap; overflow-wrap: anywhere; font-size: 15px; }
+#workHistory { margin-top: 14px; padding: 12px 0 0; border-bottom: 0; }
+#workScroll { max-height: min(40dvh, 360px); overflow: auto; margin-top: 8px; }
+#workEntries { padding: 0 6px 0 5px; margin: 0; list-style: none; }
+#workEntries li { position: relative; border-left: 1px solid var(--faint); padding: 7px 0 9px 16px; }
+#workEntries li::before {
+  content: "";
+  position: absolute;
+  top: 13px;
+  left: -4px;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: #989994;
+  box-shadow: 0 0 0 3px white;
+}
+#workEntries time { display: block; font-size: 12px; color: var(--dim); }
+#workEntries details { padding: 0; margin: 3px 0 0; border: 0; }
+#workEntries summary { font-weight: 500; overflow-wrap: anywhere; white-space: pre-wrap; }
+#workEntries small { margin-top: 4px; }
+#workMore { width: 100%; margin-top: 8px; }
 .watchCommands {
   margin-top: 8px;
 }

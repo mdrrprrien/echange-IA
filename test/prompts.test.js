@@ -88,6 +88,8 @@ test("Cerveau reprend ses notes et travaille pendant les générations", () => {
   assert.match(a, /GET \/api\/bucket/);
   assert.match(a, /native.authorizationToken/);
   assert.match(a, /Pendant la génération/);
+  assert.match(a, /chaque nouvelle tâche via POST \/api\/work/);
+  assert.match(a, /POST \/api\/work \{"next":/);
   assert.match(a, /POST \/api\/jobs .*"kind":"video"/);
   assert.doesNotMatch(a, /75 commandes|une heure/);
   assert.ok(a.length > agentGuide("B", project).length);

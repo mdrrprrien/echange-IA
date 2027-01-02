@@ -160,6 +160,11 @@ export function migrate(storage) {
    project INTEGER PRIMARY KEY, task TEXT NOT NULL, next TEXT NOT NULL,
    waiting TEXT, updated INTEGER NOT NULL, resumed INTEGER, reason TEXT
  );
+ CREATE TABLE IF NOT EXISTS brain_history (
+   id INTEGER PRIMARY KEY AUTOINCREMENT, project INTEGER NOT NULL,
+   task TEXT NOT NULL, next TEXT NOT NULL, updated INTEGER NOT NULL
+ );
+ CREATE INDEX IF NOT EXISTS previous_tasks ON brain_history(project,id);
  CREATE TABLE IF NOT EXISTS watch_deadlines (
    project INTEGER NOT NULL, role TEXT NOT NULL, deadline INTEGER, PRIMARY KEY(project,role)
  );
@@ -240,8 +245,11 @@ export class Projects {
       );
   }
   readyNotice(id, previous) {
-    if (previous === "done") this.notice(id, "resume", "L’utilisateur a rouvert le projet.");
-    else if (previous === "paused")
+    if (previous === "done") {
+      this.sql.exec("DELETE FROM brain_history WHERE project=?", id);
+      this.sql.exec("DELETE FROM brain_work WHERE project=?", id);
+      this.notice(id, "resume", "L’utilisateur a rouvert le projet.");
+    } else if (previous === "paused")
       this.notice(id, "resume", "L’utilisateur a levé la pause du projet.");
     else if (previous === "review") this.notice(id, "review", "L’utilisateur a demandé une révision.");
   }
@@ -388,6 +396,9 @@ export class Projects {
       ...(admin
         ? {
             work,
+            workHistoryHead: work
+              ? this.sql.exec("SELECT max(id) AS head FROM brain_history WHERE project=?", id).one().head
+              : null,
             disconnectedSince: disconnectedSince(p, work),
             jobs: jobs.list(),
             watchLate: late("B", p.muse),
@@ -857,7 +868,6 @@ export class Projects {
           reject(409, "Le dossier et le bucket lié restent fixes.");
         if (old.state === "running") reject(409, "Mettez le projet en pause avant de le modifier.");
         this.readyNotice(id, old.state);
-        this.sql.exec("DELETE FROM brain_work WHERE project=?", id);
         this.sql.exec("DELETE FROM brain_sessions WHERE project=?", id);
         this.sql.exec(
           "UPDATE projects SET title=?,objective=?,mode=?,folder=?,bucket=?,alias=?,state='ready',approved=0,alert=NULL,reminded=NULL WHERE id=?",
@@ -903,12 +913,31 @@ export class Projects {
     const { waiting, ...work } = row;
     return { ...work, waitFor: waiting ? JSON.parse(waiting) : [] };
   }
+  workHistory(id, before) {
+    const rows = this.sql.exec(
+      "SELECT id,task,next,updated FROM brain_history WHERE project=? AND id<? ORDER BY id DESC LIMIT 21",
+      id,
+      before ?? Number.MAX_SAFE_INTEGER,
+    ).toArray();
+    const items = rows.slice(0, 20);
+    return { items, before: rows.length > items.length ? items.at(-1).id : null };
+  }
   async setWork(id, data) {
     const p = this.get(id);
     if (!p.objective || !["ready", "running"].includes(p.state))
       reject(409, "Projet suspendu ou terminé.");
-    const task = required(data.task, 400, "Travail de Cerveau");
     const next = required(data.next, 400, "Suite prévue");
+    if (data.task === undefined) {
+      if (data.waitFor !== undefined) reject(400, "Indiquez la tâche pour modifier une attente.");
+      const [changed] = this.sql.exec(
+        "UPDATE brain_work SET next=?,updated=? WHERE project=? RETURNING project",
+        next, Date.now(), id,
+      );
+      if (!changed) reject(409, "Déclarez une première tâche avant de modifier la suite.");
+      await this.activity(id, false, true);
+      return json(this.work(id));
+    }
+    const task = required(data.task, 400, "Travail de Cerveau");
     const ids = data.waitFor ?? [];
     if (
       !Array.isArray(ids) ||
@@ -928,14 +957,18 @@ export class Projects {
       )
         reject(409, "Relisez les productions actives avant de vous mettre en attente.");
     }
-    this.sql.exec(
-      "INSERT OR REPLACE INTO brain_work(project,task,next,waiting,updated) VALUES(?,?,?,?,?)",
-      id,
-      task,
-      next,
-      ids.length ? JSON.stringify(ids) : null,
-      Date.now(),
-    );
+    this.storage.transactionSync(() => {
+      // Un changement de suite ou d’attente ne crée pas une nouvelle tâche.
+      this.sql.exec(
+        `INSERT INTO brain_history(project,task,next,updated)
+         SELECT project,task,next,updated FROM brain_work WHERE project=? AND task<>?`,
+        id, task,
+      );
+      this.sql.exec(
+        "INSERT OR REPLACE INTO brain_work(project,task,next,waiting,updated) VALUES(?,?,?,?,?)",
+        id, task, next, ids.length ? JSON.stringify(ids) : null, Date.now(),
+      );
+    });
     await this.activity(id, false, true);
     return json(this.work(id));
   }

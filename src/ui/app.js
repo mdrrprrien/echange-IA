@@ -685,13 +685,72 @@ function brainSummary(p) {
   if (p.work?.resumed) return "À reprendre";
   return p.work?.task || "En cours";
 }
+// Le fil courant ne transporte que l’identifiant de la dernière tâche archivée.
+let taskPage = null;
+function resetTasks(head = null) {
+  taskPage = head ? { head, before: null, busy: false, loaded: false } : null;
+  $("workHistory").hidden = !head;
+  if (!head) $("workHistory").open = false;
+  $("workEntries").replaceChildren();
+  $("workScroll").scrollTop = 0;
+  $("workStatus").textContent = "";
+  $("workMore").hidden = true;
+}
+async function loadTasks() {
+  const page = taskPage;
+  if (!page || page.busy || (page.loaded && !page.before)) return;
+  page.busy = true;
+  $("workMore").hidden = true;
+  $("workStatus").textContent = "Chargement des tâches…";
+  try {
+    const data = await request("work-history" + (page.before ? "?before=" + page.before : ""));
+    if (taskPage !== page) return;
+    for (const task of data.items) {
+      const row = node("li");
+      const time = node("time", date(task.updated));
+      time.dateTime = new Date(task.updated).toISOString();
+      const entry = node("details");
+      entry.append(node("summary", task.task), node("small", "Suite envisagée à ce moment · " + task.next));
+      row.append(time, entry);
+      $("workEntries").append(row);
+    }
+    page.loaded = true;
+    page.before = data.before;
+    $("workStatus").textContent = "";
+    $("workMore").textContent = "Voir les tâches plus anciennes";
+    $("workMore").hidden = !page.before;
+  } catch (error) {
+    if (taskPage !== page) return;
+    $("workStatus").textContent = error.message;
+    $("workMore").textContent = "Réessayer";
+    $("workMore").hidden = false;
+  } finally {
+    page.busy = false;
+  }
+}
+$("workHistory").ontoggle = () => {
+  if ($("workHistory").open && !taskPage?.loaded) loadTasks();
+};
+$("workMore").onclick = loadTasks;
+
 function production(p) {
   const work = p.work;
   $("brainNow").textContent =
     p.state === "running" && work?.task && !work.resumed && !work.waitFor.length && !p.alert
       ? "En cours"
       : brainSummary(p);
+  const finished = p.state === "done";
+  $("workLabel").textContent = work
+    ? (p.state === "running" ? "Tâche en cours" : "Dernière tâche") + " · " + date(work.updated)
+    : "";
   $("workText").textContent = work?.task || "Les tâches de Cerveau apparaîtront ici.";
+  $("workPlan").hidden = !work;
+  $("workPlanLabel").textContent = finished ? "Dernière suite prévue" : "Suite prévue";
+  $("workNext").textContent = work?.next || "";
+  if (taskPage?.head !== (p.workHistoryHead ?? undefined)) {
+    resetTasks(p.workHistoryHead);
+    if ($("workHistory").open) loadTasks();
+  }
   const waiting = work?.waitFor.map((id) => p.jobs.find((job) => job.id === id)?.ref || "#" + id);
   const reasons = {
     done: "Média disponible",
@@ -703,15 +762,9 @@ function production(p) {
     twin_late: "Twin sans contact",
     muse_late: "Muse sans contact",
   };
-  $("workNext").textContent = work
-    ? (waiting.length
-        ? "En attente de " + waiting.join(", ") + " · "
-        : work.reason
-          ? reasons[work.reason] + " · "
-          : "") +
-      "Suite prévue — " +
-      work.next
-    : "";
+  $("workReason").textContent = waiting?.length
+    ? "En attente de " + waiting.join(", ")
+    : reasons[work?.reason] || "";
   const active = p.jobs.filter((j) => ["queued", "running"].includes(j.state));
   const running = active.filter((j) => j.state === "running").length;
   $("jobCount").textContent = running + " en production · " + (active.length - running) + " en attente";
@@ -1193,8 +1246,9 @@ function openInfo() {
   $("projectSheet").scrollTop = 0;
 }
 $("infoProject").onclick = $("detailsProject").onclick = openInfo;
-$("watchBanner").onclick = () => {
+$("watchBanner").onclick = (event) => {
   openInfo();
+  $("workHistory").open = !!taskPage && (!!event.target.closest("#brainLane") || event.target === $("watchBanner"));
   $("production").scrollIntoView({ block: "start" });
 };
 $("transition").onclick = async () => {
@@ -1321,6 +1375,7 @@ function disconnected() {
   projectKey = "";
   $("notebook").removeAttribute("data-key");
   $("jobList").removeAttribute("data-key");
+  resetTasks();
   for (const id of [
     "mission",
     "noteTitle",
@@ -1339,6 +1394,8 @@ function disconnected() {
     "twinState",
     "twinHelp",
     "workText",
+    "workLabel",
+    "workReason",
     "workNext",
     "flowCredits",
     "watchClock",

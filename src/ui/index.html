@@ -171,7 +171,7 @@
           </div>
           <div id="alertLine" role="status" hidden><button id="alertAction"></button></div>
           <button id="watchBanner" hidden aria-label="Suivre le travail des agents">
-            <span class="lane"><i></i><strong>Cerveau</strong><time id="brainTimer" hidden></time><span id="brainSummary"></span></span>
+            <span class="lane" id="brainLane"><i></i><strong>Cerveau</strong><time id="brainTimer" hidden></time><span id="brainSummary"></span></span>
             <span class="lane"><i></i><strong>Muse</strong><span id="museSummary"></span></span>
             <span class="lane" id="twinLane" hidden><i></i><strong>Twin</strong><span id="twinSummary"></span></span>
             <svg><use href="#arrow" /></svg>
@@ -420,6 +420,7 @@ node ia.js commander MUS-1 instrumental "20 s de piano sans voix"
 node ia.js commander IMG-1 image --twin "La serre au lever du soleil"
 node ia.js travail
 node ia.js travail "Préparer le montage" "Intégrer la vidéo"
+node ia.js suite "Vérifier le son avant d’intégrer la vidéo"
 node ia.js productions
 node ia.js productions 42
 node ia.js annuler 42
@@ -850,8 +851,23 @@ node ia.js retirer medias/clip.mp4 copie.mp4</pre>
           <div class="workRole">
             <b class="avatar A">A</b><strong>Cerveau</strong><small id="brainNow"></small>
           </div>
-          <div id="workText"></div>
-          <small id="workNext"></small>
+          <div class="workCurrent">
+            <small id="workLabel"></small>
+            <div id="workText"></div>
+            <small id="workReason"></small>
+          </div>
+          <div id="workPlan" hidden>
+            <small id="workPlanLabel">Suite prévue</small>
+            <div id="workNext"></div>
+          </div>
+          <details id="workHistory" hidden>
+            <summary>Tâches précédentes</summary>
+            <div id="workScroll">
+              <ol id="workEntries" aria-label="Tâches de Cerveau, de la plus récente à la plus ancienne"></ol>
+              <small id="workStatus" role="status"></small>
+              <button type="button" class="secondary" id="workMore" hidden>Voir les tâches plus anciennes</button>
+            </div>
+          </details>
         </div>
         <div class="workPanel">
           <div class="workRole">
